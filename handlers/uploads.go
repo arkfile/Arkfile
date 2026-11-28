@@ -44,11 +44,6 @@ var (
 // it never affects unrelated users.
 const maxInProgressUploadSessionsPerUser = 4
 
-// Max allocation defense-in-depth ceiling for appended padding chunk-obscuring bytes.
-// Prevents active database/session tampering from triggering an enormous memory allocation
-// on completing the last chunk upload.
-const maxPaddingPerChunk = 16 * 1024 * 1024 // 16 MiB
-
 type uploadCompletionExecer interface {
 	Exec(query string, args ...interface{}) (sql.Result, error)
 }
@@ -352,11 +347,13 @@ func CreateUploadSession(c echo.Context) error {
 
 	// Generate storage ID and calculate padded size
 	storageID := models.GenerateStorageID()
-	paddingCalculator := utils.NewPaddingCalculator()
-	paddedSize, err := paddingCalculator.CalculatePaddedSize(request.TotalSize)
+	paddedSize, err := utils.CalculatePaddedSize(request.TotalSize)
 	if err != nil {
 		logging.ErrorLogger.Printf("Failed to calculate padding: %v", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to process file")
+	}
+	if paddedSize < request.TotalSize || paddedSize-request.TotalSize > utils.MaxPaddingBytes {
+		return JSONErrorCode(c, http.StatusBadRequest, "padding_too_large", "Padding size exceeds maximum allowed limit (16 MiB)")
 	}
 
 	// Store encrypted metadata as base64 strings directly (no binary conversion)
@@ -676,9 +673,9 @@ func UploadChunk(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to read session padded_size")
 	}
 
-	// Reject early if padding size exceeds maxPaddingPerChunk
+	// Reject early if padding size exceeds utils.MaxPaddingBytes
 	if paddedSize > totalSize {
-		if paddedSize-totalSize > maxPaddingPerChunk {
+		if paddedSize-totalSize > utils.MaxPaddingBytes {
 			return JSONErrorCode(c, http.StatusBadRequest, "padding_too_large", "Padding size exceeds maximum allowed limit (16 MiB)")
 		}
 	}
@@ -803,7 +800,7 @@ func UploadChunk(c echo.Context) error {
 	uploadData := chunkData
 	if chunkNumber == totalChunks-1 && paddedSize > totalSize {
 		paddingSize := paddedSize - totalSize
-		if paddingSize > maxPaddingPerChunk {
+		if paddingSize > utils.MaxPaddingBytes {
 			return JSONErrorCode(c, http.StatusBadRequest, "padding_too_large", "Padding size exceeds maximum allowed limit (16 MiB)")
 		}
 		paddingBytes := make([]byte, paddingSize)

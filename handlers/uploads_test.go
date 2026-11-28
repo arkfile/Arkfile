@@ -2,22 +2,28 @@ package handlers
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/assert"
+	testifymock "github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/arkfile/Arkfile/auth"
 	arkcrypto "github.com/arkfile/Arkfile/crypto"
+	"github.com/arkfile/Arkfile/storage"
+	"github.com/arkfile/Arkfile/utils"
 )
 
 // validTestFileID is a canonical lowercase UUIDv4 with RFC4122 variant
@@ -75,7 +81,7 @@ func TestCreateUploadSession_RejectsNonUUIDv4FileID(t *testing.T) {
 		{"brace-wrapped v4", "{f1f1f1f1-2222-4333-8444-555555555555}"},
 	}
 
-	username := "phase-c-step4-uuid-user"
+	username := "uuid-validation-user"
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,7 +224,7 @@ func TestCreateUploadSession_RejectsHintOnAccountPassword(t *testing.T) {
 //
 // (TestCreateUploadSession_FileIDConflictStableError).
 func TestCreateUploadSession_FileIDConflictStableError(t *testing.T) {
-	username := "phase-c-step4-conflict-user"
+	username := "file-id-conflict-user"
 
 	// mockStorageGate wires the queries that run before the file_id
 	// uniqueness check: user lookup (approval + storage limit) and the
@@ -339,14 +345,13 @@ func TestCreateUploadSession_FileIDConflictStableError(t *testing.T) {
 
 // TestUploadChunk_EnforcesPaddingCeiling verifies that UploadChunk rejects a request
 // early when the database indicates a synthesized padded_size - total_size exceeding
-// the maxPaddingPerChunk (16 MiB) cap. This prevents DoS vectors where arbitrary allocations
-// are triggered by tampered DB values or malformed session properties.
+// utils.MaxPaddingBytes (16 MiB), while accepting multi-gigabyte uploads (such as 22 GiB)
+// padded with utils.CalculatePaddedSize.
 func TestUploadChunk_EnforcesPaddingCeiling(t *testing.T) {
 	username := "padding-test-user"
 	sessionID := "session-with-large-padding"
 
-	t.Run("padding exceeds maxPaddingPerChunk", func(t *testing.T) {
-		// Minimum chunk size check needs X-Chunk-Hash header, valid hash format, and some data
+	t.Run("padding exceeds MaxPaddingBytes", func(t *testing.T) {
 		c, rec, mock, _ := setupTestEnv(t, http.MethodPost, "/api/uploads/"+sessionID+"/chunks/0", bytes.NewReader([]byte("chunk-payload")))
 		c.SetParamNames("sessionId", "chunkNumber")
 		c.SetParamValues(sessionID, "0")
@@ -356,7 +361,7 @@ func TestUploadChunk_EnforcesPaddingCeiling(t *testing.T) {
 		token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 		c.Set("user", token)
 
-		// Mock session query return with massive padding: total_size = 100, padded_size = 20 * 1024 * 1024 (20 MiB of padding)
+		// Mock session query return with tampered padding: total_size = 100, padded_size = 20 MiB
 		rows := sqlmock.NewRows([]string{
 			"owner_username", "file_id", "storage_id", "storage_upload_id", "status", "total_chunks", "total_size", "padded_size",
 		}).AddRow(
@@ -376,6 +381,78 @@ func TestUploadChunk_EnforcesPaddingCeiling(t *testing.T) {
 		assert.False(t, resp.Success)
 		assert.Equal(t, "padding_too_large", resp.Error)
 
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("22 GiB upload final chunk succeeds within MaxPaddingBytes", func(t *testing.T) {
+		const (
+			largeSessionID = "session-22gib-padding"
+			totalChunks    = 1409
+			lastChunkIndex = totalChunks - 1
+		)
+		// 22 GiB + 1 byte plaintext -> 1408 full 16 MiB chunks + 1-byte final chunk, each with 28-byte GCM overhead
+		totalEncryptedSize := int64(22)*1024*1024*1024 + 1 + int64(totalChunks)*28
+		paddedSize, calcErr := utils.CalculatePaddedSize(totalEncryptedSize)
+		require.NoError(t, calcErr)
+		require.LessOrEqual(t, paddedSize-totalEncryptedSize, utils.MaxPaddingBytes)
+
+		lastChunkBody := make([]byte, 29) // 12-byte nonce + 1-byte ciphertext + 16-byte tag
+		for i := range lastChunkBody {
+			lastChunkBody[i] = byte(i + 1)
+		}
+		sum := sha256.Sum256(lastChunkBody)
+		chunkHash := hex.EncodeToString(sum[:])
+
+		c, rec, mock, mockStorage := setupTestEnv(
+			t,
+			http.MethodPost,
+			"/api/uploads/"+largeSessionID+"/chunks/"+strconv.Itoa(lastChunkIndex),
+			bytes.NewReader(lastChunkBody),
+		)
+		c.SetParamNames("sessionId", "chunkNumber")
+		c.SetParamValues(largeSessionID, strconv.Itoa(lastChunkIndex))
+		c.Request().Header.Set("X-Chunk-Hash", chunkHash)
+		c.Set("user", jwt.NewWithClaims(jwt.SigningMethodHS256, &auth.Claims{Username: username}))
+
+		t.Cleanup(func() {
+			hashStateMutex.Lock()
+			delete(streamingHashStates, largeSessionID)
+			delete(storedBlobHashStates, largeSessionID)
+			hashStateMutex.Unlock()
+		})
+
+		rows := sqlmock.NewRows([]string{
+			"owner_username", "file_id", "storage_id", "storage_upload_id", "status", "total_chunks", "total_size", "padded_size",
+		}).AddRow(
+			username, validTestFileID, "storage-22gib", "upload-22gib", "in_progress", totalChunks, totalEncryptedSize, paddedSize,
+		)
+		mock.ExpectQuery(`SELECT owner_username, file_id, storage_id, storage_upload_id, status, total_chunks, total_size, padded_size FROM upload_sessions WHERE id = \?`).
+			WithArgs(largeSessionID).
+			WillReturnRows(rows)
+
+		mock.ExpectQuery(`SELECT chunk_hash, etag FROM upload_chunks WHERE session_id = \? AND chunk_number = \?`).
+			WithArgs(largeSessionID, lastChunkIndex).
+			WillReturnError(sql.ErrNoRows)
+
+		expectedUploadLen := int64(len(lastChunkBody)) + (paddedSize - totalEncryptedSize)
+		mockStorage.On(
+			"UploadPart",
+			testifymock.Anything,
+			"storage-22gib",
+			"upload-22gib",
+			lastChunkIndex+1,
+			testifymock.Anything,
+			expectedUploadLen,
+		).Return(storage.CompletePart{PartNumber: lastChunkIndex + 1, ETag: `"etag-22gib-last"`}, nil).Once()
+
+		mock.ExpectExec(`INSERT INTO upload_chunks \(session_id, chunk_number, chunk_hash, chunk_size, etag\) VALUES \(\?, \?, \?, \?, \?\)`).
+			WithArgs(largeSessionID, lastChunkIndex, chunkHash, expectedUploadLen, `"etag-22gib-last"`).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+
+		err := UploadChunk(c)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Code)
+		mockStorage.AssertExpectations(t)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

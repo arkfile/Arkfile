@@ -1,10 +1,18 @@
 package utils
 
 import (
+	"fmt"
+	"math"
 	"testing"
 )
 
-func TestPaddingCalculator(t *testing.T) {
+func TestCalculatePaddedSize(t *testing.T) {
+	const (
+		kiB = int64(1024)
+		miB = 1024 * kiB
+		giB = 1024 * miB
+	)
+
 	tests := []struct {
 		name         string
 		originalSize int64
@@ -12,170 +20,149 @@ func TestPaddingCalculator(t *testing.T) {
 		maxExpected  int64
 	}{
 		{
-			name:         "Small file (< 1MB)",
-			originalSize: 1024,         // 1KB
-			minExpected:  65536,        // 64KB block
-			maxExpected:  65536 + 6553, // 64KB + 10% (6.4KB)
+			name:         "Zero size",
+			originalSize: 0,
+			minExpected:  0,
+			maxExpected:  MinPaddingBlockBytes/10 - 1,
 		},
 		{
-			name:         "Small file near block boundary",
-			originalSize: 65536,        // exactly 64KB
-			minExpected:  65536,        // 64KB block
-			maxExpected:  65536 + 6553, // 64KB + 10%
+			name:         "Empty encrypted chunk (28 bytes)",
+			originalSize: 28,
+			minExpected:  64 * kiB,
+			maxExpected:  64*kiB + (64*kiB)/10 - 1,
 		},
 		{
-			name:         "Medium file (1-100MB)",
-			originalSize: 50 * 1024 * 1024,      // 50MB
-			minExpected:  50 * 1024 * 1024,      // 50MB (rounded to 1MB block)
-			maxExpected:  50*1024*1024 + 102400, // 50MB + 10% of 1MB
+			name:         "Small file (< 1 MiB)",
+			originalSize: 1024,
+			minExpected:  64 * kiB,
+			maxExpected:  64*kiB + (64*kiB)/10 - 1,
+		},
+		{
+			name:         "Small file on exact 64 KiB boundary",
+			originalSize: 64 * kiB,
+			minExpected:  64 * kiB,
+			maxExpected:  64*kiB + (64*kiB)/10 - 1,
+		},
+		{
+			name:         "Medium file (50 MiB, 1 MiB block)",
+			originalSize: 50 * miB,
+			minExpected:  50 * miB,
+			maxExpected:  50*miB + miB/10 - 1,
+		},
+		{
+			name:         "Sub-ceiling transition (800 MiB + 1 byte, 8 MiB block)",
+			originalSize: 800*miB + 1,
+			minExpected:  808 * miB,
+			maxExpected:  808*miB + (8*miB)/10 - 1,
+		},
+		{
+			name:         "Canonical mobile large file (6 GiB + encryption overhead)",
+			originalSize: 6*giB + 384*28,
+			minExpected:  6*giB + 8*miB,
+			maxExpected:  6*giB + 8*miB + (8*miB)/10 - 1,
+		},
+		{
+			name:         "Large browser upload (22 GiB + encryption overhead)",
+			originalSize: 22*giB + 1408*28,
+			minExpected:  22*giB + 8*miB,
+			maxExpected:  22*giB + 8*miB + (8*miB)/10 - 1,
+		},
+		{
+			name:         "Very large archive (100 GiB + 1 byte)",
+			originalSize: 100*giB + 1,
+			minExpected:  100*giB + 8*miB,
+			maxExpected:  100*giB + 8*miB + (8*miB)/10 - 1,
 		},
 	}
-
-	calc := NewPaddingCalculator()
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			padded, err := calc.CalculatePaddedSize(tt.originalSize)
-			if err != nil {
-				t.Fatalf("CalculatePaddedSize failed: %v", err)
-			}
-
-			if padded < tt.minExpected {
-				t.Errorf("Padded size %d is less than minimum expected %d", padded, tt.minExpected)
-			}
-
-			if padded > tt.maxExpected {
-				t.Errorf("Padded size %d is greater than maximum expected %d", padded, tt.maxExpected)
-			}
-
-			// Verify padding is always >= original size
-			if padded < tt.originalSize {
-				t.Errorf("Padded size %d is less than original size %d", padded, tt.originalSize)
-			}
-		})
-	}
-}
-
-func TestGeneratePaddingBytes(t *testing.T) {
-	calc := NewPaddingCalculator()
-
-	tests := []struct {
-		name string
-		size int64
-	}{
-		{"Zero size", 0},
-		{"Small padding", 100},
-		{"Large padding", 1024 * 1024}, // 1MB
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			padding, err := calc.GeneratePaddingBytes(tt.size)
-			if err != nil {
-				t.Fatalf("GeneratePaddingBytes failed: %v", err)
-			}
-
-			if int64(len(padding)) != tt.size {
-				t.Errorf("Expected padding of size %d, got %d", tt.size, len(padding))
-			}
-
-			// For non-zero sizes, verify randomness (not all zeros)
-			if tt.size > 0 {
-				allZeros := true
-				for _, b := range padding {
-					if b != 0 {
-						allZeros = false
-						break
-					}
+			for i := 0; i < 50; i++ {
+				padded, err := CalculatePaddedSize(tt.originalSize)
+				if err != nil {
+					t.Fatalf("CalculatePaddedSize(%d) failed: %v", tt.originalSize, err)
 				}
-				if allZeros {
-					t.Error("Padding bytes are all zeros, expected random data")
+				if padded < tt.minExpected {
+					t.Fatalf("padded size %d < minExpected %d", padded, tt.minExpected)
+				}
+				if padded > tt.maxExpected {
+					t.Fatalf("padded size %d > maxExpected %d", padded, tt.maxExpected)
+				}
+				if padded < tt.originalSize {
+					t.Fatalf("padded size %d < original size %d", padded, tt.originalSize)
+				}
+				if padded-tt.originalSize > MaxPaddingBytes {
+					t.Fatalf("padding %d exceeds MaxPaddingBytes (%d)", padded-tt.originalSize, MaxPaddingBytes)
 				}
 			}
 		})
 	}
 }
 
-func TestGetPaddingSize(t *testing.T) {
-	calc := NewPaddingCalculator()
-
-	tests := []struct {
-		name         string
-		originalSize int64
-		targetSize   int64
-		expected     int64
-	}{
-		{"No padding needed", 100, 100, 0},
-		{"Target smaller than original", 100, 50, 0},
-		{"Standard padding", 100, 200, 100},
-		{"Large padding", 1024, 65536, 64512},
+func TestCalculatePaddedSizeBoundsRejection(t *testing.T) {
+	if _, err := CalculatePaddedSize(-1); err == nil {
+		t.Fatal("expected error for negative size")
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			paddingSize := calc.GetPaddingSize(tt.originalSize, tt.targetSize)
-			if paddingSize != tt.expected {
-				t.Errorf("Expected padding size %d, got %d", tt.expected, paddingSize)
-			}
-		})
+	if _, err := CalculatePaddedSize(math.MaxInt64); err == nil {
+		t.Fatal("expected error for near-overflow int64 size")
 	}
 }
 
-func TestPaddingConsistency(t *testing.T) {
-	calc := NewPaddingCalculator()
+func TestPaddingBlockAlignmentCoalescesNearbySizes(t *testing.T) {
+	const miB = int64(1024 * 1024)
+	// Two nearby files inside the same 1 MiB bucket (between 50 MiB and 51 MiB)
+	// must share the exact same block size and pre-jitter alignment boundary (51 MiB).
+	sizeA := 50*miB + 17
+	sizeB := 50*miB + 800*1024
 
-	// Test that multiple calls with same size produce different results (due to randomization)
-	originalSize := int64(1024 * 1024) // 1MB
+	blockA := PaddingBlockSize(sizeA)
+	blockB := PaddingBlockSize(sizeB)
+	if blockA != miB || blockB != miB {
+		t.Fatalf("expected 1 MiB block size for both, got %d and %d", blockA, blockB)
+	}
+
+	alignA := ((sizeA + blockA - 1) / blockA) * blockA
+	alignB := ((sizeB + blockB - 1) / blockB) * blockB
+	if alignA != 51*miB || alignB != 51*miB {
+		t.Fatalf("expected shared 51 MiB alignment boundary, got %d and %d", alignA, alignB)
+	}
+}
+
+func TestPaddingRandomization(t *testing.T) {
+	originalSize := int64(1024 * 1024) // 1 MiB
 	results := make(map[int64]bool)
 
 	for i := 0; i < 10; i++ {
-		padded, err := calc.CalculatePaddedSize(originalSize)
+		padded, err := CalculatePaddedSize(originalSize)
 		if err != nil {
 			t.Fatalf("CalculatePaddedSize failed: %v", err)
 		}
 		results[padded] = true
 	}
 
-	// We should have at least 2 different results due to randomization
 	if len(results) < 2 {
 		t.Error("Expected different padded sizes due to randomization, but got consistent results")
 	}
 }
 
 func BenchmarkCalculatePaddedSize(b *testing.B) {
-	calc := NewPaddingCalculator()
+	const (
+		kiB = int64(1024)
+		miB = 1024 * kiB
+		giB = 1024 * miB
+	)
 	sizes := []int64{
-		1024,
-		1024 * 1024,
-		50 * 1024 * 1024,
-		90 * 1024 * 1024,
+		kiB,
+		miB,
+		50 * miB,
+		6 * giB,
+		22 * giB,
 	}
 
 	for _, size := range sizes {
 		b.Run(formatSize(size), func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
-				_, err := calc.CalculatePaddedSize(size)
-				if err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
-	}
-}
-
-func BenchmarkGeneratePaddingBytes(b *testing.B) {
-	calc := NewPaddingCalculator()
-	sizes := []int64{
-		1024,        // 1KB
-		64 * 1024,   // 64KB
-		1024 * 1024, // 1MB
-	}
-
-	for _, size := range sizes {
-		b.Run(formatSize(size), func(b *testing.B) {
-			for i := 0; i < b.N; i++ {
-				_, err := calc.GeneratePaddingBytes(size)
-				if err != nil {
+				if _, err := CalculatePaddedSize(size); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -186,12 +173,12 @@ func BenchmarkGeneratePaddingBytes(b *testing.B) {
 func formatSize(bytes int64) string {
 	const unit = 1024
 	if bytes < unit {
-		return string(rune(bytes)) + "B"
+		return fmt.Sprintf("%dB", bytes)
 	}
 	div, exp := int64(unit), 0
 	for n := bytes / unit; n >= unit; n /= unit {
 		div *= unit
 		exp++
 	}
-	return string(rune(bytes/div)) + string("KMGTPE"[exp]) + "B"
+	return fmt.Sprintf("%d%ciB", bytes/div, "KMGTPE"[exp])
 }
