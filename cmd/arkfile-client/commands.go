@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/arkfile/Arkfile/cli/secureinput"
@@ -310,16 +311,25 @@ func handleUploadCommand(client *HTTPClient, config *ClientConfig, args []string
 		return fmt.Errorf("invalid --password-type: must be 'account' or 'custom'")
 	}
 
-	// Set up SIGINT handler so the user can interrupt cleanly between
-	// files. The current file is allowed to finish; the next iteration
-	// of the loop observes the flag and reports remaining files as skipped.
-	interrupted := false
-	sigCh := make(chan os.Signal, 1)
+	// Two-stage SIGINT handling:
+	// First Ctrl+C finishes the active file cleanly and skips remaining files in the queue.
+	// Second Ctrl+C cancels abortCtx immediately and aborts the active server upload session.
+	var interrupted atomic.Bool
+	abortCtx, abortCancel := context.WithCancel(context.Background())
+	defer abortCancel()
+
+	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt)
 	defer signal.Stop(sigCh)
 	go func() {
-		if _, ok := <-sigCh; ok {
-			interrupted = true
+		for range sigCh {
+			if !interrupted.Swap(true) {
+				fmt.Fprintln(os.Stderr, "\n[!] Interrupt received: finishing current file and skipping remaining files (press Ctrl+C again to abort immediately)...")
+				continue
+			}
+			fmt.Fprintln(os.Stderr, "\n[!] Second interrupt received: aborting current upload and cleaning up session...")
+			abortCancel()
+			return
 		}
 	}()
 
@@ -333,7 +343,7 @@ func handleUploadCommand(client *HTTPClient, config *ClientConfig, args []string
 	var fatalReason string
 
 	for i, path := range files {
-		if interrupted {
+		if interrupted.Load() {
 			skipped++
 			fmt.Printf("[!] %s: skipped (interrupted)\n", filepath.Base(path))
 			continue
@@ -357,13 +367,24 @@ func handleUploadCommand(client *HTTPClient, config *ClientConfig, args []string
 		}
 
 		fileID, err := uploadOneFile(
-			client, session, accountKey, accountKDFSalt, customPassword,
+			abortCtx, client, session, accountKey, accountKDFSalt, customPassword,
 			finalPasswordType, *hint, tagsPlaintext, path, *force,
 		)
 		if err == nil {
 			succeeded++
 			fmt.Printf("[OK] %s (file_id=%s)\n", filepath.Base(path), fileID)
 			continue
+		}
+
+		if abortCtx.Err() != nil {
+			fatalReason = "interrupted"
+			failed++
+			fmt.Printf("[X] %s: %s\n", filepath.Base(path), err)
+			for j := i + 1; j < len(files); j++ {
+				fmt.Printf("[!] %s: skipped (interrupted)\n", filepath.Base(files[j]))
+				skipped++
+			}
+			break
 		}
 
 		// Classify error.
@@ -416,6 +437,7 @@ func handleUploadCommand(client *HTTPClient, config *ClientConfig, args []string
 // the server (vanishingly rare in practice), the client retries with a
 // freshly minted UUID up to 3 times, then surfaces a hard error.
 func uploadOneFile(
+	ctx context.Context,
 	client *HTTPClient,
 	session *AuthSession,
 	accountKey, accountKDFSalt, customPassword []byte,
@@ -428,11 +450,17 @@ func uploadOneFile(
 
 	// Compute plaintext SHA-256 for deduplication.
 	logVerbose("Computing SHA-256 digest of %s...", filePath)
-	sha256hex, err := computeStreamingSHA256(filePath)
+	sha256hex, err := computeStreamingSHA256Context(ctx, filePath)
 	if err != nil {
 		return "", fmt.Errorf("failed to compute SHA-256: %w", err)
 	}
 	logVerbose("Plaintext SHA-256: %s", sha256hex)
+
+	// Hashing a multi-tens-of-GB file on slow storage can span a 30-minute JWT
+	// lifetime; refresh proactively before dedup and upload initialization.
+	if rerr := ensureFreshSessionToken(client, session, jwtRefreshThreshold); rerr != nil {
+		return "", notStarted(fmt.Errorf("%w: session refresh failed after hashing", rerr))
+	}
 
 	// Deduplication check (unless --force). Duplicates are non-fatal:
 	// the file is fine, just already uploaded. Reported as a skippable
@@ -534,7 +562,7 @@ func uploadOneFile(
 			return "", fmt.Errorf("failed to encrypt tags: %w", terr)
 		}
 
-		returnedFileID, derr := doChunkedUpload(client, session, &ChunkedUploadParams{
+		returnedFileID, derr := doChunkedUpload(ctx, client, session, &ChunkedUploadParams{
 			FilePath:             filePath,
 			FileID:               fileID,
 			OwnerUsername:        ownerUsername,
@@ -625,10 +653,55 @@ type ChunkedUploadParams struct {
 	ChunkSizeBytes       int64
 }
 
+// cancelUploadSessionBestEffort aborts an in-progress server upload session on
+// failure or cancellation so S3 multipart parts and per-user session slots are
+// released immediately rather than waiting 24 hours for session expiry.
+func cancelUploadSessionBestEffort(client *HTTPClient, session *AuthSession, uploadID string) {
+	if client == nil || session == nil || uploadID == "" {
+		return
+	}
+	_ = ensureFreshSessionToken(client, session, jwtRefreshThreshold)
+
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	doDelete := func() (*http.Response, error) {
+		req, err := http.NewRequestWithContext(cancelCtx, http.MethodDelete, client.baseURL+"/api/uploads/"+uploadID, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+session.AccessToken)
+		return client.client.Do(req)
+	}
+
+	resp, err := doDelete()
+	if err != nil {
+		logVerbose("Warning: failed to cancel upload session %s: %v", uploadID, err)
+		return
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		refreshErr := refreshAfterUnauthorized(client, session, resp.Body)
+		resp.Body.Close()
+		if refreshErr != nil {
+			return
+		}
+		resp, err = doDelete()
+		if err != nil {
+			logVerbose("Warning: failed to cancel upload session %s after refresh: %v", uploadID, err)
+			return
+		}
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+}
+
 // doChunkedUpload performs the streaming chunked upload to the server.
 // Opens the file, reads it in plaintext chunks, encrypts each chunk,
 // and streams multipart chunks to the server's chunked upload endpoint.
-func doChunkedUpload(client *HTTPClient, session *AuthSession, params *ChunkedUploadParams) (string, error) {
+func doChunkedUpload(ctx context.Context, client *HTTPClient, session *AuthSession, params *ChunkedUploadParams) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", notStarted(fmt.Errorf("upload interrupted before init: %w", err))
+	}
 	chunkSize := crypto.PlaintextChunkSize()
 
 	// Step 1: Initialize upload session - send exactly what the server expects.
@@ -667,6 +740,13 @@ func doChunkedUpload(client *HTTPClient, session *AuthSession, params *ChunkedUp
 		return "", fmt.Errorf("server did not return session_id")
 	}
 
+	completed := false
+	defer func() {
+		if !completed {
+			cancelUploadSessionBestEffort(client, session, uploadID)
+		}
+	}()
+
 	logVerbose("Upload initialized with ID: %s", uploadID)
 
 	// Step 2: Open file and stream chunks
@@ -680,6 +760,9 @@ func doChunkedUpload(client *HTTPClient, session *AuthSession, params *ChunkedUp
 	var chunkIndex int64
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", fmt.Errorf("upload interrupted at chunk %d: %w", chunkIndex, err)
+		}
 		n, readErr := io.ReadFull(f, buf)
 		if n == 0 && readErr == io.EOF {
 			break
@@ -706,7 +789,7 @@ func doChunkedUpload(client *HTTPClient, session *AuthSession, params *ChunkedUp
 		}
 
 		// Upload the chunk
-		if err := uploadChunk(client, session, uploadID, chunkIndex, encryptedChunk); err != nil {
+		if err := uploadChunk(ctx, client, session, uploadID, chunkIndex, encryptedChunk); err != nil {
 			return "", fmt.Errorf("failed to upload chunk %d: %w", chunkIndex, err)
 		}
 
@@ -732,6 +815,7 @@ func doChunkedUpload(client *HTTPClient, session *AuthSession, params *ChunkedUp
 	if err != nil {
 		return "", fmt.Errorf("failed to finalize upload: %w", err)
 	}
+	completed = true
 
 	fileID := finalizeResp.FileID
 	if fileID == "" {
@@ -749,17 +833,20 @@ func doChunkedUpload(client *HTTPClient, session *AuthSession, params *ChunkedUp
 // uploadChunk sends a single encrypted chunk to the server as raw bytes.
 // Computes SHA-256 of the encrypted chunk and sends it as X-Chunk-Hash header,
 // as required by the server's UploadChunk handler.
-func uploadChunk(client *HTTPClient, session *AuthSession, uploadID string, chunkIndex int64, data []byte) error {
+func uploadChunk(ctx context.Context, client *HTTPClient, session *AuthSession, uploadID string, chunkIndex int64, data []byte) error {
 	h := sha256.Sum256(data)
 	chunkHash := hex.EncodeToString(h[:])
 
 	url := fmt.Sprintf("%s/api/uploads/%s/chunks/%d", client.baseURL, uploadID, chunkIndex)
 
 	doPost := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := ensureFreshSessionToken(client, session, jwtRefreshThreshold); err != nil {
 			return err
 		}
-		req, err := http.NewRequest("POST", url, bytes.NewReader(data))
+		req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
 		if err != nil {
 			return fmt.Errorf("failed to create chunk request: %w", err)
 		}
@@ -778,7 +865,7 @@ func uploadChunk(client *HTTPClient, session *AuthSession, uploadID string, chun
 			if refreshErr := refreshAfterUnauthorized(client, session, resp.Body); refreshErr != nil {
 				return refreshErr
 			}
-			req2, err2 := http.NewRequest("POST", url, bytes.NewReader(data))
+			req2, err2 := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
 			if err2 != nil {
 				return fmt.Errorf("failed to create chunk request: %w", err2)
 			}
@@ -808,7 +895,7 @@ func uploadChunk(client *HTTPClient, session *AuthSession, uploadID string, chun
 		return nil
 	}
 
-	return withTransferRetry(context.Background(), doPost, func(attempt int, err error, delay time.Duration) {
+	return withTransferRetry(ctx, doPost, func(attempt int, err error, delay time.Duration) {
 		logVerbose("  Chunk %d upload retry %d after %s: %v", chunkIndex, attempt, delay, err)
 	})
 }

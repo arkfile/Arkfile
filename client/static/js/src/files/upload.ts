@@ -54,6 +54,7 @@ import {
   getCachedAccountKey,
   isAccountKeyCached,
   isAccountKeyLocked,
+  recordAccountKeyActivity,
   type PasswordContext,
 } from '../crypto/file-encryption.js';
 import { getAccountCryptoMetadata } from '../crypto/account-crypto.js';
@@ -600,6 +601,7 @@ export async function uploadFile(
     debugLog(`[upload] Step 3: Starting streaming SHA-256 hash of ${(file.size / 1024 / 1024).toFixed(1)} MB...`);
 
     const plaintextHashHex = await computeStreamingSHA256(file, CHUNK_SIZE, (bytesHashed, totalBytes) => {
+      recordAccountKeyActivity();
       // Hash phase: 5% to 15%
       const hashPercent = 5 + Math.floor((bytesHashed / totalBytes) * 10);
       reportProgress({ phase: 'hashing', percent: hashPercent });
@@ -835,6 +837,7 @@ export async function uploadFile(
       // and become eligible for GC
 
       bytesUploaded += chunkToUpload.length;
+      recordAccountKeyActivity();
       const chunkTotal = ((performance.now() - chunkStart) / 1000).toFixed(2);
       debugLog(`[upload] Chunk ${i + 1}/${totalChunks} (${chunkSizeMB} MB): read=${readTime}s encrypt=${encryptTime}s hash=${hashTime}s upload=${uploadTime}s total=${chunkTotal}s`);
 
@@ -875,6 +878,7 @@ export async function uploadFile(
     });
 
     logTiming(`Step 9: Upload finalized (file_id: ${result.file_id})`, stepStart);
+    recordAccountKeyActivity();
     reportProgress({ phase: 'completing', percent: 100 });
 
     // Update digest cache so subsequent uploads in this session are deduped

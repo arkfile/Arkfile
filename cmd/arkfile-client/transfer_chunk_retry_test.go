@@ -53,7 +53,7 @@ func TestUploadChunk_Retries503ThenSucceeds(t *testing.T) {
 	}
 	data := []byte("encrypted-chunk-payload-for-retry-test")
 
-	if err := uploadChunk(client, session, "sess-retry", 0, data); err != nil {
+	if err := uploadChunk(context.Background(), client, session, "sess-retry", 0, data); err != nil {
 		t.Fatalf("uploadChunk failed after retries: %v", err)
 	}
 	if attempts != 3 {

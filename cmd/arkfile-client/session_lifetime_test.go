@@ -91,7 +91,7 @@ func TestUploadChunkReportsSessionAbsolute(t *testing.T) {
 	defer srv.Close()
 
 	client := newHTTPClient(srv.URL, false, 10, false)
-	err := uploadChunk(client, session, "upload-session", 0, []byte("ciphertext"))
+	err := uploadChunk(context.Background(), client, session, "upload-session", 0, []byte("ciphertext"))
 	if !errors.Is(err, errSessionAbsolute) {
 		t.Fatalf("expected errSessionAbsolute, got %v", err)
 	}

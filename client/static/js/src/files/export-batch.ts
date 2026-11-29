@@ -12,6 +12,7 @@
  */
 
 import { noteAbsoluteBatchEnd, refreshToken } from '../utils/auth.js';
+import { recordAccountKeyActivity } from '../crypto/account-key-cache.js';
 import { showError, showSuccess, showWarning } from '../ui/messages.js';
 import { showProgress, updateProgress, hideProgress } from '../ui/progress.js';
 import { ensureFreshBatchAuth } from './download-batch.js';
@@ -136,6 +137,7 @@ async function exportOneToDirectory(
           }
         }
         received += chunk.byteLength;
+        recordAccountKeyActivity();
         controller.enqueue(chunk);
       },
     });

@@ -15,8 +15,8 @@ import './setup';
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { StreamingDownloadManager } from '../files/streaming-download';
-import { randomBytes } from '../crypto/primitives';
-import { buildChunkAAD } from '../crypto/aad';
+import { encryptAESGCM, concatBytes, toBase64, randomBytes } from '../crypto/primitives';
+import { buildChunkAAD, buildMetadataFieldAAD, AAD_FIELD_FILENAME, AAD_FIELD_SHA256 } from '../crypto/aad';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -465,6 +465,75 @@ describe('StreamingDownloadManager - owner download path', () => {
 
     expect(result.success).toBe(false);
     expect(result.blobUrl).toBeUndefined();
+  });
+
+  test('refreshes session cookie once on HTTP 401 during chunk download and completes cleanly', async () => {
+    const fek = randomBytes(32);
+    const accountKey = randomBytes(32);
+    const ownerUsername = 'owneruser123';
+    const filename = 'large-archive.iso';
+    const plaintext = new TextEncoder().encode('owner chunk payload across token rotation');
+    const expectedHex = hexDigest(plaintext);
+    const encryptedChunk = await buildEncryptedChunk(plaintext, fek, FAKE_FILE_ID, 0, 1);
+
+    const fnEnc = await encryptAESGCM({
+      data: new TextEncoder().encode(filename),
+      key: accountKey,
+      aad: buildMetadataFieldAAD(FAKE_FILE_ID, AAD_FIELD_FILENAME, ownerUsername),
+    });
+    const shaEnc = await encryptAESGCM({
+      data: new TextEncoder().encode(expectedHex),
+      key: accountKey,
+      aad: buildMetadataFieldAAD(FAKE_FILE_ID, AAD_FIELD_SHA256, ownerUsername),
+    });
+
+    let chunkAttempts = 0;
+    let refreshCalls = 0;
+    setFetchMock(withChunkingConfig(async (url: string) => {
+      if (url.includes('/meta')) {
+        return new Response(JSON.stringify({
+          file_id: FAKE_FILE_ID,
+          owner_username: ownerUsername,
+          encrypted_filename: toBase64(concatBytes(fnEnc.ciphertext, fnEnc.tag)),
+          filename_nonce: toBase64(fnEnc.iv),
+          encrypted_sha256sum: toBase64(concatBytes(shaEnc.ciphertext, shaEnc.tag)),
+          sha256sum_nonce: toBase64(shaEnc.iv),
+          encrypted_fek: '',
+          password_type: 'account',
+          size_bytes: encryptedChunk.byteLength,
+          chunk_size: plaintext.length,
+          total_chunks: 1,
+          chunk_count: 1,
+          chunk_size_bytes: plaintext.length,
+        }), { status: 200 });
+      }
+      if (url === '/api/refresh') {
+        refreshCalls += 1;
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }
+      if (url.includes('/chunks/0')) {
+        chunkAttempts += 1;
+        if (chunkAttempts === 1) {
+          return new Response(JSON.stringify({ error: 'token_expired' }), { status: 401 });
+        }
+        return new Response(encryptedChunk.buffer as ArrayBuffer, { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    }));
+
+    // Cookie-authenticated browser download (no static authToken)
+    const manager = new StreamingDownloadManager('', {
+      accountKey,
+      showProgressUI: false,
+    });
+
+    const result = await manager.downloadFile(FAKE_FILE_ID, fek);
+
+    expect(result.success).toBe(true);
+    expect(result.filename).toBe(filename);
+    expect(result.hashVerification).toBe('match');
+    expect(refreshCalls).toBe(1);
+    expect(chunkAttempts).toBe(2);
   });
 });
 

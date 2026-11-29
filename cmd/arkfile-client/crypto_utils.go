@@ -17,6 +17,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -279,6 +280,12 @@ func parseFEKEnvelopeHeader(encryptedFEKB64 string) (*crypto.FEKEnvelopeHeader, 
 // computeStreamingSHA256 computes SHA-256 of a file using streaming reads.
 // Only ~16 MiB in memory at any point. Returns hex-encoded digest.
 func computeStreamingSHA256(filePath string) (string, error) {
+	return computeStreamingSHA256Context(context.Background(), filePath)
+}
+
+// computeStreamingSHA256Context computes SHA-256 of a file using streaming reads,
+// checking ctx before each chunk so an immediate abort stops multi-GB hashing.
+func computeStreamingSHA256Context(ctx context.Context, filePath string) (string, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return "", fmt.Errorf("failed to open file: %w", err)
@@ -289,6 +296,9 @@ func computeStreamingSHA256(filePath string) (string, error) {
 	buf := make([]byte, crypto.PlaintextChunkSize())
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", fmt.Errorf("upload interrupted during hashing: %w", err)
+		}
 		n, err := f.Read(buf)
 		if n > 0 {
 			hasher.Write(buf[:n])

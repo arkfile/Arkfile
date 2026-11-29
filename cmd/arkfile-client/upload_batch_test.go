@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -660,5 +662,215 @@ func TestMakeRequestWithSession_NilSessionReturnsError(t *testing.T) {
 	}
 	if !errors.Is(err, errAuthExpired) {
 		t.Errorf("expected errAuthExpired for nil session, got %v", err)
+	}
+}
+
+func TestDoChunkedUpload_CancelsServerSessionOnChunkFailureAndContextCancel(t *testing.T) {
+	isolateSessionHome(t)
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "sample.bin")
+	if err := os.WriteFile(srcPath, []byte("payload-for-chunk-upload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fek := make([]byte, 32)
+	for i := range fek {
+		fek[i] = byte(i + 1)
+	}
+
+	t.Run("chunk 400 triggers DELETE cleanup", func(t *testing.T) {
+		var deleteCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/api/uploads/init":
+				fmt.Fprint(w, `{"success":true,"data":{"session_id":"sess-fail-1"}}`)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/uploads/sess-fail-1/chunks/0":
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"success":false,"error":"bad_chunk"}`)
+			case r.Method == http.MethodDelete && r.URL.Path == "/api/uploads/sess-fail-1":
+				deleteCount.Add(1)
+				fmt.Fprint(w, `{"success":true}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		client := newHTTPClient(srv.URL, false, 10, false)
+		session := newTestSession("tok", "ref", 30*time.Minute)
+		_, err := doChunkedUpload(context.Background(), client, session, &ChunkedUploadParams{
+			FilePath:        srcPath,
+			FileID:          "11111111-2222-4333-8444-555555555555",
+			FEK:             fek,
+			EncryptedFEKB64: "ZW5jLWZlaw==",
+			EncFilenameB64:  "ZW5jLWZu",
+			FnNonceB64:      "Zm4tbm9uY2U=",
+			EncSHA256B64:    "ZW5jLXNoYQ==",
+			ShaNonceB64:     "c2hhLW5vbmNl",
+			PasswordType:    "account",
+			TotalEncSize:    52,
+			ChunkCount:      1,
+		})
+		if err == nil {
+			t.Fatal("expected chunk upload error")
+		}
+		if got := deleteCount.Load(); got != 1 {
+			t.Fatalf("expected 1 DELETE /api/uploads/sess-fail-1 cleanup call, got %d", got)
+		}
+	})
+
+	t.Run("canceled context during chunk upload still cleans up session", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var deleteCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/api/uploads/init":
+				fmt.Fprint(w, `{"success":true,"data":{"session_id":"sess-cancel-1"}}`)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/uploads/sess-cancel-1/chunks/0":
+				cancel()
+				w.WriteHeader(http.StatusInternalServerError)
+			case r.Method == http.MethodDelete && r.URL.Path == "/api/uploads/sess-cancel-1":
+				deleteCount.Add(1)
+				fmt.Fprint(w, `{"success":true}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		client := newHTTPClient(srv.URL, false, 10, false)
+		session := newTestSession("tok", "ref", 30*time.Minute)
+		_, err := doChunkedUpload(ctx, client, session, &ChunkedUploadParams{
+			FilePath:        srcPath,
+			FileID:          "11111111-2222-4333-8444-555555555556",
+			FEK:             fek,
+			EncryptedFEKB64: "ZW5jLWZlaw==",
+			EncFilenameB64:  "ZW5jLWZu",
+			FnNonceB64:      "Zm4tbm9uY2U=",
+			EncSHA256B64:    "ZW5jLXNoYQ==",
+			ShaNonceB64:     "c2hhLW5vbmNl",
+			PasswordType:    "account",
+			TotalEncSize:    52,
+			ChunkCount:      1,
+		})
+		if err == nil {
+			t.Fatal("expected canceled upload error")
+		}
+		if got := deleteCount.Load(); got != 1 {
+			t.Fatalf("expected 1 DELETE /api/uploads/sess-cancel-1 cleanup call after ctx cancel, got %d", got)
+		}
+	})
+
+	t.Run("successful upload does not call DELETE", func(t *testing.T) {
+		var deleteCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/api/uploads/init":
+				fmt.Fprint(w, `{"success":true,"data":{"session_id":"sess-ok-1"}}`)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/uploads/sess-ok-1/chunks/0":
+				fmt.Fprint(w, `{"success":true}`)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/uploads/sess-ok-1/complete":
+				fmt.Fprint(w, `{"success":true,"file_id":"11111111-2222-4333-8444-555555555557"}`)
+			case r.Method == http.MethodDelete:
+				deleteCount.Add(1)
+				fmt.Fprint(w, `{"success":true}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		client := newHTTPClient(srv.URL, false, 10, false)
+		session := newTestSession("tok", "ref", 30*time.Minute)
+		fileID, err := doChunkedUpload(context.Background(), client, session, &ChunkedUploadParams{
+			FilePath:        srcPath,
+			FileID:          "11111111-2222-4333-8444-555555555557",
+			FEK:             fek,
+			EncryptedFEKB64: "ZW5jLWZlaw==",
+			EncFilenameB64:  "ZW5jLWZu",
+			FnNonceB64:      "Zm4tbm9uY2U=",
+			EncSHA256B64:    "ZW5jLXNoYQ==",
+			ShaNonceB64:     "c2hhLW5vbmNl",
+			PasswordType:    "account",
+			TotalEncSize:    52,
+			ChunkCount:      1,
+		})
+		if err != nil {
+			t.Fatalf("expected successful upload, got %v", err)
+		}
+		if fileID != "11111111-2222-4333-8444-555555555557" {
+			t.Fatalf("unexpected fileID %q", fileID)
+		}
+		if got := deleteCount.Load(); got != 0 {
+			t.Fatalf("expected 0 DELETE calls on completed upload, got %d", got)
+		}
+	})
+}
+
+func TestVerifyFileExistsOnServer_RefreshesOn401AndErrorsOn500(t *testing.T) {
+	isolateSessionHome(t)
+	newExp := time.Now().Add(30 * time.Minute).UTC().Format(time.RFC3339)
+
+	var metaCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/refresh":
+			fmt.Fprintf(w, `{"success":true,"token":"fresh-dedup-tok","refresh_token":"fresh-dedup-ref","expires_at":%q}`, newExp)
+		case "/api/files/file-401-then-200/meta":
+			n := metaCalls.Add(1)
+			if n == 1 {
+				w.WriteHeader(http.StatusUnauthorized)
+				fmt.Fprint(w, `{"success":false,"error":"unauthorized"}`)
+				return
+			}
+			if got := r.Header.Get("Authorization"); got != "Bearer fresh-dedup-tok" {
+				t.Errorf("retry used Authorization %q, want Bearer fresh-dedup-tok", got)
+			}
+			fmt.Fprint(w, `{"success":true}`)
+		case "/api/files/file-404/meta":
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"success":false,"error":"not_found"}`)
+		case "/api/files/file-500/meta":
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"success":false,"error":"internal_error"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := newHTTPClient(srv.URL, false, 10, false)
+	session := newTestSession("stale-tok", "valid-ref", 30*time.Minute)
+	writeHomeSession(t, session)
+
+	exists, err := verifyFileExistsOnServer(client, session, "file-401-then-200")
+	if err != nil || !exists {
+		t.Fatalf("expected (true, nil) after 401 refresh retry, got (%v, %v)", exists, err)
+	}
+
+	exists, err = verifyFileExistsOnServer(client, session, "file-404")
+	if err != nil || exists {
+		t.Fatalf("expected (false, nil) on 404, got (%v, %v)", exists, err)
+	}
+
+	exists, err = verifyFileExistsOnServer(client, session, "file-500")
+	if err == nil || exists {
+		t.Fatalf("expected error on 500 so digest cache is preserved, got (%v, %v)", exists, err)
+	}
+}
+
+func TestComputeStreamingSHA256Context_HonorsCanceledContext(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "canceled.bin")
+	if err := os.WriteFile(p, []byte("some-data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := computeStreamingSHA256Context(ctx, p); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }

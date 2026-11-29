@@ -636,6 +636,18 @@ function recordActivity(): void {
 }
 
 /**
+ * Records active user-initiated file transfer progress so long-running
+ * hashing, uploads, downloads, and exports do not trigger the 15-minute
+ * inactivity auto-lock mid-operation. No-op when the cache is already locked;
+ * hard cache expiry (expires_at) and tab-close wipe still apply unconditionally.
+ */
+export function recordAccountKeyActivity(): void {
+  if (!isAccountKeyLocked()) {
+    lastActivityTimestamp = Date.now();
+  }
+}
+
+/**
  * Pauses (or resumes) the inactivity auto-lock while a payment checkout is open
  * in another tab. A hold lasts at most two hours. Releasing the hold restarts
  * the idle window so the user gets the full timeout after returning.

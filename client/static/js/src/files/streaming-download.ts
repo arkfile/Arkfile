@@ -47,7 +47,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { AESGCMDecryptor } from '../crypto/aes-gcm';
 import { getChunkingParams, type ChunkingConfig } from '../crypto/constants';
-import { downloadChunkWithRetry, withRetry, RetryConfig } from './retry-handler';
+import { withRetry, RetryConfig } from './retry-handler';
 import { showProgress, updateProgress, hideProgress } from '../ui/progress';
 import {
   isSwAvailable,
@@ -60,6 +60,8 @@ import {
   AAD_FIELD_SHA256,
 } from '../crypto/aad';
 import { decryptMetadataField } from '../crypto/metadata-helpers';
+import { recordAccountKeyActivity } from '../crypto/account-key-cache.js';
+import { refreshToken } from '../utils/auth.js';
 import { debugLog } from '../utils/debug-log.js';
 
 const LOG_PREFIX_FILE = '[arkfile-download]';
@@ -379,23 +381,16 @@ export class StreamingDownloadManager {
     this.startTime = Date.now();
     this.bytesDownloaded = 0;
 
-    const headers: Record<string, string> = {};
-    if (this.options.authToken) headers['Authorization'] = `Bearer ${this.options.authToken}`;
-
     const totalChunks = metadata.total_chunks;
 
     for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
       if (this.options.abortController?.signal.aborted) throw new Error('Download cancelled');
 
       const tFetch = Date.now();
-      const encryptedChunk = await downloadChunkWithRetry(
-        `${this.baseUrl}/api/files/${fileId}/chunks/${chunkIndex}`,
-        headers,
-        this.options.retryConfig,
-        (attempt, error, delay) => {
-          debugLog(`${LOG_PREFIX_FILE} Chunk ${chunkIndex} retry ${attempt} after ${delay}ms: ${error.message}`);
-        },
-        this.options.abortController?.signal,
+      const encryptedChunk = await this.fetchOwnerChunkWithAuthRefresh(
+        fileId,
+        chunkIndex,
+        totalChunks,
       );
       const fetchMs = Date.now() - tFetch;
 
@@ -408,6 +403,7 @@ export class StreamingDownloadManager {
       const decMs = Date.now() - tDec;
 
       this.bytesDownloaded += encryptedChunk.length;
+      recordAccountKeyActivity();
 
       const logInterval = Math.max(1, Math.floor(metadata.total_chunks / 10));
       if (chunkIndex < 3 || chunkIndex % logInterval === 0 || chunkIndex === metadata.total_chunks - 1) {
@@ -693,18 +689,97 @@ export class StreamingDownloadManager {
 
   /** Fetch download metadata for a file */
   private async fetchMetadata(fileId: string): Promise<ChunkedDownloadMetadata> {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (this.options.authToken) headers['Authorization'] = `Bearer ${this.options.authToken}`;
-    const response = await fetch(`${this.baseUrl}/api/files/${fileId}/meta`, {
-      method: 'GET',
-      headers,
-      credentials: 'include',
-    });
+    const doFetch = (): Promise<Response> => {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (this.options.authToken) headers['Authorization'] = `Bearer ${this.options.authToken}`;
+      return fetch(`${this.baseUrl}/api/files/${fileId}/meta`, {
+        method: 'GET',
+        headers,
+        credentials: 'include',
+      });
+    };
+
+    let response = await doFetch();
+    if (response.status === 401 && !this.options.authToken) {
+      const refreshed = await refreshToken();
+      if (refreshed.ok) {
+        response = await doFetch();
+      } else {
+        const expired = new Error('auth_expired') as Error & { status: number; code?: string };
+        expired.status = 401;
+        if (refreshed.error) expired.code = refreshed.error;
+        throw expired;
+      }
+    }
     if (!response.ok) {
       console.error(`${LOG_PREFIX_FILE} Metadata fetch failed: HTTP ${response.status} ${response.statusText}`);
       throw new Error(`Failed to fetch metadata: ${response.status} ${response.statusText}`);
     }
     return response.json();
+  }
+
+  /**
+   * Fetch a single encrypted owner chunk, refreshing the session cookie once
+   * on HTTP 401 (for example when a backgrounded tab's auto-refresh timer was
+   * throttled past the 30-minute JWT lifetime during a multi-gigabyte download).
+   */
+  private async fetchOwnerChunkWithAuthRefresh(
+    fileId: string,
+    chunkIndex: number,
+    totalChunks: number,
+  ): Promise<Uint8Array> {
+    const url = `${this.baseUrl}/api/files/${fileId}/chunks/${chunkIndex}`;
+    const doFetch = (): Promise<Response> => {
+      const headers: Record<string, string> = {};
+      if (this.options.authToken) headers['Authorization'] = `Bearer ${this.options.authToken}`;
+      const init: RequestInit = { headers, credentials: 'include' };
+      const signal = this.options.abortController?.signal;
+      if (signal) {
+        init.signal = signal;
+      }
+      return fetch(url, init);
+    };
+
+    const result = await withRetry(
+      async () => {
+        let response = await doFetch();
+        if (response.status === 401 && !this.options.authToken) {
+          debugLog(`${LOG_PREFIX_FILE} Chunk ${chunkIndex} got 401; refreshing session token and retrying once.`);
+          const refreshed = await refreshToken();
+          if (!refreshed.ok) {
+            const expired = new Error('auth_expired') as Error & { status: number; code?: string };
+            expired.status = 401;
+            if (refreshed.error) expired.code = refreshed.error;
+            throw expired;
+          }
+          response = await doFetch();
+          if (response.status === 401) {
+            const expired = new Error('auth_expired') as Error & { status: number };
+            expired.status = 401;
+            throw expired;
+          }
+        }
+        if (!response.ok) {
+          const error = new Error(
+            `HTTP ${response.status} ${response.statusText} fetching chunk ${chunkIndex + 1}/${totalChunks}`,
+          );
+          (error as Error & { status: number }).status = response.status;
+          throw error;
+        }
+        const arrayBuffer = await response.arrayBuffer();
+        return new Uint8Array(arrayBuffer);
+      },
+      this.options.retryConfig ?? {},
+      (attempt, error, delay) => {
+        debugLog(`${LOG_PREFIX_FILE} Chunk ${chunkIndex} retry ${attempt} after ${delay}ms: ${error.message}`);
+      },
+      this.options.abortController?.signal,
+    );
+
+    if (!result.success || !result.data) {
+      throw result.error || new Error(`Chunk ${chunkIndex + 1}/${totalChunks} failed after retries`);
+    }
+    return result.data;
   }
 
   /** Fetch download metadata for a shared file */

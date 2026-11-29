@@ -6,6 +6,7 @@ import {
   cleanupAccountKeyCache,
   isAccountKeyIdleLockHeld,
   isAccountKeyLocked,
+  recordAccountKeyActivity,
   setAccountKeyIdleLockHold,
   unlockAccountKey,
 } from '../crypto/account-key-cache';
@@ -75,6 +76,21 @@ describe('Account Key idle-lock hold during checkout', () => {
     setAccountKeyIdleLockHold(true);
     advance(121 * MINUTE);
     expect(isAccountKeyIdleLockHeld()).toBe(false);
+    advance(16 * MINUTE);
+    checkInactivityTimeout();
+    expect(isAccountKeyLocked()).toBe(true);
+  });
+
+  test('recordAccountKeyActivity resets idle timer while active and locks normally after transfer stops', () => {
+    // Simulate a 40-minute upload/download reporting chunk progress every 5 minutes
+    for (let step = 0; step < 8; step++) {
+      advance(5 * MINUTE);
+      recordAccountKeyActivity();
+      checkInactivityTimeout();
+      expect(isAccountKeyLocked()).toBe(false);
+    }
+
+    // Once transfer finishes and no further activity occurs, auto-lock fires after 15 minutes
     advance(16 * MINUTE);
     checkInactivityTimeout();
     expect(isAccountKeyLocked()).toBe(true);

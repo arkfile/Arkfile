@@ -89,6 +89,8 @@ interface FileMetaResponse {
  * 6. Show integrity panel (expected digest, inline result, Verify File entry).
  */
 export interface DownloadFileOptions {
+  /** Pre-resolved Account Key for batch downloads (avoids re-resolving per file). */
+  accountKey?: Uint8Array;
   /** When set, skip the custom-password modal and use this password for FEK unwrap. */
   customPassword?: string;
   /** When true, failures throw instead of only showing toasts (batch orchestration). */
@@ -208,7 +210,9 @@ export async function downloadFile(
     if (passwordType === 'account' || meta.password_type === 'account') {
       // Account-encrypted: get Account Key, decrypt FEK
       debugLog(`${LOG_PREFIX} Resolving account key for FEK decryption (passwordType=account)`);
-      const accountKey = await getAccountKey(username);
+      const accountKey = (options.accountKey && options.accountKey.length === 32)
+        ? options.accountKey
+        : await getAccountKey(username);
       if (!accountKey) {
         debugLog(`${LOG_PREFIX} Account key resolution cancelled or failed`);
         fail('Account key resolution cancelled');
@@ -229,7 +233,9 @@ export async function downloadFile(
     } else {
       // Custom-encrypted: need account key for metadata AND custom key for FEK
       debugLog(`${LOG_PREFIX} Resolving account key for metadata decryption (passwordType=custom)`);
-      const accountKey = await getAccountKey(username);
+      const accountKey = (options.accountKey && options.accountKey.length === 32)
+        ? options.accountKey
+        : await getAccountKey(username);
       if (!accountKey) {
         debugLog(`${LOG_PREFIX} Account key resolution cancelled or failed`);
         fail('Account key resolution cancelled');

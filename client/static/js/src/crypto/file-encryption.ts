@@ -94,6 +94,7 @@ import {
   lockAccountKey,
   unlockAccountKey,
   isAccountKeyLocked,
+  recordAccountKeyActivity,
   cleanupAccountKeyCache,
   type CacheDurationHours,
 } from './account-key-cache.js';
@@ -110,6 +111,7 @@ export {
   lockAccountKey,
   unlockAccountKey,
   isAccountKeyLocked,
+  recordAccountKeyActivity,
   cleanupAccountKeyCache,
   type CacheDurationHours,
 };

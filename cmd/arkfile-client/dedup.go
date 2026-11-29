@@ -44,32 +44,47 @@ func checkDedup(agentClient *AgentClient, accessToken, plaintextHash string) (*D
 }
 
 // verifyFileExistsOnServer asks the server to confirm the file is still present
-// and intact in backend storage. Returns true if the file exists.
+// and intact in backend storage. Refreshes the session token on 401 so a long
+// preceding SHA-256 hash never misclassifies an expired JWT as a missing file.
 func verifyFileExistsOnServer(client *HTTPClient, session *AuthSession, fileID string) (bool, error) {
+	if err := ensureFreshSessionToken(client, session, jwtRefreshThreshold); err != nil {
+		return false, err
+	}
 	endpoint := fmt.Sprintf("/api/files/%s/meta", fileID)
 
-	req, err := http.NewRequest("GET", client.baseURL+endpoint, nil)
-	if err != nil {
-		return false, fmt.Errorf("failed to create request: %w", err)
+	doGet := func() (*http.Response, error) {
+		req, err := http.NewRequest("GET", client.baseURL+endpoint, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create request: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+session.AccessToken)
+		return client.client.Do(req)
 	}
-	req.Header.Set("Authorization", "Bearer "+session.AccessToken)
 
-	resp, err := client.client.Do(req)
+	resp, err := doGet()
 	if err != nil {
 		return false, fmt.Errorf("request failed: %w", err)
 	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		refreshErr := refreshAfterUnauthorized(client, session, resp.Body)
+		resp.Body.Close()
+		if refreshErr != nil {
+			return false, refreshErr
+		}
+		resp, err = doGet()
+		if err != nil {
+			return false, fmt.Errorf("request failed after refresh: %w", err)
+		}
+	}
 	defer resp.Body.Close()
 
-	// 200 = file exists; 404 = file gone; other = treat as unknown (proceed with upload)
-	switch {
-	case resp.StatusCode == http.StatusOK:
+	switch resp.StatusCode {
+	case http.StatusOK:
 		return true, nil
-	case resp.StatusCode == http.StatusNotFound:
+	case http.StatusNotFound:
 		return false, nil
 	default:
-		// On unexpected status, assume file might not exist (proceed with upload)
-		logVerbose("Server returned status %d for file verification, treating as not found", resp.StatusCode)
-		return false, nil
+		return false, fmt.Errorf("unexpected status %d verifying file %s", resp.StatusCode, fileID)
 	}
 }
 
@@ -117,18 +132,33 @@ func performDedupCheck(agentClient *AgentClient, httpClient *HTTPClient, session
 // tryDecryptFilename attempts to fetch and decrypt the filename for a file ID.
 // Returns empty string on any failure (non-fatal).
 func tryDecryptFilename(client *HTTPClient, session *AuthSession, accountKey []byte, fileID string) string {
+	_ = ensureFreshSessionToken(client, session, jwtRefreshThreshold)
 	endpoint := fmt.Sprintf("/api/files/%s/meta", fileID)
 
-	req, err := http.NewRequest("GET", client.baseURL+endpoint, nil)
+	doGet := func() (*http.Response, error) {
+		req, err := http.NewRequest("GET", client.baseURL+endpoint, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+session.AccessToken)
+		req.Header.Set("Content-Type", "application/json")
+		return client.client.Do(req)
+	}
+
+	resp, err := doGet()
 	if err != nil {
 		return ""
 	}
-	req.Header.Set("Authorization", "Bearer "+session.AccessToken)
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := client.client.Do(req)
-	if err != nil {
-		return ""
+	if resp.StatusCode == http.StatusUnauthorized {
+		refreshErr := refreshAfterUnauthorized(client, session, resp.Body)
+		resp.Body.Close()
+		if refreshErr != nil {
+			return ""
+		}
+		resp, err = doGet()
+		if err != nil {
+			return ""
+		}
 	}
 	defer resp.Body.Close()
 

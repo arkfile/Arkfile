@@ -10,7 +10,16 @@
  * supplies the browser implementation.
  */
 
-import { batchSessionEndCode, isAuthenticated, noteAbsoluteBatchEnd, refreshToken } from '../utils/auth.js';
+import {
+  batchSessionEndCode,
+  getCurrentUser,
+  getUsernameFromToken,
+  isAuthenticated,
+  noteAbsoluteBatchEnd,
+  refreshToken,
+} from '../utils/auth.js';
+import { getAccountKey } from '../crypto/metadata-helpers.js';
+import { secureWipe } from '../crypto/primitives.js';
 import { showError, showSuccess, showWarning } from '../ui/messages.js';
 import { showProgress, updateProgress, hideProgress } from '../ui/progress.js';
 import { showPasswordPrompt, hidePasswordPrompt } from '../ui/password-modal.js';
@@ -467,6 +476,29 @@ export async function runDownloadBatch(
 }
 
 function browserBatchEnvironment(): BatchDownloadEnvironment {
+  // Resolve the Account Key once on the first file (after showDirectoryPicker
+  // has already consumed the transient user gesture) and reuse across the batch.
+  let batchAccountKey: Uint8Array | null = null;
+  const resolveBatchAccountKey = async (): Promise<Uint8Array | undefined> => {
+    if (batchAccountKey && batchAccountKey.length === 32) {
+      return batchAccountKey;
+    }
+    let username = getUsernameFromToken();
+    if (!username) {
+      const userInfo = await getCurrentUser(true);
+      username = userInfo?.username ?? null;
+    }
+    if (!username) {
+      return undefined;
+    }
+    const resolved = await getAccountKey(username);
+    if (!resolved) {
+      return undefined;
+    }
+    batchAccountKey = resolved.slice();
+    return batchAccountKey;
+  };
+
   return {
     pickDirectory: async () => {
       try {
@@ -489,7 +521,9 @@ function browserBatchEnvironment(): BatchDownloadEnvironment {
     },
     listDirectoryNames: listDirectoryEntryNames,
     downloadOne: async (target, opts) => {
+      const accountKey = await resolveBatchAccountKey();
       await downloadFile(target.file_id, target.password_hint, target.sha256sum, target.password_type, {
+        ...(accountKey ? { accountKey } : {}),
         ...(opts.customPassword !== undefined ? { customPassword: opts.customPassword } : {}),
         throwOnFailure: true,
         abortController: opts.abortController,
@@ -521,6 +555,10 @@ function browserBatchEnvironment(): BatchDownloadEnvironment {
       showSuccess(formatRoundSummary(summary));
     },
     onFinished: (result) => {
+      if (batchAccountKey) {
+        secureWipe(batchAccountKey);
+        batchAccountKey = null;
+      }
       const last = result.rounds[result.rounds.length - 1];
       if (!last) {
         return;
