@@ -874,7 +874,7 @@ if [ "$EXISTING_DEPLOYMENT" = "true" ]; then
     sleep 2
 
     if [ -d "$ARKFILE_DIR" ]; then
-        rm -rf "$ARKFILE_DIR/var/lib/seaweedfs/data"/* 2>/dev/null || true
+        rm -rf "$ARKFILE_DIR/var/lib/seaweedfs" 2>/dev/null || true
         rm -rf "$ARKFILE_DIR/var/lib/"*/storage/* 2>/dev/null || true
         rm -rf "$ARKFILE_DIR/var/lib/"*/rqlite/* 2>/dev/null || true
         rm -rf "$ARKFILE_DIR/var/lib/database/data"* 2>/dev/null || true

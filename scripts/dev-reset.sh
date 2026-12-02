@@ -175,9 +175,9 @@ echo -e "${CYAN}Step 2: Nuking data and secrets${NC}"
 echo "================================="
 
 if [ -d "$ARKFILE_DIR" ]; then
-    # Delete user data (S3-compatible storage - SeaweedFS backend)
+    # Delete user data (S3-compatible storage - SeaweedFS backend, including dotfiles like .vid_stamp)
     print_status "INFO" "Nuking user data..."
-    rm -rf "$ARKFILE_DIR/var/lib/seaweedfs/data"/* 2>/dev/null || true
+    rm -rf "$ARKFILE_DIR/var/lib/seaweedfs" 2>/dev/null || true
     rm -rf "$ARKFILE_DIR/var/lib/"*/storage/* 2>/dev/null || true
     
     # Delete database
