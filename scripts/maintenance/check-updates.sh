@@ -11,7 +11,7 @@ NC='\033[0m'
 
 # Configuration
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 # Help function
 show_help() {
@@ -95,7 +95,7 @@ check_tools() {
 
 # Get current rqlite version from setup script
 get_current_rqlite_version() {
-    local setup_script="${SCRIPT_DIR}/setup-rqlite-build.sh"
+    local setup_script="${PROJECT_ROOT}/scripts/setup/06-setup-rqlite-build.sh"
     if [[ -f "$setup_script" ]]; then
         grep '^VERSION=' "$setup_script" | head -1 | cut -d'"' -f2 | sed 's/^v*//'
     else
@@ -105,7 +105,7 @@ get_current_rqlite_version() {
 
 # Get current SeaweedFS version from setup script
 get_current_seaweedfs_version() {
-    local setup_script="${SCRIPT_DIR}/05-setup-seaweedfs.sh"
+    local setup_script="${PROJECT_ROOT}/scripts/setup/05-setup-seaweedfs.sh"
     if [[ -f "$setup_script" ]]; then
         grep '^SEAWEEDFS_VERSION=' "$setup_script" | head -1 | cut -d'"' -f2
     else
@@ -140,10 +140,10 @@ check_rqlite() {
         local icon
         case $status in
             "up_to_date") icon="[OK]" ;;
-            "update_available") icon="️ " ;;
+            "update_available") icon="[!]" ;;
             "error") icon="[X]" ;;
         esac
-        printf "  %-10s %s → %s %s\n" "rqlite:" "$current" "$latest" "$icon"
+        printf "  %-10s %s -> %s %s\n" "rqlite:" "$current" "$latest" "$icon"
     fi
 }
 
@@ -174,10 +174,10 @@ check_seaweedfs() {
         local icon
         case $status in
             "up_to_date") icon="[OK]" ;;
-            "update_available") icon="️ " ;;
+            "update_available") icon="[!]" ;;
             "error") icon="[X]" ;;
         esac
-        printf "  %-10s %s → %s %s\n" "SeaweedFS:" "$current" "$latest" "$icon"
+        printf "  %-10s %s -> %s %s\n" "SeaweedFS:" "$current" "$latest" "$icon"
     fi
 }
 
@@ -197,7 +197,7 @@ check_go_modules() {
     if [[ "$JSON_OUTPUT" == "true" ]]; then
         echo "\"go_modules\": {"
         local first=true
-        go list -u -m all 2>/dev/null | grep -v "^$(go list -m)$" | while IFS=' ' read -r module current latest indirect; do
+        go list -mod=readonly -u -m all 2>/dev/null | grep -v "^$(go list -mod=readonly -m)$" | while IFS=' ' read -r module current latest indirect; do
             if [[ "$current" != "$latest" && -n "$latest" && "$latest" != "$current" ]]; then
                 if [[ "$first" != "true" ]]; then
                     echo ","
@@ -233,9 +233,9 @@ check_go_modules() {
                     fi
                 fi
                 
-                printf "  %-35s %s → %s ️  (%s)\n" "$module:" "$current" "$latest" "$update_type"
+                printf "  %-35s %s -> %s [!] (%s)\n" "$module:" "$current" "$latest" "$update_type"
             fi
-        done < <(go list -u -m all 2>/dev/null | grep -v "^$(go list -m)$")
+        done < <(go list -mod=readonly -u -m all 2>/dev/null | grep -v "^$(go list -mod=readonly -m)$")
         
         if [[ "$updates_found" == "false" ]]; then
             echo -e "${CYAN}Go Modules:${NC}"
@@ -292,18 +292,18 @@ main() {
         echo -e "${YELLOW}To update dependencies:${NC}"
         
         if [[ "$CHECK_RQLITE" == "true" ]]; then
-            echo "  ./scripts/setup-rqlite-build.sh     # Update rqlite"
+            echo "  sudo ./scripts/setup/06-setup-rqlite-build.sh # Update rqlite"
         fi
         
         if [[ "$CHECK_SEAWEEDFS" == "true" ]]; then
-            echo "  ./scripts/05-setup-seaweedfs.sh      # Update SeaweedFS"
+            echo "  sudo ./scripts/setup/05-setup-seaweedfs.sh    # Update SeaweedFS"
         fi
         
         if [[ "$CHECK_GO" == "true" ]]; then
-            echo "  ./scripts/update-go-deps.sh   # Update Go modules"
+            echo "  ./scripts/maintenance/update-go-deps.sh       # Update Go modules"
         fi
         
-        echo "  ./scripts/update-dependencies.sh # Interactive updater"
+        echo "  ./scripts/maintenance/update-dependencies.sh  # Interactive updater"
     fi
 }
 

@@ -240,7 +240,7 @@ build_static_libraries() {
     # Compose CFLAGS / LDFLAGS for liboprf and libopaque builds.
     #   -I<libsodium include>      : point at vendored headers, never at host
     #   <libsodium.a path>         : static archive added to LDFLAGS directly
-    export CFLAGS="-O2 -fPIC"
+    export CFLAGS="-O2 -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2"
     export LDFLAGS="-static"
 
     # Vendor directories

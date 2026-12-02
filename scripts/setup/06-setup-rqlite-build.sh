@@ -9,8 +9,8 @@ BLUE='\033[0;34m'
 NC='\033[0m'
 
 # Configuration
-VERSION="10.0.0"  # Latest stable version of rqlite
-EXPECTED_COMMIT="462a7da2490131e597b33fdce72c4cdc52fe5142"  # Git commit for v10.0.0
+VERSION="10.8.1"  # Latest stable version of rqlite
+EXPECTED_COMMIT="bd9f40e0d939236530cced7d6fa533e27c10cfdf"  # Git commit for v10.8.1
 BASE_DIR="/opt/arkfile"
 CACHE_DIR="/var/cache/arkfile-rqlite-build"
 SOURCE_DIR="${CACHE_DIR}/rqlite-source"
@@ -219,9 +219,8 @@ get_minimum_go_version() {
         fi
     fi
     
-    # Check rqlite's requirements (we know it requires 1.24.0)
-    # In a real implementation, this could fetch from their repo
-    local rqlite_version="1.26.0"
+    # Check rqlite v10.8.1+ Go floor (go.mod requires 1.27.0)
+    local rqlite_version="1.27.0"
     
     # Use the higher of the two requirements
     if compare_go_versions "$rqlite_version" "$min_version"; then
@@ -338,42 +337,39 @@ check_go_available() {
     echo -e "${BLUE}Using GOTOOLCHAIN=$GOTOOLCHAIN${NC}"
 }
 
-# Check if rqlite is already installed
+# Check if rqlite is already installed at the exact pinned version
 check_existing_installation() {
     if command -v rqlited &> /dev/null && command -v rqlite &> /dev/null && [ "$FORCE_DOWNLOAD" != true ]; then
-        # Extract major version from rqlited output (e.g., "rqlited v8.38.2 linux..." -> "8")
-        # Handle both "rqlited v8.x.x" (v8 format) and "rqlited 9" (v9+ format)
-        INSTALLED_MAJOR=$(rqlited -version 2>&1 | head -n1 | grep -oE 'rqlited (v)?[0-9]+' | grep -oE '[0-9]+' || echo "unknown")
-        # Extract major version from target version (e.g., "9.1.0" -> "9")
-        TARGET_MAJOR=$(echo "${VERSION}" | cut -d. -f1)
-        
+        INSTALLED_VERSION=$(rqlited -version 2>&1 | head -n1 | awk '{print $2}' | sed 's/^v//' || echo "unknown")
+        [ -n "$INSTALLED_VERSION" ] || INSTALLED_VERSION="unknown"
+
         echo -e "${GREEN}rqlite binaries already installed${NC}"
-        echo "Installed major version: ${INSTALLED_MAJOR}"
-        echo "Target major version: ${TARGET_MAJOR}"
-        
-        if [ "$INSTALLED_MAJOR" = "$TARGET_MAJOR" ] && [ "$INSTALLED_MAJOR" != "unknown" ]; then
-            echo "Compatible major version ${INSTALLED_MAJOR} already installed. Skipping build..."
-            
+        echo "Installed version: ${INSTALLED_VERSION}"
+        echo "Target version:    ${VERSION}"
+
+        if [ "$INSTALLED_VERSION" = "${VERSION}" ]; then
+            echo "Pinned rqlite version ${VERSION} already installed. Skipping build..."
+
             # Still need to install systemd service files
             echo -e "${BLUE}Installing systemd service files...${NC}"
             sudo cp "${BASE_DIR}/systemd/rqlite.service" /etc/systemd/system/
-            
+
             # Create simplified data directory for single-node deployment
             echo "Setting up database directory..."
             sudo install -d -m 750 -o arkfile -g arkfile "${BASE_DIR}/var/lib/database"
-            
+
             # Reload systemd
             echo "Reloading systemd..."
             sudo systemctl daemon-reload
-            
+
             echo -e "${GREEN}rqlite cluster database setup complete!${NC}"
-            echo -e "${BLUE}Compatible binaries were already installed, systemd services configured.${NC}"
+            echo -e "${BLUE}Pinned binaries were already installed, systemd services configured.${NC}"
             exit 0
         else
-            if [ "$INSTALLED_MAJOR" = "unknown" ]; then
+            if [ "$INSTALLED_VERSION" = "unknown" ]; then
                 echo "Could not determine installed version. Proceeding with build of v${VERSION}..."
             else
-                echo "Different major version installed (${INSTALLED_MAJOR} vs ${TARGET_MAJOR}). Proceeding with build of v${VERSION}..."
+                echo "Installed version (${INSTALLED_VERSION}) differs from target (${VERSION}). Proceeding with build of v${VERSION}..."
             fi
         fi
     fi
@@ -482,9 +478,9 @@ build_rqlite() {
         export GOARCH=$(GOTOOLCHAIN="$GOTOOLCHAIN" "$GO_BINARY" env GOARCH)
     fi
     
-    # Build flags for optimization and static linking
+    # Build flags for optimization, version stamping, and static linking
     BUILD_FLAGS="-a -installsuffix cgo"
-    LDFLAGS="-w -s"  # Strip debug info for smaller binaries
+    LDFLAGS="-w -s -X github.com/rqlite/rqlite/v10/cmd.Version=${VERSION} -X github.com/rqlite/rqlite/v10/cmd.Commit=${EXPECTED_COMMIT}"
     
     # Add static linking for Linux
     if [ "$GOOS" = "linux" ]; then

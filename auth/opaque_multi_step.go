@@ -1,8 +1,6 @@
 package auth
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/../vendor_c/stef/libopaque/src -I${SRCDIR}/../vendor_c/stef/liboprf/src -I${SRCDIR}/../vendor_c/jedisct1/libsodium/src/libsodium/include
-#cgo LDFLAGS: -L${SRCDIR}/../vendor_c/stef/libopaque/src -L${SRCDIR}/../vendor_c/stef/liboprf/src -lopaque -loprf ${SRCDIR}/../vendor_c/jedisct1/libsodium/src/libsodium/.libs/libsodium.a
 #include "opaque_wrapper.h"
 #include <stdlib.h>
 */
@@ -11,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"time"
 	"unsafe"
 
@@ -26,6 +25,43 @@ func init() {
 // sodiumInitStatus exposes wrap_sodium_init for unit tests.
 func sodiumInitStatus() int {
 	return int(C.wrap_sodium_init())
+}
+
+type opaqueHeaderConstants struct {
+	UserRecordLen         int
+	SharedSecretLen       int
+	ExportKeyLen          int
+	AuthULen              int
+	RegistrationRecordLen int
+	UserSessionPublicLen  int
+	UserSessionSecretLen  int
+	ServerSessionLen      int
+	RegisterUserSecLen    int
+	RegisterRequestLen    int
+	RegisterPublicLen     int
+	RegisterSecretLen     int
+	ServerPrivateKeyLen   int
+}
+
+// queryCOpaqueConstants returns the live buffer sizes compiled from opaque.h and sodium.h.
+func queryCOpaqueConstants() opaqueHeaderConstants {
+	var raw C.wrap_opaque_constants
+	C.wrap_opaque_get_constants(&raw)
+	return opaqueHeaderConstants{
+		UserRecordLen:         int(raw.user_record_len),
+		SharedSecretLen:       int(raw.shared_secret_len),
+		ExportKeyLen:          int(raw.export_key_len),
+		AuthULen:              int(raw.auth_u_len),
+		RegistrationRecordLen: int(raw.registration_record_len),
+		UserSessionPublicLen:  int(raw.user_session_public_len),
+		UserSessionSecretLen:  int(raw.user_session_secret_len),
+		ServerSessionLen:      int(raw.server_session_len),
+		RegisterUserSecLen:    int(raw.register_user_sec_len),
+		RegisterRequestLen:    int(raw.register_request_len),
+		RegisterPublicLen:     int(raw.register_public_len),
+		RegisterSecretLen:     int(raw.register_secret_len),
+		ServerPrivateKeyLen:   int(raw.server_private_key_len),
+	}
 }
 
 // zeroCBytes overwrites a C-heap buffer of the given length with zeros before
@@ -48,8 +84,8 @@ func zeroBytes(b []byte) {
 
 // Multi-step OPAQUE registration flow
 
-// CreateRegistrationResponse handles server-side step of registration
-// Takes client's registration request (M) and returns server response (rpub) and secret (rsec)
+// CreateRegistrationResponse handles server-side step of registration.
+// Takes client's registration request (M) and returns server response (rpub) and secret (rsec).
 func CreateRegistrationResponse(requestData []byte) ([]byte, []byte, error) {
 	if len(requestData) != OPAQUE_REGISTER_REQUEST_LEN {
 		return nil, nil, fmt.Errorf("invalid registration request length: expected %d, got %d",
@@ -62,12 +98,14 @@ func CreateRegistrationResponse(requestData []byte) ([]byte, []byte, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get server keys: %w", err)
 	}
+	if len(serverPrivateKey) != OPAQUE_SERVER_PRIVATE_KEY_LEN {
+		return nil, nil, fmt.Errorf("invalid server private key length: expected %d, got %d",
+			OPAQUE_SERVER_PRIVATE_KEY_LEN, len(serverPrivateKey))
+	}
 
-	// Allocate buffers for server response
 	responseSecret := make([]byte, OPAQUE_REGISTER_SECRET_LEN)
 	responsePublic := make([]byte, OPAQUE_REGISTER_PUBLIC_LEN)
 
-	// Convert Go slices to C pointers
 	cRequestData := C.CBytes(requestData)
 	defer C.free(cRequestData)
 
@@ -75,12 +113,15 @@ func CreateRegistrationResponse(requestData []byte) ([]byte, []byte, error) {
 	defer C.free(cServerPrivateKey)
 	defer zeroCBytes(cServerPrivateKey, len(serverPrivateKey))
 
-	// Call C function
 	ret := C.wrap_opaque_create_registration_response(
 		(*C.uint8_t)(cRequestData),
+		C.size_t(len(requestData)),
 		(*C.uint8_t)(cServerPrivateKey),
-		(*C.uint8_t)(&responseSecret[0]),
-		(*C.uint8_t)(&responsePublic[0]),
+		C.size_t(len(serverPrivateKey)),
+		(*C.uint8_t)(unsafe.Pointer(&responseSecret[0])),
+		C.size_t(len(responseSecret)),
+		(*C.uint8_t)(unsafe.Pointer(&responsePublic[0])),
+		C.size_t(len(responsePublic)),
 	)
 
 	if ret != 0 {
@@ -88,12 +129,11 @@ func CreateRegistrationResponse(requestData []byte) ([]byte, []byte, error) {
 		return nil, nil, fmt.Errorf("registration response creation failed: error code %d", ret)
 	}
 
-	// Return both the public response (sent to client) and secret (kept by server)
 	return responsePublic, responseSecret, nil
 }
 
-// StoreUserRecord finalizes registration by storing the user record
-// Takes the server secret and client's finalized registration record, returns complete user record
+// StoreUserRecord finalizes registration by storing the user record.
+// Takes the server secret and client's finalized registration record, returns complete user record.
 func StoreUserRecord(rsec []byte, rrec []byte) ([]byte, error) {
 	if len(rsec) != OPAQUE_REGISTER_SECRET_LEN {
 		return nil, fmt.Errorf("invalid server secret length: expected %d, got %d",
@@ -105,11 +145,9 @@ func StoreUserRecord(rsec []byte, rrec []byte) ([]byte, error) {
 			OPAQUE_REGISTRATION_RECORD_LEN, len(rrec))
 	}
 
-	// Allocate buffer for final user record
 	userRecord := make([]byte, OPAQUE_USER_RECORD_LEN)
 
-	// Convert Go slices to C pointers. The server secret (rsec) and client
-	// record (rrec) are sensitive; scrub their C-heap copies before freeing.
+	// Scrub sensitive C-heap copies before freeing.
 	cServerSecret := C.CBytes(rsec)
 	defer C.free(cServerSecret)
 	defer zeroCBytes(cServerSecret, len(rsec))
@@ -122,18 +160,19 @@ func StoreUserRecord(rsec []byte, rrec []byte) ([]byte, error) {
 	defer C.free(cUserRecord)
 	defer zeroCBytes(cUserRecord, OPAQUE_USER_RECORD_LEN)
 
-	// Call libopaque's StoreUserRecord function
 	ret := C.wrap_opaque_store_user_record(
 		(*C.uint8_t)(cServerSecret),
+		C.size_t(len(rsec)),
 		(*C.uint8_t)(cClientRecord),
+		C.size_t(len(rrec)),
 		(*C.uint8_t)(cUserRecord),
+		C.size_t(OPAQUE_USER_RECORD_LEN),
 	)
 
 	if ret != 0 {
 		return nil, fmt.Errorf("user record storage failed: error code %d", ret)
 	}
 
-	// Copy the result back to our slice
 	copy(userRecord, C.GoBytes(unsafe.Pointer(cUserRecord), C.int(OPAQUE_USER_RECORD_LEN)))
 
 	return userRecord, nil
@@ -141,8 +180,8 @@ func StoreUserRecord(rsec []byte, rrec []byte) ([]byte, error) {
 
 // Multi-step OPAQUE authentication flow
 
-// CreateCredentialResponse handles server-side step of authentication
-// Takes client's credential request (pub), user record (rec), and username, returns server response
+// CreateCredentialResponse handles server-side step of authentication.
+// Takes client's credential request (pub), user record (rec), and username, returns server response.
 func CreateCredentialResponse(credentialRequest []byte, userRecord []byte, username string) ([]byte, []byte, error) {
 	if len(credentialRequest) != OPAQUE_USER_SESSION_PUBLIC_LEN {
 		return nil, nil, fmt.Errorf("invalid credential request length: expected %d, got %d",
@@ -154,6 +193,18 @@ func CreateCredentialResponse(credentialRequest []byte, userRecord []byte, usern
 			OPAQUE_USER_RECORD_LEN, len(userRecord))
 	}
 
+	if username == "" {
+		return nil, nil, fmt.Errorf("username (idU) is required")
+	}
+	if len(username) > math.MaxUint16 {
+		return nil, nil, fmt.Errorf("username exceeds maximum OPAQUE length (%d bytes)", math.MaxUint16)
+	}
+
+	serverID := OpaqueServerID()
+	if serverID == "" || len(serverID) > math.MaxUint16 {
+		return nil, nil, fmt.Errorf("invalid server identity (idS) length")
+	}
+
 	// Allocate buffers for server response. The server-side session key (sk)
 	// is never used by Arkfile, so scrub it on return rather than leaving it
 	// in memory.
@@ -162,21 +213,10 @@ func CreateCredentialResponse(credentialRequest []byte, userRecord []byte, usern
 	defer zeroBytes(sk)
 	authU := make([]byte, OPAQUE_AUTH_U_LEN)
 
-	// Prepare context
 	context := []byte("arkfile_auth")
-	contextLen := uint16(len(context))
-
-	// Prepare IDs
 	idU := []byte(username)
-	idULen := uint16(len(idU))
+	idS := []byte(serverID)
 
-	// Server identity (idS) bound into the OPAQUE transcript. Sourced from a
-	// single server-side config so the browser and CLI (which fetch it via
-	// /api/config/opaque) stay in lockstep.
-	idS := []byte(OpaqueServerID())
-	idSLen := uint16(len(idS))
-
-	// Convert Go slices to C pointers
 	cCredentialRequest := C.CBytes(credentialRequest)
 	defer C.free(cCredentialRequest)
 
@@ -193,19 +233,23 @@ func CreateCredentialResponse(credentialRequest []byte, userRecord []byte, usern
 	cIdS := C.CBytes(idS)
 	defer C.free(cIdS)
 
-	// Call C function with correct parameters
 	ret := C.wrap_opaque_create_credential_response(
-		(*C.uint8_t)(cCredentialRequest),        // pub: client's credential request public key
-		(*C.uint8_t)(cUserRecord),               // rec: user record from database
-		(*C.uint8_t)(cIdU),                      // idU: username
-		C.uint16_t(idULen),                      // idU_len: username length
-		(*C.uint8_t)(cIdS),                      // idS: server ID
-		C.uint16_t(idSLen),                      // idS_len: server ID length
-		(*C.uint8_t)(cContext),                  // ctx: context string
-		C.uint16_t(contextLen),                  // ctx_len: context length
-		(*C.uint8_t)(unsafe.Pointer(&resp[0])),  // resp: server response
-		(*C.uint8_t)(unsafe.Pointer(&sk[0])),    // sk: session key
-		(*C.uint8_t)(unsafe.Pointer(&authU[0])), // authU: authentication token
+		(*C.uint8_t)(cCredentialRequest),
+		C.size_t(len(credentialRequest)),
+		(*C.uint8_t)(cUserRecord),
+		C.size_t(len(userRecord)),
+		(*C.uint8_t)(cIdU),
+		C.size_t(len(idU)),
+		(*C.uint8_t)(cIdS),
+		C.size_t(len(idS)),
+		(*C.uint8_t)(cContext),
+		C.size_t(len(context)),
+		(*C.uint8_t)(unsafe.Pointer(&resp[0])),
+		C.size_t(len(resp)),
+		(*C.uint8_t)(unsafe.Pointer(&sk[0])),
+		C.size_t(len(sk)),
+		(*C.uint8_t)(unsafe.Pointer(&authU[0])),
+		C.size_t(len(authU)),
 	)
 
 	if ret != 0 {
@@ -213,19 +257,16 @@ func CreateCredentialResponse(credentialRequest []byte, userRecord []byte, usern
 		return nil, nil, fmt.Errorf("credential response creation failed: error code %d", ret)
 	}
 
-	// Return resp (sent to client) and authU (stored for verification)
-	// sk is server-side session key, not used in our implementation
 	return resp, authU, nil
 }
 
-// UserAuth validates the client's authentication token
-// Takes server's authU and client's authU, returns true if they match
+// UserAuth validates the client's authentication token.
+// Takes server's authU and client's authU, returns nil if they match.
 func UserAuth(authUServer []byte, authUClient []byte) error {
 	if len(authUServer) != OPAQUE_AUTH_U_LEN || len(authUClient) != OPAQUE_AUTH_U_LEN {
 		return fmt.Errorf("invalid authU length: expected %d bytes", OPAQUE_AUTH_U_LEN)
 	}
 
-	// Convert Go slices to C pointers
 	cAuthUServer := C.CBytes(authUServer)
 	defer C.free(cAuthUServer)
 	defer zeroCBytes(cAuthUServer, len(authUServer))
@@ -234,10 +275,11 @@ func UserAuth(authUServer []byte, authUClient []byte) error {
 	defer C.free(cAuthUClient)
 	defer zeroCBytes(cAuthUClient, len(authUClient))
 
-	// Call C function
 	ret := C.wrap_opaque_user_auth(
 		(*C.uint8_t)(cAuthUServer),
+		C.size_t(len(authUServer)),
 		(*C.uint8_t)(cAuthUClient),
+		C.size_t(len(authUClient)),
 	)
 
 	if ret != 0 {

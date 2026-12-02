@@ -21,6 +21,12 @@ export GOMAXPROCS="$(get_parallel_jobs)" && \
 go test ./... -count=1
 ```
 
+   To also run Go `-asan` + out-of-tree C ASan/UBSan and OPAQUE cgo fuzzers (no sudo; writes only under `/tmp/arkfile-cgo-sanitizers`):
+
+```bash
+bash scripts/testing/test-cgo-sanitizers.sh --fuzz 5s
+```
+
 2. **Complete TypeScript checks** (type-check, builds, and unit tests; no sudo):
 
 ```bash

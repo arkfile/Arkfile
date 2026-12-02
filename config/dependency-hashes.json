@@ -1,23 +1,30 @@
 {
   "version": "1.0",
   "description": "Verified dependency checksums for Arkfile project",
-  "last_updated": "2026-04-07",
+  "last_updated": "2026-12-02",
   "dependencies": {
     "seaweedfs": {
-      "4.18": {
+      "4.56": {
         "linux-amd64": {
-          "url": "https://github.com/seaweedfs/seaweedfs/releases/download/4.18/linux_amd64.tar.gz",
-          "sha256": "abe924a3b5a16af889675005b7ee3ffcc424bc78c7f0be1126a8c8681667c22c",
-          "verified_date": "2026-06-08",
+          "url": "https://github.com/seaweedfs/seaweedfs/releases/download/4.56/linux_amd64.tar.gz",
+          "sha256": "a8e88eddf8d3d11bcc1ed9da13f005a62f30d2c960d0f33e1ad1c34642223a77",
+          "verified_date": "2026-12-02",
           "verification_method": "pinned_sha256",
-          "notes": "SeaweedFS pinned to official release SHA-256 for maximum supply-chain security"
+          "notes": "SeaweedFS 4.56 pinned to official GitHub release SHA-256 (cross-checked against upstream .md5)"
+        },
+        "freebsd-amd64": {
+          "url": "https://github.com/seaweedfs/seaweedfs/releases/download/4.56/freebsd_amd64.tar.gz",
+          "sha256": "fb2aeb936d4ea04cc61c24a6a64f059016b06a3ca1290ac8112544da2ed7c3f8",
+          "verified_date": "2026-12-02",
+          "verification_method": "pinned_sha256",
+          "notes": "SeaweedFS 4.56 FreeBSD amd64 digest from official GitHub release metadata"
         }
       }
     }
   },
   "verification_notes": {
-    "seaweedfs": "SeaweedFS provides MD5 checksums for each GitHub release. The setup script verifies the checksum on every install.",
-    "rqlite": "rqlite is built from source (see scripts/setup/06-setup-rqlite-build.sh) and does not use pre-built binaries.",
+    "seaweedfs": "scripts/setup/05-setup-seaweedfs.sh verifies the downloaded tarball against the repo-pinned SHA-256 digest before extraction.",
+    "rqlite": "rqlite is built from source at a pinned tag and commit SHA (see scripts/setup/06-setup-rqlite-build.sh) and does not use pre-built binaries.",
     "security_policy": "All hashes in this file have been manually verified. Do not trust this file if it has been modified outside of version control."
   }
 }

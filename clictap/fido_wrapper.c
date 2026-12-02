@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+_Static_assert(WRAP_FIDO_CRED_ES256 == COSE_ES256, "WRAP_FIDO_CRED_ES256 must match libfido2 COSE_ES256");
+
 static int copy_bytes(uint8_t **dst, size_t *dst_len, const uint8_t *src, size_t src_len) {
     if (src_len == 0 || src == NULL) {
         *dst = NULL;
@@ -38,6 +40,12 @@ int wrap_fido_init(void) {
 }
 
 int wrap_fido_list_devices(char ***paths_out, size_t *count) {
+    if (paths_out == NULL || count == NULL) {
+        return -1;
+    }
+    *paths_out = NULL;
+    *count = 0;
+
     const size_t max = 64;
     fido_dev_info_t *info = fido_dev_info_new(max);
     if (info == NULL) {
@@ -48,6 +56,11 @@ int wrap_fido_list_devices(char ***paths_out, size_t *count) {
     if (fido_dev_info_manifest(info, max, &found) != FIDO_OK) {
         fido_dev_info_free(&info, max);
         return -2;
+    }
+
+    if (found == 0) {
+        fido_dev_info_free(&info, max);
+        return 0;
     }
 
     char **out = (char **)calloc(found, sizeof(char *));

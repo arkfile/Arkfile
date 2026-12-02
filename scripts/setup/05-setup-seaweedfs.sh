@@ -9,9 +9,8 @@ NC='\033[0m'
 
 # Configuration
 BASE_DIR="/opt/arkfile"
-SEAWEEDFS_VERSION="4.18"
+SEAWEEDFS_VERSION="4.56"
 SEAWEEDFS_DOWNLOAD_URL="https://github.com/seaweedfs/seaweedfs/releases/download/${SEAWEEDFS_VERSION}/linux_amd64.tar.gz"
-SEAWEEDFS_MD5_URL="https://github.com/seaweedfs/seaweedfs/releases/download/${SEAWEEDFS_VERSION}/linux_amd64.tar.gz.md5"
 INSTALL_DIR="/usr/local/bin"
 CACHE_DIR="/var/cache/arkfile/seaweedfs"
 
@@ -53,7 +52,7 @@ if [ "${NEEDS_INSTALL}" = "true" ]; then
 
     # Verify repo-pinned SHA-256 checksum
     echo "Verifying SHA-256 checksum against repo-pinned digest..."
-    EXPECTED_SHA256="abe924a3b5a16af889675005b7ee3ffcc424bc78c7f0be1126a8c8681667c22c"
+    EXPECTED_SHA256="a8e88eddf8d3d11bcc1ed9da13f005a62f30d2c960d0f33e1ad1c34642223a77"
     ACTUAL_SHA256=$(sha256sum "${TARBALL}" | awk '{print $1}')
 
     if [ "${EXPECTED_SHA256}" != "${ACTUAL_SHA256}" ]; then

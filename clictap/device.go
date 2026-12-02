@@ -1,17 +1,20 @@
 package clictap
 
 /*
-#cgo CFLAGS: -I${SRCDIR}
+#cgo CFLAGS: -Wall -Wextra -Werror=implicit-function-declaration -Werror=format-security -fstack-protector-strong -I${SRCDIR}
 #include "fido_wrapper.h"
 #include <stdlib.h>
 #include <string.h>
 */
 import "C"
 import (
+	"crypto/sha256"
 	"fmt"
 	"sync"
 	"unsafe"
 )
+
+const maxFIDOOutputBytes = 64 * 1024
 
 var initOnce sync.Once
 var initErr error
@@ -44,6 +47,19 @@ func cFree(p unsafe.Pointer) {
 	}
 }
 
+func copyCOutputBytes(ptr *C.uint8_t, n C.size_t, label string) ([]byte, error) {
+	if n == 0 {
+		return nil, nil
+	}
+	if ptr == nil {
+		return nil, fmt.Errorf("libfido2 returned null %s buffer with length %d", label, int(n))
+	}
+	if n > maxFIDOOutputBytes {
+		return nil, fmt.Errorf("libfido2 %s length %d exceeds safety cap (%d)", label, int(n), maxFIDOOutputBytes)
+	}
+	return C.GoBytes(unsafe.Pointer(ptr), C.int(n)), nil
+}
+
 // ListDevices returns hidraw paths for connected FIDO devices.
 func ListDevices() ([]string, error) {
 	if err := ensureInit(); err != nil {
@@ -63,7 +79,7 @@ func ListDevices() ([]string, error) {
 	}
 
 	paths := make([]string, n)
-	cPathArr := (*[1 << 20]*C.char)(unsafe.Pointer(cPaths))[:n:n]
+	cPathArr := unsafe.Slice(cPaths, n)
 	for i := 0; i < n; i++ {
 		paths[i] = C.GoString(cPathArr[i])
 	}
@@ -108,7 +124,7 @@ func MakeCredential(devicePath string, opts MakeCredentialOptions) (*Attestation
 	if err := ensureInit(); err != nil {
 		return nil, err
 	}
-	if len(opts.ClientDataHash) == 0 || opts.RPID == "" || len(opts.UserID) == 0 {
+	if len(opts.ClientDataHash) != sha256.Size || opts.RPID == "" || len(opts.UserID) == 0 {
 		return nil, fmt.Errorf("invalid make-credential parameters")
 	}
 
@@ -173,14 +189,18 @@ func MakeCredential(devicePath string, opts MakeCredentialOptions) (*Attestation
 		return nil, fmt.Errorf("security key enrollment failed (touch the key when prompted)")
 	}
 
-	att := &Attestation{}
-	if cOut.auth_data_len > 0 {
-		att.AuthData = C.GoBytes(unsafe.Pointer(cOut.auth_data), C.int(cOut.auth_data_len))
+	authData, err := copyCOutputBytes(cOut.auth_data, cOut.auth_data_len, "auth_data")
+	if err != nil {
+		return nil, err
 	}
-	if cOut.credential_id_len > 0 {
-		att.CredentialID = C.GoBytes(unsafe.Pointer(cOut.credential_id), C.int(cOut.credential_id_len))
+	credID, err := copyCOutputBytes(cOut.credential_id, cOut.credential_id_len, "credential_id")
+	if err != nil {
+		return nil, err
 	}
-	return att, nil
+	return &Attestation{
+		AuthData:     authData,
+		CredentialID: credID,
+	}, nil
 }
 
 // GetAssertion runs authenticatorGetAssertion on the given device path.
@@ -188,7 +208,7 @@ func GetAssertion(devicePath string, opts AssertOptions) (*Assertion, error) {
 	if err := ensureInit(); err != nil {
 		return nil, err
 	}
-	if len(opts.ClientDataHash) == 0 || opts.RPID == "" {
+	if len(opts.ClientDataHash) != sha256.Size || opts.RPID == "" {
 		return nil, fmt.Errorf("invalid assertion parameters")
 	}
 
@@ -220,8 +240,8 @@ func GetAssertion(devicePath string, opts AssertOptions) (*Assertion, error) {
 			return nil, fmt.Errorf("calloc failed")
 		}
 
-		ptrArr := (*[1 << 20]*C.uchar)(unsafe.Pointer(cIDPtrs))[:n:n]
-		lenArr := (*[1 << 20]C.size_t)(unsafe.Pointer(cLens))[:n:n]
+		ptrArr := unsafe.Slice(cIDPtrs, n)
+		lenArr := unsafe.Slice(cLens, n)
 
 		for i, id := range opts.AllowCredentialIDs {
 			if len(id) == 0 {
@@ -281,17 +301,23 @@ func GetAssertion(devicePath string, opts AssertOptions) (*Assertion, error) {
 		return nil, fmt.Errorf("security key authentication failed (touch the key when prompted)")
 	}
 
-	a := &Assertion{}
-	if cOut.auth_data_len > 0 {
-		a.AuthData = C.GoBytes(unsafe.Pointer(cOut.auth_data), C.int(cOut.auth_data_len))
+	authData, err := copyCOutputBytes(cOut.auth_data, cOut.auth_data_len, "auth_data")
+	if err != nil {
+		return nil, err
 	}
-	if cOut.signature_len > 0 {
-		a.Signature = C.GoBytes(unsafe.Pointer(cOut.signature), C.int(cOut.signature_len))
+	sig, err := copyCOutputBytes(cOut.signature, cOut.signature_len, "signature")
+	if err != nil {
+		return nil, err
 	}
-	if cOut.credential_id_len > 0 {
-		a.CredentialID = C.GoBytes(unsafe.Pointer(cOut.credential_id), C.int(cOut.credential_id_len))
+	credID, err := copyCOutputBytes(cOut.credential_id, cOut.credential_id_len, "credential_id")
+	if err != nil {
+		return nil, err
 	}
-	return a, nil
+	return &Assertion{
+		AuthData:     authData,
+		Signature:    sig,
+		CredentialID: credID,
+	}, nil
 }
 
 // SelectDevice returns the first listed device path (single-key v1).

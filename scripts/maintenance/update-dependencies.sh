@@ -11,7 +11,7 @@ NC='\033[0m'
 
 # Configuration
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 # Help function
 show_help() {
@@ -61,11 +61,11 @@ check_scripts() {
         missing_scripts+=("update-go-deps.sh")
     fi
     
-    if [[ ! -f "$SCRIPT_DIR/setup-rqlite-build.sh" ]]; then
-        missing_scripts+=("setup-rqlite-build.sh")
+    if [[ ! -f "$PROJECT_ROOT/scripts/setup/06-setup-rqlite-build.sh" ]]; then
+        missing_scripts+=("06-setup-rqlite-build.sh")
     fi
     
-    if [[ ! -f "$SCRIPT_DIR/../setup/05-setup-seaweedfs.sh" ]]; then
+    if [[ ! -f "$PROJECT_ROOT/scripts/setup/05-setup-seaweedfs.sh" ]]; then
         missing_scripts+=("05-setup-seaweedfs.sh")
     fi
     
@@ -91,15 +91,15 @@ check_for_updates() {
         echo "$check_output"
         
         # Parse output to determine what updates are available
-        if echo "$check_output" | grep -q "^  rqlite:.*️"; then
+        if echo "$check_output" | grep -q "^  rqlite:.*\[!\]"; then
             rqlite_updates=true
         fi
         
-        if echo "$check_output" | grep -q "^  SeaweedFS:.*️"; then
+        if echo "$check_output" | grep -q "^  SeaweedFS:.*\[!\]"; then
             seaweedfs_updates=true
         fi
         
-        if echo "$check_output" | grep -q "Go Module Updates:" || echo "$check_output" | grep -q "️.*patch)"; then
+        if echo "$check_output" | grep -q "Go Module Updates:" || echo "$check_output" | grep -q "\[!\] (patch)"; then
             go_updates=true
         fi
         
@@ -194,7 +194,7 @@ handle_choice() {
         "$RQLITE_OPTION")
             if [[ -n "$RQLITE_OPTION" ]]; then
                 echo -e "${BLUE}Updating rqlite...${NC}"
-                if "$SCRIPT_DIR/setup-rqlite-build.sh"; then
+                if sudo "$PROJECT_ROOT/scripts/setup/06-setup-rqlite-build.sh"; then
                     echo -e "${GREEN}[OK] rqlite updated successfully${NC}"
                 else
                     echo -e "${RED}[X] rqlite update failed${NC}"
@@ -206,7 +206,7 @@ handle_choice() {
         "$SEAWEEDFS_OPTION")
             if [[ -n "$SEAWEEDFS_OPTION" ]]; then
                 echo -e "${BLUE}Updating SeaweedFS...${NC}"
-                if "$SCRIPT_DIR/../setup/05-setup-seaweedfs.sh"; then
+                if sudo "$PROJECT_ROOT/scripts/setup/05-setup-seaweedfs.sh"; then
                     echo -e "${GREEN}[OK] SeaweedFS updated successfully${NC}"
                 else
                     echo -e "${RED}[X] SeaweedFS update failed${NC}"
@@ -230,14 +230,14 @@ handle_choice() {
                 
                 if [[ "$RQLITE_UPDATES" == "true" ]]; then
                     echo -e "${CYAN}Updating rqlite...${NC}"
-                    if ! "$SCRIPT_DIR/setup-rqlite-build.sh"; then
+                    if ! sudo "$PROJECT_ROOT/scripts/setup/06-setup-rqlite-build.sh"; then
                         success=false
                     fi
                 fi
                 
                 if [[ "$SEAWEEDFS_UPDATES" == "true" ]]; then
                     echo -e "${CYAN}Updating SeaweedFS...${NC}"
-                    if ! "$SCRIPT_DIR/../setup/05-setup-seaweedfs.sh"; then
+                    if ! sudo "$PROJECT_ROOT/scripts/setup/05-setup-seaweedfs.sh"; then
                         success=false
                     fi
                 fi

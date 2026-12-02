@@ -17,7 +17,7 @@ export BUILD_ROOT="${ARKFILE_BUILD_DIR:-/var/tmp/arkfile-build}"
 # github.com/caddy-dns/desec tags start at v1.0.0 (v0.2.x is libdns/desec, not this module).
 # deSEC v1.1.0 and Caddy v2.11.4 both resolve the stable libdns v1.1.1 API.
 export XCADDY_VERSION="${XCADDY_VERSION:-v0.4.6}"
-export CADDY_VERSION="${CADDY_VERSION:-v2.11.4}"
+export CADDY_VERSION="${CADDY_VERSION:-v2.11.9}"
 export CADDY_DESEC_MODULE="${CADDY_DESEC_MODULE:-github.com/caddy-dns/desec@v1.1.0}"
 export SYFT_VERSION="${SYFT_VERSION:-v1.48.0}"
 
@@ -64,12 +64,12 @@ export VENDOR_C_LIBSODIUM_COMMIT="${VENDOR_C_LIBSODIUM_COMMIT:-77e1ce5d6dee871c4
 
 export LIBFIDO2_VERSION="${LIBFIDO2_VERSION:-1.17.0}"
 export LIBFIDO2_COMMIT="${LIBFIDO2_COMMIT:-b974e7cf2ee7392134cc12c08b76a068cf250dd8}"
-export LIBCBOR_VERSION="${LIBCBOR_VERSION:-0.14.0}"
-export LIBCBOR_COMMIT="${LIBCBOR_COMMIT:-6730c20ab487c0b4dc5fb3fea918937085355bac}"
+export LIBCBOR_VERSION="${LIBCBOR_VERSION:-0.14.1}"
+export LIBCBOR_COMMIT="${LIBCBOR_COMMIT:-4218162778124ab87b108bac3456aecd6d9d1938}"
 export ZLIB_VERSION="${ZLIB_VERSION:-1.3.2}"
 export ZLIB_COMMIT="${ZLIB_COMMIT:-da607da739fa6047df13e66a2af6b8bec7c2a498}"
-export OPENSSL_VERSION="${OPENSSL_VERSION:-3.5.7}"
-export OPENSSL_COMMIT="${OPENSSL_COMMIT:-8cf17aaeb4599f8af87fefd810b5b5fee90fe69e}"
+export OPENSSL_VERSION="${OPENSSL_VERSION:-3.5.10}"
+export OPENSSL_COMMIT="${OPENSSL_COMMIT:-938b2b47eb2a7c2d12fd0f23aa14b560249883ca}"
 export EMSCRIPTEN_VERSION="${EMSCRIPTEN_VERSION:-6.0.3}"
 export LIBSODIUM_JS_VERSION="${LIBSODIUM_JS_VERSION:-0.8.4}"
 export LIBSODIUM_JS_COMMIT="${LIBSODIUM_JS_COMMIT:-2830fcf2ce8cefd3fdc7e1efc9fc1cee1d2d95b7}"
@@ -919,7 +919,7 @@ fido_platform_stamp() {
     fi
     compiler_target=$(cc -dumpmachine 2>/dev/null || echo unknown)
     compiler_version=$(cc -dumpfullversion -dumpversion 2>/dev/null || echo unknown)
-    echo "fido-v2:${BUILD_PLATFORM}:${openssl_target}:${compiler_target}:${compiler_version}:static:openssl-${OPENSSL_COMMIT}:libfido2-${LIBFIDO2_COMMIT}:libcbor-${LIBCBOR_COMMIT}:zlib-${ZLIB_COMMIT}"
+    echo "fido-v3:${BUILD_PLATFORM}:${openssl_target}:${compiler_target}:${compiler_version}:static-hardened:openssl-${OPENSSL_COMMIT}:libfido2-${LIBFIDO2_COMMIT}:libcbor-${LIBCBOR_COMMIT}:zlib-${ZLIB_COMMIT}"
 }
 
 fido_cache_valid() {
@@ -950,7 +950,7 @@ native_crypto_platform_stamp() {
     oprf_commit=$(git -C "$VENDOR_C_LIBOPRF_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
     compiler_target=$(cc -dumpmachine 2>/dev/null || echo unknown)
     compiler_version=$(cc -dumpfullversion -dumpversion 2>/dev/null || echo unknown)
-    echo "native-crypto-v2:${BUILD_PLATFORM}:${compiler_target}:${compiler_version}:static-no-pie-no-pthreads:libsodium-${sodium_commit}:libopaque-${opaque_commit}:liboprf-${oprf_commit}"
+    echo "native-crypto-v3:${BUILD_PLATFORM}:${compiler_target}:${compiler_version}:static-hardened-no-pie-no-pthreads:libsodium-${sodium_commit}:libopaque-${opaque_commit}:liboprf-${oprf_commit}"
 }
 
 native_crypto_cache_valid() {
