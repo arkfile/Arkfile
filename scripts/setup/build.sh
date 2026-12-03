@@ -310,6 +310,56 @@ ensure_build_dir
 echo -e "${GREEN}Building in directory: ${BUILD_DIR}${NC}"
 echo -e "${GREEN}Source directory: $(pwd)${NC}"
 
+# Resolve Bun and install/audit locked workspace dependencies before WASM and
+# TypeScript builds so both stages share the single frozen root lockfile
+# (including the pinned terser CLI used to minify libopaque.js) and fail fast on
+# lockfile drift or high-severity advisories.
+BUN_CMD="$(find_bun_binary || true)"
+if [ -z "$BUN_CMD" ]; then
+    echo -e "${RED}[X] Bun is required for JS/TypeScript build steps${NC}"
+    print_bun_install_hint
+    exit 1
+fi
+if ! require_bun_zig_build "$BUN_CMD"; then
+    echo -e "${RED}[X] Bun 1.3.x (last Zig-built line) is required for JS/TypeScript build steps${NC}"
+    exit 1
+fi
+
+echo -e "${GREEN}Using Bun $(${BUN_CMD} --version) for JS/TypeScript build steps${NC}"
+
+# Set up PATH to include bun directory for package.json scripts and child build scripts
+BUN_DIR=$(dirname "${BUN_CMD}")
+export PATH="${BUN_DIR}:${PATH}"
+
+# Always install from the workspace root. The single root lockfile covers the
+# frontend, WASM minifier (terser), and Playwright dependencies, including all
+# transitive resolutions. --frozen-lockfile refuses to install if package.json
+# and bun.lock disagree. This prevents supply-chain drift on every deploy and
+# enforces that any dependency-version change must be a deliberate, reviewed
+# update to both files.
+if [ -d "client/static/js/node_modules" ]; then
+    echo "Removing legacy nested node_modules before workspace install..."
+    rm -rf client/static/js/node_modules
+fi
+echo "Ensuring Bun dependencies are installed (frozen lockfile)..."
+${BUN_CMD} install --frozen-lockfile || {
+    echo -e "${RED}[X] Failed to install dependencies (frozen lockfile)${NC}"
+    echo -e "${YELLOW}If package.json was changed, regenerate bun.lock with:${NC}"
+    echo -e "${YELLOW}  bun install${NC}"
+    exit 1
+}
+
+echo "Running Bun high-severity vulnerability audit..."
+if ! ${BUN_CMD} audit --audit-level=high; then
+    if [ "$PRODUCTION_BUILD" = "true" ]; then
+        echo -e "${RED}[X] Failing production build due to high-severity Bun dependency vulnerabilities.${NC}" >&2
+        exit 1
+    fi
+    echo -e "${YELLOW}[WARNING] Bun found high-severity dependency vulnerabilities.${NC}"
+else
+    echo -e "${GREEN}[OK] Bun dependency audit passed${NC}"
+fi
+
 # Build libopaque WASM/JS library
 echo -e "${YELLOW}Building libopaque WASM/JS library...${NC}"
 
@@ -341,53 +391,6 @@ fi
 
 # Build TypeScript Frontend (Mandatory)
 echo "Building TypeScript frontend..."
-
-# Find bun in PATH, ~/.bun/bin, or the sudo caller's home.
-BUN_CMD="$(find_bun_binary || true)"
-if [ -z "$BUN_CMD" ]; then
-    echo -e "${RED}[X] Bun is required for TypeScript compilation${NC}"
-    print_bun_install_hint
-    exit 1
-fi
-if ! require_bun_zig_build "$BUN_CMD"; then
-    echo -e "${RED}[X] Bun 1.3.x (last Zig-built line) is required for TypeScript compilation${NC}"
-    exit 1
-fi
-
-echo -e "${GREEN}Using Bun $(${BUN_CMD} --version) for TypeScript compilation${NC}"
-
-# Set up PATH to include bun directory for package.json scripts
-BUN_DIR=$(dirname "${BUN_CMD}")
-export PATH="${BUN_DIR}:${PATH}"
-
-# Always install from the workspace root. The single root lockfile covers the
-# frontend and Playwright dependencies, including all transitive resolutions.
-# --frozen-lockfile refuses to install if package.json
-# and bun.lock disagree. This prevents supply-chain drift on every deploy and
-# enforces that any dependency-version change must be a deliberate, reviewed
-# update to both files.
-if [ -d "client/static/js/node_modules" ]; then
-    echo "Removing legacy nested node_modules before workspace install..."
-    rm -rf client/static/js/node_modules
-fi
-echo "Ensuring Bun dependencies are installed (frozen lockfile)..."
-${BUN_CMD} install --frozen-lockfile || {
-    echo -e "${RED}[X] Failed to install dependencies (frozen lockfile)${NC}"
-    echo -e "${YELLOW}If package.json was changed, regenerate bun.lock with:${NC}"
-    echo -e "${YELLOW}  bun install${NC}"
-    exit 1
-}
-
-echo "Running Bun high-severity vulnerability audit..."
-if ! ${BUN_CMD} audit --audit-level=high; then
-    if [ "$PRODUCTION_BUILD" = "true" ]; then
-        echo -e "${RED}[X] Failing production build due to high-severity Bun dependency vulnerabilities.${NC}" >&2
-        exit 1
-    fi
-    echo -e "${YELLOW}[WARNING] Bun found high-severity dependency vulnerabilities.${NC}"
-else
-    echo -e "${GREEN}[OK] Bun dependency audit passed${NC}"
-fi
 
 pushd client/static/js > /dev/null
 

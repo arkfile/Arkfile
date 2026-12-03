@@ -1229,11 +1229,12 @@ c_libs_exist() {
 # Inputs that determine the libopaque.js artifacts; any change forces a WASM rebuild.
 # Call from the repo root.
 libopaque_wasm_build_stamp() {
-    local opaque_commit oprf_commit script_hash
+    local opaque_commit oprf_commit script_hash terser_version
     opaque_commit=$(git -C "$VENDOR_C_LIBOPAQUE_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
     oprf_commit=$(git -C "$VENDOR_C_LIBOPRF_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
     script_hash=$(sha256sum "$BUILD_CONFIG_DIR/build-libopaque-wasm.sh" 2>/dev/null | awk '{print $1}')
-    echo "libopaque-wasm-v1:emscripten-${EMSCRIPTEN_VERSION}:libopaque-${opaque_commit}:liboprf-${oprf_commit}:libsodium-js-${LIBSODIUM_JS_COMMIT}:defines-${LIBOPAQUE_DEFINES:-}:script-${script_hash:-unknown}"
+    terser_version=$(grep -o '"terser":[[:space:]]*"[^"]*"' "$BUILD_CONFIG_DIR/../../package.json" 2>/dev/null | sed 's/.*"terser":[[:space:]]*"\([^"]*\)".*/\1/')
+    echo "libopaque-wasm-v1:emscripten-${EMSCRIPTEN_VERSION}:libopaque-${opaque_commit}:liboprf-${oprf_commit}:libsodium-js-${LIBSODIUM_JS_COMMIT}:terser-${terser_version:-unknown}:defines-${LIBOPAQUE_DEFINES:-}:script-${script_hash:-unknown}"
 }
 
 # True when the deployed libopaque.js artifacts exist and were built from the current inputs.

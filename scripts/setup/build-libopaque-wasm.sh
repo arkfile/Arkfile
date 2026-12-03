@@ -83,6 +83,18 @@ run_git_as_user() {
     fi
 }
 
+# Run Bun as the original invoking user when called under sudo so workspace
+# node_modules never becomes root-owned during standalone invocations.
+run_bun_as_user() {
+    local bun_bin="$1"
+    shift
+    if [ "$EUID" -eq 0 ] && [ -n "$SUDO_USER" ]; then
+        sudo -u "$SUDO_USER" "$bun_bin" "$@"
+    else
+        "$bun_bin" "$@"
+    fi
+}
+
 # Resolve and export EMSDK_PYTHON before any ./emsdk invocation.
 require_emsdk_python() {
     if ensure_emsdk_python; then
@@ -446,12 +458,108 @@ prepare_libsodium_js_for_build() {
     fi
 }
 
+# Resolve the pinned Bun runtime and ensure the locked workspace terser CLI is
+# installed and audited via bun.lock (no unpinned npm install / npx calls).
+ensure_pinned_terser() {
+    PINNED_BUN_BIN="$(find_bun_binary || true)"
+    if [ -z "$PINNED_BUN_BIN" ]; then
+        print_status "ERROR" "Bun is required to minify and validate libopaque.js"
+        print_bun_install_hint
+        return 1
+    fi
+    export PATH="$(dirname "$PINNED_BUN_BIN"):${PATH}"
+    if ! require_bun_zig_build "$PINNED_BUN_BIN"; then
+        print_status "ERROR" "Bun 1.3.x (Zig) is required to minify and validate libopaque.js"
+        return 1
+    fi
+
+    PINNED_TERSER_CLI="$REPO_ROOT/node_modules/terser/bin/terser"
+    if [ ! -f "$PINNED_TERSER_CLI" ]; then
+        print_status "INFO" "Installing locked workspace dependencies via Bun (--frozen-lockfile)..."
+        if ! (cd "$REPO_ROOT" && run_bun_as_user "$PINNED_BUN_BIN" install --frozen-lockfile); then
+            print_status "ERROR" "Failed to install locked workspace dependencies from bun.lock"
+            return 1
+        fi
+        if ! (cd "$REPO_ROOT" && run_bun_as_user "$PINNED_BUN_BIN" audit --audit-level=high); then
+            if [ "${ARKFILE_PRODUCTION_BUILD:-false}" = "true" ]; then
+                print_status "ERROR" "High-severity vulnerability found in Bun dependencies"
+                return 1
+            fi
+            print_status "WARNING" "High-severity vulnerability found in Bun dependencies"
+        fi
+    fi
+
+    if [ ! -f "$PINNED_TERSER_CLI" ]; then
+        print_status "ERROR" "Pinned terser CLI missing after frozen-lockfile install: $PINNED_TERSER_CLI"
+        return 1
+    fi
+
+    local terser_ver
+    if ! terser_ver="$("$PINNED_BUN_BIN" "$PINNED_TERSER_CLI" --version 2>&1)"; then
+        print_status "ERROR" "Failed to execute pinned terser CLI under Bun: $terser_ver"
+        return 1
+    fi
+    print_status "INFO" "Using pinned minifier: $terser_ver (from bun.lock)"
+    return 0
+}
+
+# Patch the scratch copy of libopaque/js/Makefile so dist/libopaque.js uses the
+# pinned workspace terser CLI under Bun instead of running an unlocked npm
+# install + npx terser against the public npm registry.
+patch_libopaque_makefile_for_pinned_terser() {
+    local makefile="$LIBOPAQUE_JS_DIR/Makefile"
+    local tmp_makefile="${makefile}.arkfile.tmp"
+
+    if [ ! -f "$makefile" ]; then
+        print_status "ERROR" "libopaque Makefile missing: $makefile"
+        return 1
+    fi
+
+    if grep -q '^# ARKFILE-PATCHED: pinned terser$' "$makefile"; then
+        print_status "INFO" "libopaque Makefile already patched for pinned terser"
+        return 0
+    fi
+
+    if ! grep -Fq 'dist/libopaque.js: wrapper/opaquejs.o node_modules wrapper/libopaque-post.js wrapper/libopaque-pre.js' "$makefile" ||
+       ! grep -Fq 'npx terser --output dist/libopaque.js -- dist/libopaque.debug.js' "$makefile"; then
+        print_status "ERROR" "Unexpected dist/libopaque.js rule in $makefile; refusing unverified minifier fallback"
+        return 1
+    fi
+
+    awk '
+        NR == 1 {
+            print "# ARKFILE-PATCHED: pinned terser"
+        }
+        $0 == "dist/libopaque.js: wrapper/opaquejs.o node_modules wrapper/libopaque-post.js wrapper/libopaque-pre.js" {
+            print "dist/libopaque.js: wrapper/opaquejs.o wrapper/libopaque-post.js wrapper/libopaque-pre.js"
+            next
+        }
+        $0 == "\tnpx terser --output dist/libopaque.js -- dist/libopaque.debug.js" {
+            print "\t\"$(ARKFILE_BUN)\" \"$(ARKFILE_TERSER)\" --output dist/libopaque.js -- dist/libopaque.debug.js"
+            next
+        }
+        { print }
+    ' "$makefile" > "$tmp_makefile" && mv "$tmp_makefile" "$makefile"
+
+    if grep -Fq 'wrapper/opaquejs.o node_modules' "$makefile" ||
+       ! grep -Fq '"$(ARKFILE_BUN)" "$(ARKFILE_TERSER)" --output dist/libopaque.js -- dist/libopaque.debug.js' "$makefile"; then
+        print_status "ERROR" "Failed to verify patched terser rule in $makefile"
+        return 1
+    fi
+
+    print_status "SUCCESS" "Patched scratch libopaque Makefile to use pinned terser without npm install"
+    return 0
+}
+
 validate_wasm_runtime() {
-    local artifact="$LIBOPAQUE_JS_DIR/dist/libopaque.debug.js"
+    local debug_artifact="$LIBOPAQUE_JS_DIR/dist/libopaque.debug.js"
+    local minified_artifact="$LIBOPAQUE_JS_DIR/dist/libopaque.js"
     local harness="$REPO_ROOT/scripts/testing/opaque-wasm-interop-harness.js"
 
-    local bun_cmd
-    bun_cmd="$(find_bun_binary || true)"
+    local bun_cmd="${PINNED_BUN_BIN:-}"
+    if [ -z "$bun_cmd" ]; then
+        bun_cmd="$(find_bun_binary || true)"
+    fi
     if [ -z "$bun_cmd" ]; then
         print_status "ERROR" "Bun is required to validate the libopaque WASM runtime"
         print_bun_install_hint
@@ -467,17 +575,27 @@ validate_wasm_runtime() {
         return 1
     fi
 
-    print_status "INFO" "Validating libopaque WASM memory access..."
-    if ! printf '%s' '{"operation":"registration_request","password":"wasm runtime validation password"}' |
-        bun "$harness" "$artifact" >/dev/null; then
-        print_status "ERROR" "libopaque WASM runtime validation failed"
-        return 1
-    fi
-    print_status "SUCCESS" "libopaque WASM runtime validation passed"
+    local artifact
+    for artifact in "$debug_artifact" "$minified_artifact"; do
+        print_status "INFO" "Validating libopaque WASM memory access ($(basename "$artifact"))..."
+        if ! printf '%s' '{"operation":"registration_request","password":"wasm runtime validation password"}' |
+            "$bun_cmd" "$harness" "$artifact" >/dev/null; then
+            print_status "ERROR" "libopaque WASM runtime validation failed for $(basename "$artifact")"
+            return 1
+        fi
+    done
+    print_status "SUCCESS" "libopaque WASM runtime validation passed (debug and minified)"
 }
 
 # Build the WASM library
 build_wasm_library() {
+    if ! ensure_pinned_terser; then
+        exit 1
+    fi
+    if ! patch_libopaque_makefile_for_pinned_terser; then
+        exit 1
+    fi
+
     # Change to the libopaque.js directory
     cd "$LIBOPAQUE_JS_DIR"
     
@@ -550,6 +668,7 @@ build_wasm_library() {
     if ! make LIBOPRFHOME="$LIBOPRFHOME_PATH" DEFINES="$BUILD_DEFINES" \
         LIBOPAQUE_CFLAGS="$WASM_LIBOPAQUE_CFLAGS" SODIUM_NEWER_THAN_1_0_18=0 \
         LDFLAGS="$WASM_LDFLAGS" EXPORTED_RUNTIME_METHODS="$WASM_EXPORTED_RUNTIME_METHODS" \
+        ARKFILE_BUN="$PINNED_BUN_BIN" ARKFILE_TERSER="$PINNED_TERSER_CLI" \
         libopaquejs; then
         print_status "ERROR" "Failed to build libopaque.js"
         exit 1

@@ -184,8 +184,9 @@ scripts/dev-reset.sh
 ├── run_as_user ./scripts/setup/build.sh --build-only
 │   ├── ./scripts/setup/ensure-vendor-c.sh
 │   ├── ./scripts/setup/build-libopaque.sh        # native libsodium/liboprf/libopaque (gmake-aware)
-│   ├── ./scripts/setup/build-libopaque-wasm.sh   # emsdk, bare make, sed -i, npm/npx via upstream Makefile
-│   ├── bun install / type-check / build:prod
+│   ├── bun install --frozen-lockfile + bun audit --audit-level=high
+│   ├── ./scripts/setup/build-libopaque-wasm.sh   # emsdk, bare make, sed -i, pinned terser via Bun
+│   ├── bun type-check / build:prod
 │   ├── ./scripts/setup/build-libfido2.sh         # zlib, OpenSSL libcrypto, libcbor, libfido2 (CLI only)
 │   ├── go build server + CLIs, linking verification
 │   └── SRI injection (sed -i), stage systemd/ and database/
@@ -213,8 +214,7 @@ These were found by reading the current scripts against FreeBSD 15 base userland
 - `scripts/setup/deploy.sh`: `chown -R root:root ${BASE_DIR}/bin` fails because FreeBSD has no `root` group, and `set -e` aborts the deploy. Use `root:0`. The same pattern appears as `install -o root -g root` in the non-build-only path of `build.sh` and in the Caddy helpers and rollback in `deploy-common.sh` (out of scope here, same fix).
 - `scripts/setup/build.sh` (`inject_sri_attributes`): `sed -i -e ... -e ...` on FreeBSD consumes the first `-e` as the backup suffix and then treats the next expression as a file, so SRI injection fails. Replace with the shared in-place edit helper.
 - `scripts/setup/build-libopaque-wasm.sh` (`patch_emscripten_for_modern_emcc`): `sed -i` without a suffix, and `sed -i '1s/^/...\n/'` relies on GNU `\n` in the replacement. Replace with the shared in-place edit helper.
-- `scripts/setup/build-libopaque-wasm.sh` (`build_wasm_library`): bare `make` invocations, and the upstream `libopaque/js/Makefile` uses GNU make syntax (`$(shell ...)`, `ifeq`, `:=`) and literal `make --directory=...` sub-makes for libsodium.js and liboprf. Requires the GNU make `PATH` shim.
-- `scripts/setup/build-libopaque-wasm.sh` via the upstream Makefile: the `node_modules` target runs `npm install` and `dist/libopaque.js` runs `npx terser`. On Linux, `node`/`npm`/`npx` come from the emsdk-bundled Node. The FreeBSD `devel/emscripten` port pulls in Node but not npm, so `www/npm` is a FreeBSD prerequisite. This is an upstream Makefile requirement, not a project choice of npm over bun.
+- `scripts/setup/build-libopaque-wasm.sh` (`build_wasm_library`): bare `make` invocations, and the upstream `libopaque/js/Makefile` uses GNU make syntax (`$(shell ...)`, `ifeq`, `:=`) and literal `make --directory=...` sub-makes for libsodium.js and liboprf. Requires the GNU make `PATH` shim. (Note: the upstream `npm install` / `npx terser` dependency was eliminated on Linux by patching the scratch `Makefile` to invoke pinned `terser` from the root `bun.lock` under Bun, so `www/npm` is no longer needed.)
 - `scripts/setup/build.sh` (`fix_vendor_ownership`): `stat -c '%U'` does not exist on FreeBSD (`stat -f '%Su'`). Use `stat_owner`.
 - `scripts/dev-reset.sh`: `pgrep -f "arkfile\|weed\|rqlited"` and the matching `pkill -9`. FreeBSD `pgrep`/`pkill` compile patterns with libc extended regex without GNU extensions, so `\|` is not alternation and the force-kill branch silently never fires. Use separate patterns.
 - `scripts/setup/01-setup-users.sh`: `groupadd`/`useradd` and `/sbin/nologin` (FreeBSD: `pw` and `/usr/sbin/nologin`).
@@ -363,13 +363,13 @@ Add a developer-run, non-root test script under `scripts/testing/` that sources 
 
 Initial FreeBSD 15.1 amd64 package set from the `latest` repository (verify exact package names on the target host):
 
-- `bash`, `git`, `go` (metaport at 1.26 in `latest`; `go.mod` requires `go 1.26.11`, so either the package must be at least 1.26.11 or Go's automatic toolchain download supplies it), `gmake`, `cmake`, `pkgconf`, `perl5`, `p5-Text-Template` if the OpenSSL Configure module check reports it missing, `python3`, `autoconf`, `automake`, `libtool`, `curl`, `ca_root_nss`, `jq`, `emscripten` (6.0.3; pulls in Node and `llvm-devel`), `npm`
+- `bash`, `git`, `go` (metaport at 1.26 in `latest`; `go.mod` requires `go 1.26.11`, so either the package must be at least 1.26.11 or Go's automatic toolchain download supplies it), `gmake`, `cmake`, `pkgconf`, `perl5`, `p5-Text-Template` if the OpenSSL Configure module check reports it missing, `python3`, `autoconf`, `automake`, `libtool`, `curl`, `ca_root_nss`, `jq`, `emscripten` (6.0.3; pulls in Node and `llvm-devel`)
 - Bun is not a package: install the pinned `bun-v1.3.14` FreeBSD zip into the dev user's `~/.bun/bin` as described in "Toolchain Decisions". Do not install `bun-linux`.
 - No `gcc`; the base `cc` (clang) is the C compiler. `unzip` and `fetch` come from base.
 - On pkgbase installs, the base development packages that provide headers and static archives (`libc.a`, `libthr.a`) for the static server link
-- Bun, Go, and npm available in the resolved dev user's PATH
+- Bun and Go available in the resolved dev user's PATH
 - `pkg lock` on `emscripten` and Go after validation so routine upgrades cannot silently change the pinned versions
-- Network access for FreeBSD packages, the Bun and SeaweedFS release downloads, Go toolchain/modules if needed, npm registry access for the vendored libopaque.js `npm install`, and repository/vendor operations
+- Network access for FreeBSD packages, the Bun and SeaweedFS release downloads, Go toolchain/modules if needed, Bun registry access for frozen-lockfile `bun install`, and repository/vendor operations
 
 The exact `pkg install ...` line should be updated here once validated on a real host.
 
