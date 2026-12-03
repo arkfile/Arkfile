@@ -53,11 +53,11 @@ Impact: Protects all data in transit from SNDL attacks
 Breaking changes: None
 
 Actions:
-- [x] Add x25519mlkem768 as first curve preference in Caddyfile (production)
-- [x] Install/upgrade Caddy built with Go 1.24+ (required for x25519mlkem768 support)
-- [x] Go app direct TLS: Go 1.26.1 defaults include X25519MLKEM768 automatically
-- [x] arkfile-client CLI: already enforces TLS 1.3 with Go 1.26.1 default curves
-- [ ] Verify PQ key exchange negotiation with a test client
+- [x] Caddy TLS curves: leave `curves` unset in Caddyfiles so Caddy inherits Go's default curve preference order (`X25519MLKEM768` first, then `x25519`, then `secp256r1`) and picks up future Go standard hybrid groups automatically
+- [x] Install/upgrade Caddy built with Go 1.24+ (required for `X25519MLKEM768` support; built via `xcaddy` with the `go.mod` Go floor)
+- [x] Go app direct TLS: Go 1.24+ defaults include `X25519MLKEM768` automatically
+- [x] arkfile-client CLI: already enforces TLS 1.3 with Go default curves
+- [x] Verify PQ key exchange negotiation against live `arkfile.net` and `test.arkfile.net` (confirmed `X25519MLKEM768` group ID 4588 preferred first, with `x25519` and `secp256r1` fallbacks)
 
 How it works: X25519MLKEM768 is a hybrid key exchange combining classical X25519 with ML-KEM-768 (post-quantum lattice-based KEM). TLS session keys are derived from both, so security holds if either one is unbroken. This is transparent to application code -- only the TLS handshake changes.
 

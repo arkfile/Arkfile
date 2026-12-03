@@ -54,6 +54,8 @@ your.domain.example {
 		header_up -X-Real-IP
 		header_up -Forwarded
 		header_up X-Arkfile-Peer {http.request.remote.host}
+		# Drop upstream HSTS so Caddy's header block is the single authoritative HSTS header
+		header_down -Strict-Transport-Security
 		health_uri /readyz
 		health_interval 30s
 		health_timeout 10s
