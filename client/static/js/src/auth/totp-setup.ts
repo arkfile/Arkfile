@@ -170,7 +170,7 @@ function showTOTPSetupUI(modalContent: Element, setupData: TOTPSetupData, flowDa
       <div class="qr-code-container">
         ${setupData.qr_code_image 
           ? `<img src="${escapeHtml(setupData.qr_code_image)}" alt="TOTP QR Code" style="width: 200px; height: 200px;">`
-          : `<div style="padding: 1rem; background: color-mix(in srgb, var(--coral) 15%, var(--depth-3)); color: var(--coral); border-radius: 4px;">QR code unavailable. Please use manual entry below.</div>`
+          : `<div style="padding: 1rem; background: var(--depth-2); border: 1px solid var(--coral); border-left: 4px solid var(--coral); color: var(--coral); border-radius: 4px;">QR code unavailable. Please use manual entry below.</div>`
         }
       </div>
       <p style="font-size: 0.9rem; color: var(--foam-2); text-align: center;">

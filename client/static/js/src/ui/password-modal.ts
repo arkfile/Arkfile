@@ -308,8 +308,9 @@ const MODAL_STYLES = `
     display: flex;
     gap: 8px;
     align-items: flex-start;
-    background: color-mix(in srgb, var(--phosphor) 12%, var(--depth-2));
-    border: 1px solid color-mix(in srgb, var(--phosphor) 40%, transparent);
+    background: var(--depth-2);
+    border: 1px solid var(--phosphor);
+    border-left: 4px solid var(--phosphor);
     border-radius: 4px;
     padding: 8px 12px;
     margin-bottom: 16px;

@@ -160,7 +160,7 @@ export function showMFAMethodPicker(
       <span style="font-size: 0.85rem; color: var(--foam-2);">USB or NFC hardware key (YubiKey, Nitrokey, etc.).</span>
     </button>
     ${tor ? `
-      <p style="margin: 0 0 0.75rem 0; padding: 0.75rem; background: color-mix(in srgb, var(--phosphor) 12%, var(--depth-3)); border: 1px solid var(--phosphor); border-radius: 4px; font-size: 0.85rem; color: var(--phosphor);">
+      <p style="margin: 0 0 0.75rem 0; padding: 0.75rem; background: var(--depth-2); border: 1px solid var(--phosphor); border-left: 4px solid var(--phosphor); border-radius: 4px; font-size: 0.85rem; color: var(--phosphor);">
         [!] Tor Browser does not support security keys. Use an authenticator app (TOTP) instead.
       </p>
     ` : ''}

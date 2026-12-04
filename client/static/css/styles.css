@@ -257,7 +257,7 @@ h1, h2, h3 {
     background: var(--depth-3);
     padding: 2rem;
     border-radius: 8px;
-    box-shadow: 0 2px 4px color-mix(in srgb, var(--depth-4) 30%, transparent);
+    box-shadow: none;
     border: 1px solid var(--depth-4);
 }
 
@@ -286,7 +286,7 @@ input::placeholder {
 input:focus, .totp-input:focus {
     outline: none;
     border-color: var(--current-2);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--current-2) 20%, transparent);
+    box-shadow: none;
 }
 
 /* Custom File Input */
@@ -412,7 +412,7 @@ select, .password-modal-select, .contact-type {
 select:focus, .password-modal-select:focus, .contact-type:focus {
     outline: none;
     border-color: var(--current-2);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--current-2) 20%, transparent);
+    box-shadow: none;
 }
 
 select:hover, .password-modal-select:hover, .contact-type:hover {
@@ -452,9 +452,10 @@ input[type="checkbox"] {
 }
 
 button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remove):not(.security-panel-close):not(.btn-copy-hash):not(.hero-btn):not(.password-modal-close):not(.icon-button):not(.toast-dismiss):not(.toast-action):hover, .btn-primary:hover, .share-action-btn:hover, .share-list-refresh:hover, .secondary-button:hover {
-    background-color: color-mix(in srgb, var(--current-1) 70%, var(--depth-1));
+    background-color: var(--current-2);
+    color: var(--salt);
     transform: translateY(-1px);
-    box-shadow: 0 4px 12px color-mix(in srgb, var(--current-1) 30%, transparent);
+    box-shadow: none;
 }
 
 .danger-button, .logout-btn, .share-action-btn.delete, .share-action-btn.revoke {
@@ -474,14 +475,14 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
 }
 
 .logout-link {
-    background-color: color-mix(in srgb, var(--coral) 15%, var(--depth-3));
+    background-color: var(--depth-2);
     color: var(--coral);
     border: 2px solid var(--coral);
 }
 
 .logout-link:hover {
-    background-color: color-mix(in srgb, var(--coral) 25%, var(--depth-3));
-    color: var(--salt);
+    background-color: var(--coral);
+    color: var(--depth-1);
 }
 
 .hidden {
@@ -509,7 +510,7 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
     padding: 1rem;
     border-radius: 6px;
     z-index: 1100;
-    box-shadow: 0 4px 12px color-mix(in srgb, var(--coral) 30%, transparent);
+    box-shadow: 0 4px 12px color-mix(in srgb, var(--depth-1) 85%, transparent);
     animation: slideIn 0.3s ease-out;
     max-width: 350px;
     word-wrap: break-word;
@@ -524,7 +525,7 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
     padding: 1rem;
     border-radius: 6px;
     z-index: 1100;
-    box-shadow: 0 4px 12px color-mix(in srgb, var(--biolum) 30%, transparent);
+    box-shadow: 0 4px 12px color-mix(in srgb, var(--depth-1) 85%, transparent);
     animation: slideIn 0.3s ease-out;
     max-width: 350px;
     word-wrap: break-word;
@@ -593,9 +594,9 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
     right: 0;
     min-height: 24px;
     border-radius: 8px;
-    background: color-mix(in srgb, var(--biolum) 75%, var(--depth-4));
+    background: var(--biolum);
     border: 2px solid var(--depth-4);
-    box-shadow: 0 0 6px color-mix(in srgb, var(--biolum) 30%, transparent);
+    box-shadow: none;
     cursor: grab;
     box-sizing: border-box;
     /* Position with top (not transform) for natural scrolling */
@@ -605,7 +606,7 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
 
 .files-list-scrollbar-thumb:hover,
 .files-list-scrollbar-thumb.is-dragging {
-    background: var(--biolum);
+    background: color-mix(in srgb, var(--biolum) 82%, var(--salt));
     cursor: grabbing;
 }
 
@@ -717,9 +718,9 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
 }
 
 .tag-chip:hover {
-    background-color: color-mix(in srgb, var(--biolum) 14%, transparent);
+    background-color: var(--depth-3);
     border-color: var(--biolum);
-    color: var(--biolum);
+    color: var(--salt);
     box-shadow: none;
     transform: none;
 }
@@ -806,7 +807,8 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
 
 .tag-filter-suggestions li:hover,
 .tag-filter-suggestions li[aria-selected="true"] {
-    background: color-mix(in srgb, var(--biolum) 15%, var(--depth-3));
+    background: var(--depth-3);
+    color: var(--biolum);
 }
 
 .tag-filter-count,
@@ -952,8 +954,8 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
 }
 
 .share-list-refresh:hover {
-    background-color: color-mix(in srgb, var(--biolum) 80%, var(--depth-1)) !important;
-    color: var(--depth-2) !important;
+    background-color: color-mix(in srgb, var(--biolum) 85%, var(--salt)) !important;
+    color: var(--depth-1) !important;
 }
 
 /* Password Options Styles */
@@ -1048,9 +1050,10 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
 
 .match-status.matching {
     display: flex;
-    background-color: color-mix(in srgb, var(--biolum) 15%, var(--depth-3));
+    background-color: var(--depth-2);
     color: var(--biolum);
     border: 1px solid var(--biolum);
+    border-left: 4px solid var(--biolum);
 }
 
 .match-status.matching::before {
@@ -1061,9 +1064,10 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
 
 .match-status.not-matching {
     display: flex;
-    background-color: color-mix(in srgb, var(--coral) 15%, var(--depth-3));
+    background-color: var(--depth-2);
     color: var(--coral);
     border: 1px solid var(--coral);
+    border-left: 4px solid var(--coral);
 }
 
 .match-status.not-matching::before {
@@ -1074,13 +1078,14 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
 
 .match-status.empty {
     display: flex;
-    background-color: color-mix(in srgb, var(--phosphor) 15%, var(--depth-3));
+    background-color: var(--depth-2);
     color: var(--phosphor);
     border: 1px solid var(--phosphor);
+    border-left: 4px solid var(--phosphor);
 }
 
 .match-status.empty::before {
-    content: "⏳";
+    content: "[!]";
     color: var(--phosphor);
 }
 
@@ -1238,9 +1243,9 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
 }
 
 .logout-btn:hover {
-    background-color: color-mix(in srgb, var(--coral) 80%, var(--depth-1)) !important;
+    background-color: color-mix(in srgb, var(--coral) 85%, var(--salt)) !important;
     transform: translateY(-1px);
-    box-shadow: 0 2px 4px color-mix(in srgb, var(--depth-1) 80%, transparent);
+    box-shadow: none;
 }
 
 /* Navigation link styling */
@@ -1272,15 +1277,15 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
 }
 
 .logout-link {
-    background-color: color-mix(in srgb, var(--coral) 15%, var(--depth-3)) !important;
+    background-color: var(--depth-2) !important;
     color: var(--coral) !important;
     border: 2px solid var(--coral) !important;
 }
 
 .logout-link:hover {
-    background-color: color-mix(in srgb, var(--coral) 25%, var(--depth-3)) !important;
+    background-color: var(--coral) !important;
     border-color: var(--coral) !important;
-    color: var(--salt) !important;
+    color: var(--depth-1) !important;
 }
 
 /* Security Settings Panel */
@@ -1417,7 +1422,7 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
 }
 
 .danger-button:hover {
-    background-color: color-mix(in srgb, var(--coral) 80%, var(--depth-1));
+    background-color: color-mix(in srgb, var(--coral) 85%, var(--salt));
 }
 
 /* Billing panel (storage credits / usage metering).
@@ -1609,7 +1614,9 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
 }
 
 .contact-method-row .remove-contact-btn:hover {
-    background-color: color-mix(in srgb, var(--coral) 18%, var(--depth-3));
+    background-color: var(--depth-3);
+    border-color: var(--coral);
+    color: var(--coral);
 }
 
 #contact-info-panel textarea {
@@ -1783,8 +1790,10 @@ button.hidden,
 }
 
 .progress-message::before {
-    content: "⏳";
-    font-size: 1.2rem;
+    content: "[...]";
+    font-size: 1rem;
+    font-family: monospace;
+    color: var(--biolum);
     animation: pulse 1.5s infinite;
 }
 
@@ -1831,8 +1840,9 @@ button.hidden,
 
 /* Ensure capability info is properly positioned and readable */
 .capability-info.success-message {
-    background-color: color-mix(in srgb, var(--biolum) 15%, var(--depth-3));
+    background-color: var(--depth-2);
     border: 1px solid var(--biolum);
+    border-left: 4px solid var(--biolum);
     color: var(--biolum);
     top: 80px;
     z-index: 1050;
@@ -1847,7 +1857,8 @@ button.hidden,
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
-    background-color: color-mix(in srgb, var(--current-2) 15%, var(--depth-3));
+    background-color: var(--depth-2);
+    border: 1px solid var(--current-2);
     color: var(--current-2);
     padding: 0.4rem 0.8rem;
     border-radius: 20px;
@@ -1857,12 +1868,14 @@ button.hidden,
 }
 
 .auth-method-indicator.opaque {
-    background-color: color-mix(in srgb, var(--biolum) 15%, var(--depth-3));
+    background-color: var(--depth-2);
+    border-color: var(--biolum);
     color: var(--biolum);
 }
 
 .auth-method-indicator.legacy {
-    background-color: color-mix(in srgb, var(--phosphor) 15%, var(--depth-3));
+    background-color: var(--depth-2);
+    border-color: var(--phosphor);
     color: var(--phosphor);
 }
 
@@ -1931,17 +1944,20 @@ button.hidden,
 }
 
 .security-level.interactive {
-    background-color: color-mix(in srgb, var(--current-2) 15%, var(--depth-3));
+    background-color: var(--depth-2);
+    border: 1px solid var(--current-2);
     color: var(--foam-1);
 }
 
 .security-level.balanced {
-    background-color: color-mix(in srgb, var(--current-2) 15%, var(--depth-3));
+    background-color: var(--depth-2);
+    border: 1px solid var(--current-2);
     color: var(--foam-1);
 }
 
 .security-level.maximum {
-    background-color: color-mix(in srgb, var(--biolum) 15%, var(--depth-3));
+    background-color: var(--depth-2);
+    border: 1px solid var(--biolum);
     color: var(--biolum);
 }
 
@@ -2245,14 +2261,15 @@ button.hidden,
     background-color: var(--depth-3);
     padding: 2rem;
     border-radius: 8px;
-    box-shadow: 0 2px 4px color-mix(in srgb, var(--depth-1) 80%, transparent);
+    box-shadow: none;
     max-width: 600px;
     margin: 0 auto;
 }
 
 .totp-info {
-    background-color: color-mix(in srgb, var(--current-2) 15%, var(--depth-3));
+    background-color: var(--depth-2);
     border: 1px solid var(--current-2);
+    border-left: 4px solid var(--current-2);
     border-radius: 6px;
     padding: 1rem;
     margin-bottom: 1.5rem;
@@ -2367,8 +2384,9 @@ button.hidden,
 }
 
 .backup-codes-section {
-    background-color: color-mix(in srgb, var(--phosphor) 15%, var(--depth-3));
+    background-color: var(--depth-2);
     border: 1px solid var(--phosphor);
+    border-left: 4px solid var(--phosphor);
     border-radius: 6px;
     padding: 1.5rem;
     margin: 1.5rem 0;
@@ -2414,7 +2432,7 @@ button.hidden,
 }
 
 .secondary-button:hover {
-    background-color: color-mix(in srgb, var(--depth-4) 70%, var(--depth-1));
+    background-color: var(--current-1);
 }
 
 .secondary-button:disabled {
@@ -2486,8 +2504,8 @@ button.hidden,
 
 .share-form-container input[type="password"]:focus {
     outline: none;
-    border-color: var(--current-1);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--current-2) 20%, transparent);
+    border-color: var(--current-2);
+    box-shadow: none;
 }
 
 .share-form-container .password-strength {
@@ -2546,12 +2564,13 @@ button.hidden,
 }
 
 .share-form-container .btn.secondary:hover {
-    background-color: color-mix(in srgb, var(--depth-4) 70%, var(--depth-1));
+    background-color: var(--current-1);
 }
 
 .share-form-container .success-message {
-    background-color: color-mix(in srgb, var(--biolum) 15%, var(--depth-3));
+    background-color: var(--depth-3);
     border: 1px solid var(--biolum);
+    border-left: 4px solid var(--biolum);
     color: var(--biolum);
     padding: 1rem;
     border-radius: 4px;
@@ -2565,8 +2584,9 @@ button.hidden,
 }
 
 .share-form-container .error-message {
-    background-color: color-mix(in srgb, var(--coral) 15%, var(--depth-3));
+    background-color: var(--depth-3);
     border: 1px solid var(--coral);
+    border-left: 4px solid var(--coral);
     color: var(--coral);
     padding: 1rem;
     border-radius: 4px;
@@ -2585,8 +2605,9 @@ button.hidden,
  * style: properties beyond `display:none` should be set in markup.
  */
 .warning-note {
-    background-color: color-mix(in srgb, var(--phosphor) 15%, var(--depth-3));
+    background-color: var(--depth-2);
     border: 1px solid var(--phosphor);
+    border-left: 4px solid var(--phosphor);
     color: var(--phosphor);
     padding: 0.75rem 1rem;
     border-radius: 4px;
@@ -2734,7 +2755,7 @@ button.hidden,
 }
 
 .progress-modal .cancel-button:hover {
-    background-color: color-mix(in srgb, var(--depth-4) 70%, var(--depth-1));
+    background-color: var(--current-1);
 }
 
 .progress-modal .progress-info {
@@ -2749,9 +2770,10 @@ button.hidden,
     font-size: 13px;
     margin-top: 10px;
     padding: 8px;
-    background-color: color-mix(in srgb, var(--coral) 15%, var(--depth-3));
+    background-color: var(--depth-2);
     border-radius: 4px;
     border: 1px solid var(--coral);
+    border-left: 4px solid var(--coral);
 }
 
 .progress-modal.error {
@@ -2871,7 +2893,7 @@ button.hidden,
     background-color: var(--depth-3);
     padding: 2rem;
     border-radius: 8px;
-    box-shadow: 0 2px 4px color-mix(in srgb, var(--depth-1) 80%, transparent);
+    box-shadow: none;
     max-width: 600px;
     margin: 0 auto;
     text-align: center;
@@ -2883,8 +2905,9 @@ button.hidden,
 }
 
 .pending-approval-content {
-    background-color: color-mix(in srgb, var(--phosphor) 15%, var(--depth-3));
-    border: 1px solid var(--phosphor);
+    background-color: var(--depth-2);
+    border: 2px solid var(--phosphor);
+    border-left: 5px solid var(--phosphor);
     border-radius: 8px;
     padding: 2rem;
     margin-bottom: 1.5rem;
@@ -2903,7 +2926,7 @@ button.hidden,
 }
 
 .pending-details {
-    color: var(--phosphor);
+    color: var(--foam-1);
     margin-bottom: 1rem;
     line-height: 1.6;
 }

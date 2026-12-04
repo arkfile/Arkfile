@@ -28,66 +28,95 @@
 </head>
 <body>
     <div class="home-container">
-        <!-- Hero Section -->
-        <section class="hero-section">
-            <h1 class="hero-title">Arkfile</h1>
-            <p class="hero-tagline">Private File Vault</p>
-            <div class="hero-buttons">
-                <button class="hero-btn primary" id="get-started-btn">Register</button>
-                <button class="hero-btn secondary" id="login-btn">Login</button>
-            </div>
-        </section>
+        <!-- Ocean Waterline Crest -->
+        <div class="ocean-surface" aria-hidden="true">
+            <svg class="waves-svg" viewBox="0 0 1440 72" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M0,18 C160,38 320,2 480,20 C640,38 800,6 960,22 C1120,38 1280,8 1440,20 L1440,72 L0,72 Z" fill="#8ab8d8"/>
+                <path d="M0,30 C180,10 360,46 540,28 C720,10 900,44 1080,26 C1260,10 1350,34 1440,28 L1440,72 L0,72 Z" fill="#4a9fd4"/>
+                <path d="M0,42 C200,58 380,24 580,42 C780,60 980,24 1180,42 C1310,54 1385,36 1440,40 L1440,72 L0,72 Z" fill="#2d6a9f"/>
+                <path d="M0,55 C240,38 460,68 720,52 C980,36 1200,66 1440,50 L1440,72 L0,72 Z" fill="#060d1a"/>
+            </svg>
+        </div>
 
-        <!-- Features Section -->
-        <section class="features-section">
-            <h2 class="section-title">Why Arkfile</h2>
-            <div class="features-grid">
-                <div class="feature-card card-phosphor">
-                    <h3 class="feature-title">Your files stay private</h3>
-                    <p class="feature-description">
-                        Files, filenames, tags, and other private details are encrypted on your device before upload. Arkfile stores them but cannot read them.
-                    </p>
+        <div class="underwater-shell">
+            <!-- Hero Section -->
+            <section class="hero-section">
+                <h1 class="hero-title">Arkfile</h1>
+                <p class="hero-tagline">
+                    <span class="hero-tagline-main">Private File Vault</span>
+                    <span class="hero-tagline-sep">--</span>
+                    <span class="hero-tagline-sub">Cloud Backup Where Even the Server Is Locked Out</span>
+                </p>
+                <div class="hero-buttons">
+                    <button class="hero-btn primary" id="get-started-btn" type="button">Register</button>
+                    <button class="hero-btn secondary" id="login-btn" type="button">Login</button>
                 </div>
+            </section>
 
-                <div class="feature-card card-blue">
-                    <h3 class="feature-title">Your password never leaves your device</h3>
-                    <p class="feature-description">
-                        Arkfile verifies your login without receiving or storing your password. Only you hold the secret that unlocks your vault.
-                    </p>
-                </div>
+            <!-- Features Section -->
+            <section class="features-section">
+                <h2 class="section-title">Why Arkfile</h2>
+                <div class="features-grid">
+                    <div class="feature-card card-phosphor">
+                        <h3 class="feature-title">Your files stay private</h3>
+                        <p class="feature-description">
+                            Files, filenames, tags, and other private details are encrypted on your device before upload. Arkfile stores them but cannot read them.
+                        </p>
+                    </div>
 
-                <div class="feature-card card-phosphor">
-                    <h3 class="feature-title">Share securely with anyone</h3>
-                    <p class="feature-description">
-                        Send an encrypted file using a private link and separate password. Recipients do not need an account, and you control download limits and access.
-                    </p>
-                </div>
+                    <div class="feature-card card-blue">
+                        <h3 class="feature-title">Your password never leaves your device</h3>
+                        <p class="feature-description">
+                            Arkfile verifies your login without receiving or storing your password. Only you hold the secret that unlocks your vault.
+                        </p>
+                    </div>
 
-                <div class="feature-card card-blue">
-                    <h3 class="feature-title">Give sensitive files their own password</h3>
-                    <p class="feature-description">
-                        Add a separate custom password to individual files for extra compartmentalization beyond your main vault password.
-                    </p>
-                </div>
+                    <div class="feature-card card-phosphor">
+                        <h3 class="feature-title">Share securely with anyone</h3>
+                        <p class="feature-description">
+                            Send an encrypted file using a private link and separate password. Recipients do not need an account, and you control download limits and access.
+                        </p>
+                    </div>
 
-                <div class="feature-card card-phosphor">
-                    <h3 class="feature-title">Built for files of any size</h3>
-                    <p class="feature-description">
-                        Arkfile encrypts, uploads, downloads, and decrypts files in a stream instead of loading the entire file into memory, making large backups practical even on mobile devices.
-                    </p>
-                </div>
+                    <div class="feature-card card-blue">
+                        <h3 class="feature-title">Give sensitive files their own password</h3>
+                        <p class="feature-description">
+                            Add a separate custom password to individual files for extra compartmentalization beyond your main vault password.
+                        </p>
+                    </div>
 
-                <div class="feature-card card-blue">
-                    <h3 class="feature-title">No email required</h3>
-                    <p class="feature-description">
-                        Create an account with a username and password. Arkfile does not require an email address or unnecessary personal information to protect your files.
-                    </p>
+                    <div class="feature-card card-phosphor">
+                        <h3 class="feature-title">Built for files of any size</h3>
+                        <p class="feature-description">
+                            Arkfile encrypts, uploads, downloads, and decrypts files in a stream instead of loading the entire file into memory, making large backups practical even on mobile devices.
+                        </p>
+                    </div>
+
+                    <div class="feature-card card-blue">
+                        <h3 class="feature-title">No email required</h3>
+                        <p class="feature-description">
+                            Create an account with a username and password. Arkfile does not require an email address or unnecessary personal information to protect your files.
+                        </p>
+                    </div>
                 </div>
-            </div>
-        </section>
+            </section>
+        </div>
 
         <!-- Footer Section -->
         <footer class="footer-section">
+            <div class="footer-poster-bar">
+                <span class="footer-brand-domain">{{ARKFILE_DOMAIN}}</span>
+                <span class="footer-trust-pills">
+                    Client-Side Encrypted
+                    <span class="footer-trust-sep">|</span>
+                    No Email Required
+                    <span class="footer-trust-sep">|</span>
+                    Tor-Friendly
+                    <span class="footer-trust-sep">|</span>
+                    Offline .arkbackup Recovery
+                </span>
+                <span class="footer-motto">Make yourself an ark of cypress wood.</span>
+            </div>
             <div class="footer-links-container">
                 <p class="footer-links">
                     <a href="/faq.html" target="_blank" rel="noopener noreferrer">FAQ</a>

@@ -48,7 +48,7 @@ export class ModalManager {
           grid-template-columns: repeat(2, 1fr);
           gap: 8px;
           padding: 12px;
-          background: color-mix(in srgb, var(--phosphor) 15%, var(--depth-3));
+          background: var(--depth-2);
           border-radius: 4px;
           border: 1px solid var(--phosphor);
         }
@@ -349,8 +349,8 @@ export function showTOTPAppsModal(): HTMLElement {
       ${createAppsList(appsData.mobile, '', 'Mobile (Recommended)')}
       ${createAppsList(appsData.desktop, '', 'Desktop')}
       ${createAppsList(appsData.advanced, '', 'Advanced')}
-      <div style="margin-top: 20px; padding: 15px; background: color-mix(in srgb, var(--current-2) 15%, var(--depth-3)); border-radius: 4px; font-size: 14px; color: var(--current-2);">
-        <strong>Tip:</strong> All listed apps are fully open source and respect your privacy.
+      <div style="margin-top: 20px; padding: 15px; background: var(--depth-2); border: 1px solid var(--current-2); border-left: 4px solid var(--current-2); border-radius: 4px; font-size: 14px; color: var(--foam-1);">
+        <strong style="color: var(--current-2);">Tip:</strong> All listed apps are fully open source and respect your privacy.
       </div>
     </div>
     <button type="button" id="totp-apps-close-btn" class="btn-primary" style="width: 100%;">Close</button>

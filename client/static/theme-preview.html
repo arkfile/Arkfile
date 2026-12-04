@@ -186,7 +186,7 @@
         .input-demo input:focus {
             outline: none;
             border-color: var(--current-2);
-            box-shadow: 0 0 0 3px color-mix(in srgb, var(--current-2) 20%, transparent);
+            box-shadow: none;
         }
 
         /* Badge demos */
@@ -378,20 +378,20 @@
         <div class="preview-section">
             <h2>4. Alerts and Status</h2>
 
-            <div class="alert-demo" style="background: color-mix(in srgb, var(--biolum) 15%, var(--depth-3)); border-color: var(--biolum); color: var(--biolum);">
-                <strong>[OK]</strong> Success alert -- biolum tint on depth-3, biolum text
+            <div class="alert-demo" style="background: var(--depth-2); border-color: var(--biolum); border-left-width: 4px; color: var(--biolum);">
+                <strong>[OK]</strong> Success alert -- depth-2 surface, solid biolum border + accent bar
             </div>
 
-            <div class="alert-demo" style="background: color-mix(in srgb, var(--current-2) 15%, var(--depth-3)); border-color: var(--current-2); color: var(--current-2);">
-                <strong>[i]</strong> Info alert -- current-2 tint on depth-3, current-2 text
+            <div class="alert-demo" style="background: var(--depth-2); border-color: var(--current-2); border-left-width: 4px; color: var(--current-2);">
+                <strong>[i]</strong> Info alert -- depth-2 surface, solid current-2 border + accent bar
             </div>
 
-            <div class="alert-demo" style="background: color-mix(in srgb, var(--phosphor) 15%, var(--depth-3)); border-color: var(--phosphor); color: var(--phosphor);">
-                <strong>[!]</strong> Warning alert -- phosphor tint on depth-3, phosphor text
+            <div class="alert-demo" style="background: var(--depth-2); border-color: var(--phosphor); border-left-width: 4px; color: var(--phosphor);">
+                <strong>[!]</strong> Warning alert -- depth-2 surface, solid phosphor border + accent bar
             </div>
 
-            <div class="alert-demo" style="background: color-mix(in srgb, var(--coral) 15%, var(--depth-3)); border-color: var(--coral); color: var(--coral);">
-                <strong>[X]</strong> Error alert -- coral tint on depth-3, coral text
+            <div class="alert-demo" style="background: var(--depth-2); border-color: var(--coral); border-left-width: 4px; color: var(--coral);">
+                <strong>[X]</strong> Error alert -- depth-2 surface, solid coral border + accent bar
             </div>
         </div>
 
@@ -418,11 +418,11 @@
         <div class="preview-section">
             <h2>6. Badges and Status Indicators</h2>
             <div class="badge-row">
-                <span class="badge" style="background: color-mix(in srgb, var(--biolum) 15%, var(--depth-3)); color: var(--biolum);">ACTIVE</span>
-                <span class="badge" style="background: color-mix(in srgb, var(--coral) 15%, var(--depth-3)); color: var(--coral);">REVOKED</span>
-                <span class="badge" style="background: var(--depth-4); color: var(--foam-1);">EXPIRED</span>
-                <span class="badge" style="background: color-mix(in srgb, var(--current-2) 15%, var(--depth-3)); color: var(--current-2);">SECURE</span>
-                <span class="badge" style="background: color-mix(in srgb, var(--phosphor) 15%, var(--depth-3)); color: var(--phosphor);">LEGACY</span>
+                <span class="badge" style="background: var(--depth-2); border: 1px solid var(--biolum); color: var(--biolum);">ACTIVE</span>
+                <span class="badge" style="background: var(--depth-2); border: 1px solid var(--coral); color: var(--coral);">REVOKED</span>
+                <span class="badge" style="background: var(--depth-2); border: 1px solid var(--depth-4); color: var(--foam-2);">EXPIRED</span>
+                <span class="badge" style="background: var(--depth-2); border: 1px solid var(--current-2); color: var(--current-2);">SECURE</span>
+                <span class="badge" style="background: var(--depth-2); border: 1px solid var(--phosphor); color: var(--phosphor);">LEGACY</span>
             </div>
         </div>
 
@@ -517,16 +517,16 @@
                 <div style="padding: 1rem; border: 1px solid var(--depth-4); border-radius: 6px; background: var(--depth-3);">
                     Default border: depth-4 on depth-3
                 </div>
-                <div style="padding: 1rem; border: 2px solid var(--coral); border-radius: 6px; background: color-mix(in srgb, var(--coral) 15%, var(--depth-3)); color: var(--coral);">
+                <div style="padding: 1rem; border: 2px solid var(--coral); border-left-width: 5px; border-radius: 6px; background: var(--depth-2); color: var(--coral);">
                     Semantic border: coral (error emphasis)
                 </div>
-                <div style="padding: 1rem; border: 2px solid var(--biolum); border-radius: 6px; background: color-mix(in srgb, var(--biolum) 15%, var(--depth-3)); color: var(--biolum);">
+                <div style="padding: 1rem; border: 2px solid var(--biolum); border-left-width: 5px; border-radius: 6px; background: var(--depth-2); color: var(--biolum);">
                     Semantic border: biolum (success emphasis)
                 </div>
-                <div style="padding: 1rem; border: 2px solid var(--phosphor); border-radius: 6px; background: color-mix(in srgb, var(--phosphor) 15%, var(--depth-3)); color: var(--phosphor);">
+                <div style="padding: 1rem; border: 2px solid var(--phosphor); border-left-width: 5px; border-radius: 6px; background: var(--depth-2); color: var(--phosphor);">
                     Semantic border: phosphor (warning emphasis)
                 </div>
-                <div style="padding: 1rem; border: 2px solid var(--current-2); border-radius: 6px; background: color-mix(in srgb, var(--current-2) 15%, var(--depth-3)); color: var(--current-2);">
+                <div style="padding: 1rem; border: 2px solid var(--current-2); border-left-width: 5px; border-radius: 6px; background: var(--depth-2); color: var(--current-2);">
                     Semantic border: current-2 (info emphasis)
                 </div>
             </div>
