@@ -82,6 +82,9 @@ function createModalHTML(options: PasswordPromptOptions): string {
   ` : '';
 
   const fieldLabel = options.showCacheDuration ? 'Account Password' : 'File Password';
+  const inputAutocompleteAttrs = options.showCacheDuration
+    ? 'autocomplete="current-password"'
+    : 'autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"';
   const countdownBlock = options.timeoutMs && options.timeoutMs > 0
     ? `<p class="password-modal-countdown" id="password-modal-countdown" aria-live="polite"></p>`
     : '';
@@ -97,26 +100,26 @@ function createModalHTML(options: PasswordPromptOptions): string {
           <p class="password-modal-message">${escapeHtml(options.message)}</p>
           ${countdownBlock}
           ${hintBlock}
-          <form id="password-modal-form" class="password-modal-form">
+          <div id="password-modal-form" class="password-modal-form" data-form-type="other">
             <div class="password-modal-field">
               <label for="password-modal-input">${escapeHtml(fieldLabel)}</label>
               <input 
                 type="password" 
                 id="password-modal-input" 
                 class="password-modal-input"
-                autocomplete="current-password"
+                ${inputAutocompleteAttrs}
                 required
                 autofocus
               />
             </div>
             ${durationSelector}
-          </form>
+          </div>
         </div>
         <div class="password-modal-footer">
           <button type="button" class="password-modal-btn password-modal-btn-cancel" id="password-modal-cancel-btn">
             ${escapeHtml(cancelLabel)}
           </button>
-          <button type="submit" form="password-modal-form" class="password-modal-btn password-modal-btn-submit" id="password-modal-submit-btn">
+          <button type="button" class="password-modal-btn password-modal-btn-submit" id="password-modal-submit-btn">
             ${escapeHtml(submitLabel)}
           </button>
         </div>
@@ -407,14 +410,15 @@ export function showPasswordPrompt(options: PasswordPromptOptions): Promise<Pass
     
     // Get elements
     const overlay = document.getElementById(MODAL_OVERLAY_ID);
-    const form = document.getElementById('password-modal-form') as HTMLFormElement;
+    const form = document.getElementById('password-modal-form');
     const input = document.getElementById('password-modal-input') as HTMLInputElement;
+    const submitBtn = document.getElementById('password-modal-submit-btn');
     const cancelBtn = document.getElementById('password-modal-cancel-btn');
     const closeBtn = document.getElementById('password-modal-close-btn');
     const durationSelect = document.getElementById('password-modal-duration') as HTMLSelectElement | null;
     const countdownEl = document.getElementById('password-modal-countdown');
     
-    if (!overlay || !form || !input || !cancelBtn || !closeBtn) {
+    if (!overlay || !form || !input || !submitBtn || !cancelBtn || !closeBtn) {
       reject(new Error('Failed to create password modal'));
       return;
     }
@@ -496,9 +500,16 @@ export function showPasswordPrompt(options: PasswordPromptOptions): Promise<Pass
         handleCancel();
       }
     };
+
+    const handleFormKeydown = (e: KeyboardEvent) => {
+      if (e.key === 'Enter') {
+        handleSubmit(e);
+      }
+    };
     
     // Add event listeners
-    form.addEventListener('submit', handleSubmit);
+    submitBtn.addEventListener('click', handleSubmit);
+    form.addEventListener('keydown', handleFormKeydown);
     cancelBtn.addEventListener('click', handleCancel);
     closeBtn.addEventListener('click', handleCancel);
     overlay.addEventListener('click', handleOverlayClick);
@@ -521,7 +532,8 @@ export function showPasswordPrompt(options: PasswordPromptOptions): Promise<Pass
     // Store cleanup function
     (overlay as any)._cleanup = () => {
       clearCountdownTimers();
-      form.removeEventListener('submit', handleSubmit);
+      submitBtn.removeEventListener('click', handleSubmit);
+      form.removeEventListener('keydown', handleFormKeydown);
       cancelBtn.removeEventListener('click', handleCancel);
       closeBtn.removeEventListener('click', handleCancel);
       overlay.removeEventListener('click', handleOverlayClick);
@@ -537,6 +549,11 @@ export function hidePasswordPrompt(): void {
   const overlay = document.getElementById(MODAL_OVERLAY_ID);
   
   if (overlay) {
+    const input = document.getElementById('password-modal-input') as HTMLInputElement | null;
+    if (input) {
+      input.value = '';
+    }
+
     // Run cleanup
     if ((overlay as any)._cleanup) {
       (overlay as any)._cleanup();

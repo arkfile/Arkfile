@@ -41,24 +41,40 @@
     </style>
 </head>
 <body>
-    <header>
-        <div class="container">
-            <h1>Arkfile</h1>
-            <nav>
-                <a href="/">Home</a>
-            </nav>
+    <div class="app-underwater-backdrop">
+        <div class="app-ocean-surface" aria-hidden="true">
+            <svg class="app-waves-svg" viewBox="0 0 1440 52" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M0,12 C180,28 360,2 540,15 C720,28 900,4 1080,16 C1260,28 1360,6 1440,14 L1440,52 L0,52 Z" fill="#8ab8d8"/>
+                <path d="M0,22 C200,8 380,34 580,20 C780,6 980,32 1180,19 C1310,10 1385,26 1440,21 L1440,52 L0,52 Z" fill="#4a9fd4"/>
+                <path d="M0,31 C220,43 420,18 640,31 C860,44 1060,18 1260,31 C1350,38 1405,27 1440,30 L1440,52 L0,52 Z" fill="#2d6a9f"/>
+                <path d="M0,40 C260,28 500,49 760,38 C1020,27 1220,48 1440,37 L1440,52 L0,52 Z" fill="#060d1a"/>
+            </svg>
         </div>
-    </header>
 
-    <main class="container">
-        <div class="card">
-            <div id="share-access-container">
-                <h2>Shared File</h2>
-                <p>Loading...</p>
-            </div>
-            <div id="share-integrity-panel" class="hidden" style="margin-top: 1rem;"></div>
+        <div class="container app-content-container">
+            <header class="app-header">
+                <h1 class="app-brand-heading">
+                    <a href="/" class="app-brand-link">
+                        <span class="app-brand-name">Arkfile</span>
+                        <span class="app-brand-sub">Private File Vault</span>
+                    </a>
+                </h1>
+            </header>
+
+            <main>
+                <div class="card">
+                    <div id="share-access-container">
+                        <h2>Shared File</h2>
+                        <p>Loading...</p>
+                    </div>
+                    <div id="share-integrity-panel" class="hidden" style="margin-top: 1rem;"></div>
+                </div>
+                <p style="text-align: center; margin-top: 1rem; font-size: 0.9rem;">
+                    <a href="/">← Back to Arkfile</a>
+                </p>
+            </main>
         </div>
-    </main>
+    </div>
 
     <!-- Compiled TypeScript application -->
     <script src="/js/dist/app.js"></script>

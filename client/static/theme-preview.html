@@ -244,12 +244,63 @@
         .policy-panel strong {
             color: var(--salt);
         }
+
+        .app-ocean-surface {
+            background: var(--foam-1);
+            position: relative;
+            overflow: hidden;
+            padding-top: 8px;
+        }
+
+        .app-waves-svg {
+            display: block;
+            width: 100%;
+            height: 36px;
+        }
+
+        .app-header {
+            text-align: center;
+            padding: 1.35rem 20px 0;
+            margin-bottom: 0.5rem;
+        }
+
+        .app-brand-name {
+            display: block;
+            font-size: 2.15rem;
+            font-weight: 800;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--salt);
+            line-height: 1.15;
+        }
+
+        .app-brand-sub {
+            display: block;
+            font-size: 0.98rem;
+            font-weight: 500;
+            font-style: italic;
+            letter-spacing: 0.02em;
+            color: var(--foam-2);
+            margin-top: 4px;
+        }
     </style>
 </head>
 <body>
+    <div class="app-ocean-surface" aria-hidden="true">
+        <svg class="app-waves-svg" viewBox="0 0 1440 52" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M0,12 C180,28 360,2 540,15 C720,28 900,4 1080,16 C1260,28 1360,6 1440,14 L1440,52 L0,52 Z" fill="#8ab8d8"/>
+            <path d="M0,22 C200,8 380,34 580,20 C780,6 980,32 1180,19 C1310,10 1385,26 1440,21 L1440,52 L0,52 Z" fill="#4a9fd4"/>
+            <path d="M0,31 C220,43 420,18 640,31 C860,44 1060,18 1260,31 C1350,38 1405,27 1440,30 L1440,52 L0,52 Z" fill="#2d6a9f"/>
+            <path d="M0,40 C260,28 500,49 760,38 C1020,27 1220,48 1440,37 L1440,52 L0,52 Z" fill="#060d1a"/>
+        </svg>
+    </div>
+    <header class="app-header">
+        <span class="app-brand-name">Arkfile</span>
+        <span class="app-brand-sub">Private File Vault</span>
+    </header>
     <div class="preview-container">
         <header style="text-align: center; margin-bottom: 3rem;">
-            <h1>Arkfile Theme Preview</h1>
+            <h1>Theme Reference</h1>
             <p style="color: var(--foam-2);">Ocean depth color palette -- 12 root tokens, consistent across all surfaces</p>
         </header>
 

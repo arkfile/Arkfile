@@ -93,13 +93,13 @@ export class ShareAccessUI {
       <div class="file-icon">Locked</div>
       <p>This file is protected with a password.</p>
       
-      <form id="shareAccessForm" class="password-form">
+      <div id="shareAccessForm" class="password-form" data-form-type="other">
         <div class="form-group">
           <label for="sharePassword">Share Password:</label>
-          <input type="password" id="sharePassword" placeholder="Enter share password" required>
+          <input type="password" id="sharePassword" placeholder="Enter share password" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other" required>
         </div>
-        <button type="submit" class="btn primary">Unlock File</button>
-      </form>
+        <button type="button" id="shareUnlockBtn" class="btn primary">Unlock File</button>
+      </div>
       
       <div id="shareStatus" class="hidden"></div>
       
@@ -132,14 +132,21 @@ export class ShareAccessUI {
       </div>
     `;
 
-    const form = document.getElementById('shareAccessForm') as HTMLFormElement;
-    form.addEventListener('submit', (e) => {
-      e.preventDefault();
-      this.handleUnlock();
-    });
+    const unlockBtn = document.getElementById('shareUnlockBtn') as HTMLButtonElement | null;
+    if (unlockBtn) {
+      unlockBtn.addEventListener('click', () => {
+        void this.handleUnlock();
+      });
+    }
 
     const sharePassword = document.getElementById('sharePassword') as HTMLInputElement | null;
     if (sharePassword) {
+      sharePassword.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && (!unlockBtn || !unlockBtn.disabled)) {
+          e.preventDefault();
+          void this.handleUnlock();
+        }
+      });
       addPasswordToggle(sharePassword);
     }
 
@@ -261,11 +268,9 @@ export class ShareAccessUI {
               statusDiv.setAttribute('data-testid', testId);
             }
             // Disable the password form - retrying will not help
-            const form = document.getElementById('shareAccessForm') as HTMLFormElement | null;
-            if (form) {
-              const submitBtn = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
-              if (submitBtn) submitBtn.disabled = true;
-            }
+            passwordInput.value = '';
+            const unlockBtn = document.getElementById('shareUnlockBtn') as HTMLButtonElement | null;
+            if (unlockBtn) unlockBtn.disabled = true;
             return;
           }
           throw new Error('Failed to retrieve share data');
@@ -299,6 +304,10 @@ export class ShareAccessUI {
       const sha256 = decryptedEnvelope.metadata?.sha256;
       const sizeBytes = decryptedEnvelope.metadata?.sizeBytes || this.envelope.size_bytes;
       this.expectedSha256 = sha256;
+
+      // Clear plaintext password before hiding #shareAccessForm so neither
+      // browser SPA password-manager heuristics nor hidden DOM retain it.
+      passwordInput.value = '';
 
       // 4. Show file details and enable download
       this.showFileDetails(filename, sizeBytes, decryptedEnvelope.fek, sha256);

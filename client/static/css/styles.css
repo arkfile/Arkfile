@@ -248,6 +248,107 @@ header {
     margin-bottom: 2rem;
 }
 
+/* Slim ocean waterline crest & stacked brand header (post-login & secondary pages) */
+.app-underwater-backdrop {
+    background-color: var(--depth-1);
+    background-image: repeating-linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent 27px,
+        color-mix(in srgb, var(--depth-4) 34%, transparent) 27px,
+        color-mix(in srgb, var(--depth-4) 34%, transparent) 28px
+    );
+    background-size: 100% 240px;
+    background-repeat: repeat-x;
+    min-height: 100vh;
+}
+
+.app-underwater-backdrop.hidden {
+    display: none;
+}
+
+.app-ocean-surface {
+    background: var(--foam-1);
+    position: relative;
+    overflow: hidden;
+    padding-top: 8px;
+}
+
+.app-waves-svg {
+    display: block;
+    width: 100%;
+    height: 36px;
+}
+
+.app-content-container {
+    padding-top: 1.35rem;
+}
+
+.app-header {
+    text-align: center;
+    margin-bottom: 1.4rem;
+}
+
+.app-standalone-header {
+    padding: 1.35rem 20px 0;
+    margin-bottom: 0.5rem;
+}
+
+.app-brand-heading {
+    margin: 0;
+    line-height: 1.15;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+}
+
+.app-brand-link {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    color: inherit;
+    text-decoration: none;
+}
+
+.app-brand-link:hover {
+    color: inherit;
+    text-decoration: none;
+}
+
+.app-brand-link:hover .app-brand-name {
+    color: var(--foam-1);
+}
+
+.app-brand-name {
+    font-size: 2.15rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--salt);
+    transition: color 0.2s ease;
+}
+
+.app-brand-sub {
+    font-size: 0.98rem;
+    font-weight: 500;
+    font-style: italic;
+    letter-spacing: 0.02em;
+    color: var(--foam-2);
+}
+
+@media (max-width: 768px) {
+    .app-brand-name {
+        font-size: 1.65rem;
+    }
+
+    .app-brand-sub {
+        font-size: 0.9rem;
+    }
+}
+
 h1, h2, h3 {
     color: var(--salt);
     margin-bottom: 1rem;

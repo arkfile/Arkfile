@@ -1288,7 +1288,7 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     await expiryPage.goto(shareCUrl);
     await expiryPage.waitForSelector('#sharePassword', { state: 'visible', timeout: 15_000 });
     await expiryPage.fill('#sharePassword', SHARE_C_PASSWORD);
-    await expiryPage.click('#shareAccessForm button[type="submit"]');
+    await expiryPage.click('#shareUnlockBtn');
     await expiryPage.waitForSelector('#fileDetails', { state: 'visible', timeout: 120_000 });
 
     const beforeExpiry = expiryPage.waitForEvent('download', { timeout: 120_000 });
@@ -1369,7 +1369,7 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     await page.fill('#sharePassword', SHARE_A_PASSWORD);
 
     logStep('anonymous-share', 'Submitting share password...');
-    await page.click('#shareAccessForm button[type="submit"]');
+    await page.click('#shareUnlockBtn');
     await page.waitForSelector('#fileDetails', { state: 'visible', timeout: 120_000 });
 
     // Shared recipient UI must not expose owner tags controls or chip chrome.
@@ -1416,7 +1416,7 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     await page.goto(shareBUrl);
     await page.waitForSelector('#sharePassword', { state: 'visible', timeout: 15_000 });
     await page.fill('#sharePassword', SHARE_B_PASSWORD);
-    await page.click('#shareAccessForm button[type="submit"]');
+    await page.click('#shareUnlockBtn');
     await page.waitForSelector('#fileDetails', { state: 'visible', timeout: 120_000 });
 
     let dlPromise = page.waitForEvent('download', { timeout: 120_000 });
@@ -1427,7 +1427,7 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     await page.goto(shareBUrl);
     await page.waitForSelector('#sharePassword', { state: 'visible', timeout: 15_000 });
     await page.fill('#sharePassword', SHARE_B_PASSWORD);
-    await page.click('#shareAccessForm button[type="submit"]');
+    await page.click('#shareUnlockBtn');
     await page.waitForSelector('#fileDetails', { state: 'visible', timeout: 120_000 });
 
     dlPromise = page.waitForEvent('download', { timeout: 120_000 });
@@ -1439,7 +1439,7 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     await page.goto(shareBUrl);
     await page.waitForSelector('#sharePassword', { state: 'visible', timeout: 15_000 });
     await page.fill('#sharePassword', SHARE_B_PASSWORD);
-    await page.click('#shareAccessForm button[type="submit"]');
+    await page.click('#shareUnlockBtn');
     // After the 2nd download the server marks the share revoked_reason='exhausted'.
     // GetShareEnvelope returns 403; share-access sets data-testid="share-max-downloads".
     await page.waitForSelector('[data-testid="share-max-downloads"]', { timeout: 30_000 });
@@ -1636,7 +1636,7 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     await sharedPage.goto(shareAUrl);
     await sharedPage.waitForSelector('#sharePassword', { state: 'visible', timeout: 15_000 });
     await sharedPage.fill('#sharePassword', SHARE_A_PASSWORD);
-    await sharedPage.click('#shareAccessForm button[type="submit"]');
+    await sharedPage.click('#shareUnlockBtn');
 
     await sharedPage.waitForSelector('[data-testid="share-revoked"]', { timeout: 30_000 });
 

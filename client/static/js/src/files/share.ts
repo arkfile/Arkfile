@@ -77,16 +77,18 @@ function promptForSharePassword(): Promise<{ password: string; expiresMinutes: n
           <p class="password-modal-message">
             Set a password for this share. The recipient will need this password to download the file.
           </p>
-          <form id="share-modal-form" class="password-modal-form">
+          <div id="share-modal-form" class="password-modal-form" data-form-type="other">
             <div class="password-modal-field">
               <label for="share-password-input">Share Password</label>
               <input type="password" id="share-password-input" class="password-modal-input"
+                     autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"
                      placeholder="Strong share password (20+ chars required)" required />
               <ul id="share-pw-feedback" style="list-style: none; padding: 0; margin: 6px 0 0 0; font-size: 0.85em; color: var(--foam-2);"></ul>
             </div>
             <div class="password-modal-field">
               <label for="share-password-confirm">Confirm Password</label>
               <input type="password" id="share-password-confirm" class="password-modal-input"
+                     autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"
                      placeholder="Confirm password" required />
             </div>
             <div class="password-modal-duration">
@@ -109,19 +111,19 @@ function promptForSharePassword(): Promise<{ password: string; expiresMinutes: n
               <input type="number" id="share-max-downloads" class="password-modal-input"
                      min="0" max="10000" value="0" />
             </div>
-          </form>
+          </div>
           <p id="share-modal-error" style="color: var(--coral); margin-top: 8px; display: none;"></p>
         </div>
         <div class="password-modal-footer">
           <button type="button" class="password-modal-btn password-modal-btn-cancel" id="share-modal-cancel">Cancel</button>
-          <button type="submit" form="share-modal-form" class="password-modal-btn password-modal-btn-submit" id="share-modal-submit">Create Share</button>
+          <button type="button" class="password-modal-btn password-modal-btn-submit" id="share-modal-submit">Create Share</button>
         </div>
       </div>
     `;
 
     document.body.appendChild(overlay);
 
-    const form = document.getElementById('share-modal-form') as HTMLFormElement;
+    const form = document.getElementById('share-modal-form') as HTMLElement;
     const pwInput = document.getElementById('share-password-input') as HTMLInputElement;
     const confirmInput = document.getElementById('share-password-confirm') as HTMLInputElement;
     addPasswordToggle(pwInput);
@@ -135,6 +137,8 @@ function promptForSharePassword(): Promise<{ password: string; expiresMinutes: n
 
     const cleanup = () => {
       document.removeEventListener('keydown', onKey);
+      pwInput.value = '';
+      confirmInput.value = '';
       overlay.remove();
     };
 
@@ -220,8 +224,15 @@ function promptForSharePassword(): Promise<{ password: string; expiresMinutes: n
     };
 
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') cancel(); };
+    const onFormKeydown = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && !submitBtn.disabled) {
+        e.preventDefault();
+        void submit(e);
+      }
+    };
 
-    form.addEventListener('submit', submit);
+    submitBtn.addEventListener('click', (e) => { void submit(e); });
+    form.addEventListener('keydown', onFormKeydown);
     document.getElementById('share-modal-cancel')!.addEventListener('click', cancel);
     document.getElementById('share-modal-close')!.addEventListener('click', cancel);
     // Do not close this modal on backdrop click: users may lose a long,
