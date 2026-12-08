@@ -14,7 +14,6 @@ USER="arkfile"
 GROUP="arkfile"
 DOMAIN="${ARKFILE_DOMAIN:-localhost}"
 VALIDITY_DAYS=365
-PREFERRED_ALGORITHM="${ARKFILE_TLS_ALGORITHM:-ecdsa}"
 
 # Build extra IP SANs for the arkfile service certificate.
 # ARKFILE_EXTRA_IPS is a comma-separated list of IPs (set by local-deploy.sh
@@ -43,75 +42,20 @@ echo -e "${GREEN}Setting up TLS certificates with modern cryptography...${NC}"
 
 # Function to detect OpenSSL version
 detect_openssl_version() {
-    local version=$(openssl version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
-    echo "$version"
-}
-
-# Function to check if ECDSA is supported
-check_ecdsa_support() {
-    if openssl ecparam -list_curves | grep -q "secp384r1"; then
-        return 0
-    else
-        return 1
-    fi
+    openssl version | awk '{print $2}'
 }
 
 # Function to generate ECDSA P-384 private key
 generate_ecdsa_key() {
     local key_path="$1"
     local description="$2"
-    
+
     echo "Generating ECDSA P-384 private key for ${description}..."
-    sudo -u ${USER} openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "${key_path}"
-    
-    if [ $? -eq 0 ]; then
-        echo -e "  ${GREEN}[OK] ECDSA P-384 key generated successfully${NC}"
-        return 0
-    else
-        echo -e "  ${YELLOW}[WARNING] ECDSA generation failed, falling back to RSA${NC}"
+    if ! sudo -u "${USER}" openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "${key_path}"; then
+        echo -e "  ${RED}[X] Failed to generate ECDSA P-384 private key for ${description}${NC}" >&2
         return 1
     fi
-}
-
-# Function to generate RSA private key (fallback)
-generate_rsa_key() {
-    local key_path="$1"
-    local description="$2"
-    local key_size="${3:-4096}"
-    
-    echo "Generating RSA ${key_size}-bit private key for ${description}..."
-    sudo -u ${USER} openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:${key_size} -out "${key_path}"
-    
-    if [ $? -eq 0 ]; then
-        echo -e "  ${GREEN}[OK] RSA ${key_size}-bit key generated successfully${NC}"
-        return 0
-    else
-        echo -e "  ${RED}[X] RSA key generation failed${NC}"
-        return 1
-    fi
-}
-
-# Function to generate private key (with fallback)
-generate_private_key() {
-    local key_path="$1"
-    local description="$2"
-    local key_size="${3:-4096}"
-    
-    if [ "${PREFERRED_ALGORITHM}" = "ecdsa" ] && check_ecdsa_support; then
-        if generate_ecdsa_key "${key_path}" "${description}"; then
-            echo "ecdsa"
-            return 0
-        fi
-    fi
-    
-    # Fallback to RSA
-    if generate_rsa_key "${key_path}" "${description}" "${key_size}"; then
-        echo "rsa"
-        return 0
-    fi
-    
-    echo -e "${RED}[X] Failed to generate private key for ${description}${NC}"
-    return 1
+    echo -e "  ${GREEN}[OK] ECDSA P-384 key generated successfully${NC}"
 }
 
 # Function to create certificate with proper extensions
@@ -242,17 +186,13 @@ fi
 
 echo "Domain: ${DOMAIN}"
 echo "Validity: ${VALIDITY_DAYS} days"
-echo "Preferred algorithm: ${PREFERRED_ALGORITHM}"
+echo "Key algorithm: ECDSA P-384"
 echo "OpenSSL version: $(detect_openssl_version)"
 
 # Create Certificate Authority
 echo ""
 echo -e "${BLUE}Creating Certificate Authority${NC}"
-ca_algorithm=$(generate_private_key "${TLS_DIR}/ca/ca.key" "Certificate Authority" 4096)
-if [ $? -ne 0 ]; then
-    echo -e "${RED}Failed to generate CA private key${NC}"
-    exit 1
-fi
+generate_ecdsa_key "${TLS_DIR}/ca/ca.key" "Certificate Authority"
 
 if create_certificate "${TLS_DIR}/ca/ca.key" "${TLS_DIR}/ca/ca.crt" \
     "Arkfile-CA" "DNS.1=ca.internal.arkfile,DNS.2=ca.${DOMAIN}" "" "" "Certificate Authority"; then
@@ -263,20 +203,13 @@ else
 fi
 
 # Create service certificates, bundles
-declare -A service_algorithms
-
 for entry in "${SERVICES[@]}"; do
     IFS='|' read -r name cn alt_names <<< "$entry"
     
     echo ""
     echo -e "${BLUE}Creating ${name} Certificate${NC}"
     
-    algorithm=$(generate_private_key "${TLS_DIR}/${name}/server.key" "${name}" 2048)
-    if [ $? -ne 0 ]; then
-        echo -e "${RED}Failed to generate ${name} private key${NC}"
-        exit 1
-    fi
-    service_algorithms[$name]="$algorithm"
+    generate_ecdsa_key "${TLS_DIR}/${name}/server.key" "${name}"
     
     if create_certificate "${TLS_DIR}/${name}/server.key" "${TLS_DIR}/${name}/server.crt" \
         "${cn}" "${alt_names}" "${TLS_DIR}/ca/ca.crt" "${TLS_DIR}/ca/ca.key" "${name}"; then
@@ -342,7 +275,7 @@ for entry in "${SERVICES[@]}"; do
     service_json="${service_json}
     \"${name}\": {
       \"subject\": \"CN=${cn},O=Arkfile,C=US\",
-      \"algorithm\": \"${service_algorithms[$name]}\",
+      \"algorithm\": \"ecdsa\",
       \"key_file\": \"${name}/server.key\",
       \"cert_file\": \"${name}/server.crt\",
       \"bundle_file\": \"${name}/server-bundle.crt\",
@@ -361,11 +294,11 @@ sudo -u ${USER} cat > "${TLS_DIR}/metadata.json" << EOF
   "domain": "${DOMAIN}",
   "validity_days": ${VALIDITY_DAYS},
   "openssl_version": "$(detect_openssl_version)",
-  "preferred_algorithm": "${PREFERRED_ALGORITHM}",
+  "preferred_algorithm": "ecdsa",
   "certificates": {
     "ca": {
       "subject": "CN=Arkfile-CA,O=Arkfile,C=US",
-      "algorithm": "${ca_algorithm}",
+      "algorithm": "ecdsa",
       "key_file": "ca/ca.key",
       "cert_file": "ca/ca.crt",
       "expires": "${ca_expires}"
@@ -395,7 +328,7 @@ echo "========================================"
 echo "Certificate Authority:"
 echo "  Key:  ${TLS_DIR}/ca/ca.key"
 echo "  Cert: ${TLS_DIR}/ca/ca.crt"
-echo "  Algorithm: ${ca_algorithm^^}"
+echo "  Algorithm: ECDSA P-384"
 echo ""
 echo "Services:"
 for entry in "${SERVICES[@]}"; do
@@ -404,7 +337,7 @@ for entry in "${SERVICES[@]}"; do
     echo "    Key:    ${TLS_DIR}/${name}/server.key"
     echo "    Cert:   ${TLS_DIR}/${name}/server.crt"
     echo "    Bundle: ${TLS_DIR}/${name}/server-bundle.crt"
-    echo "    Algorithm: ${service_algorithms[$name]^^}"
+    echo "    Algorithm: ECDSA P-384"
 done
 
 echo ""

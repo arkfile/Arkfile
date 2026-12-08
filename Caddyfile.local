@@ -4,7 +4,10 @@
 # Keep this as a reference for setups that want Caddy in front of Arkfile locally.
 
 localhost:443 {
-	tls /opt/arkfile/etc/keys/tls/arkfile/server.crt /opt/arkfile/etc/keys/tls/arkfile/server.key
+	tls /opt/arkfile/etc/keys/tls/arkfile/server.crt /opt/arkfile/etc/keys/tls/arkfile/server.key {
+		protocols tls1.3
+		curves x25519mlkem768 secp384r1
+	}
 
 	# Admin and bootstrap routes are reachable only from the server itself.
 	# /api/admin-contacts stays public and does not match these paths.

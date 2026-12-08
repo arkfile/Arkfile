@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"database/sql"
 	"fmt"
 	"log"
@@ -330,16 +329,16 @@ func main() {
 				tlsPort = "8443" // Default HTTPS port for demo
 			}
 
-			// Enforce TLS 1.3 only (PQ key exchange via X25519MLKEM768 requires TLS 1.3)
-			e.TLSServer.TLSConfig = &tls.Config{
-				MinVersion: tls.VersionTLS13,
-			}
-
 			// Start HTTPS server in goroutine
 			go func() {
 				bindAddr := cfg.Server.Host + ":" + tlsPort
 				log.Printf("Starting HTTPS server on %s (TLS 1.3 only)", bindAddr)
-				if err := e.StartTLS(bindAddr, certFile, keyFile); err != nil {
+				if err := config.ConfigureHTTPSServer(e.TLSServer, bindAddr, certFile, keyFile); err != nil {
+					logging.ErrorLogger.Printf("Failed to load HTTPS certificate: %v", err)
+					return
+				}
+				// Echo's StartTLS replaces the TLS config; StartServer preserves it.
+				if err := e.StartServer(e.TLSServer); err != nil {
 					logging.ErrorLogger.Printf("Failed to start HTTPS server: %v", err)
 				}
 			}()

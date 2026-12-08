@@ -12,6 +12,7 @@
 			token "{$DESEC_TOKEN}"
 		}
 		protocols tls1.3
+		curves x25519mlkem768 secp384r1
 		key_type p384
 	}
 

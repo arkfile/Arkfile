@@ -38,8 +38,8 @@ Arkfile's core advantage: the entire file encryption chain (password -> Argon2id
 
 | Component | Algorithm | Threat | Priority |
 |---|---|---|---|
-| TLS key exchange | X25519, ECDHE P-384 | Shor breaks ECDLP; SNDL on recorded sessions | CRITICAL |
-| TLS certificates | ECDSA P-384, RSA 4096 | Shor breaks ECDSA/RSA; enables active MitM | HIGH |
+| Classical TLS fallback | ECDHE P-384 | Shor breaks ECDLP; SNDL on sessions that did not negotiate a hybrid | CRITICAL |
+| TLS certificates | ECDSA P-384 | Shor breaks ECDSA; enables active MitM | HIGH |
 | OPAQUE auth | Ristretto255, X25519 (libsodium) | Shor breaks all ECC-based OPRF/key exchange | CRITICAL (but no PQ replacement exists) |
 | JWT signing | Ed25519 | Shor breaks EdDSA; enables token forgery | HIGH |
 | Internal TLS (rqlite, SeaweedFS) | ECDSA P-384 | Same as external TLS | HIGH |
@@ -48,16 +48,16 @@ Arkfile's core advantage: the entire file encryption chain (password -> Argon2id
 
 ### Phase 1: PQ TLS Key Exchange [DONE]
 
-Effort: Minimal (config change only)
-Impact: Protects all data in transit from SNDL attacks
-Breaking changes: None
+Effort: Caddy and Go TLS configuration
+Impact: Protects recorded TLS traffic against future decryption when the connection negotiates a hybrid group
+Compatibility: Clients must offer the hybrid group or the classical P-384 fallback
 
 Actions:
-- [x] Caddy TLS curves: leave `curves` unset in Caddyfiles so Caddy inherits Go's default curve preference order (`X25519MLKEM768` first, then `x25519`, then `secp256r1`) and picks up future Go standard hybrid groups automatically
+- [x] Configure the Arkfile Caddyfiles and the direct Go HTTPS listener to accept only `X25519MLKEM768` and `secp384r1` (P-384).
 - [x] Install/upgrade Caddy built with Go 1.24+ (required for `X25519MLKEM768` support; built via `xcaddy` with the `go.mod` Go floor)
-- [x] Go app direct TLS: Go 1.24+ defaults include `X25519MLKEM768` automatically
 - [x] arkfile-client CLI: already enforces TLS 1.3 with Go default curves
-- [x] Verify PQ key exchange negotiation against live `arkfile.net` and `test.arkfile.net` (confirmed `X25519MLKEM768` group ID 4588 preferred first, with `x25519` and `secp256r1` fallbacks)
+- [x] Verify hybrid negotiation on `arkfile.net` and `test.arkfile.net` before restricting the classical fallbacks.
+- [ ] After deploying the restricted policy, verify hybrid and P-384 connections succeed and plain X25519 and P-256 connections fail.
 
 How it works: X25519MLKEM768 is a hybrid key exchange combining classical X25519 with ML-KEM-768 (post-quantum lattice-based KEM). TLS session keys are derived from both, so security holds if either one is unbroken. This is transparent to application code -- only the TLS handshake changes.
 
@@ -66,8 +66,7 @@ Browser support: Chrome 124+, Firefox 131+, Edge 124+, Safari 18+ all support ML
 ### Phase 2: TLS 1.3 Only [DONE]
 
 Effort: Config and code changes across 6 files
-Impact: All connections use PQ key exchange; no TLS 1.2 fallback
-Breaking: None (all clients already use TLS 1.3)
+Impact: No TLS 1.2 fallback. Clients need TLS 1.3 and a mutually supported key exchange group; P-384 is classical, not post-quantum.
 
 Completed actions:
 - [x] Caddyfile: `protocols tls1.3` (removed TLS 1.2 fallback and TLS 1.2 cipher suites)
@@ -136,7 +135,7 @@ The PQ TLS tunnel from Phase 1 provides meaningful interim protection: an attack
 ## Risk Assessment Summary
 
 With Phase 1 complete (PQ TLS key exchange):
-- SNDL attacks on recorded traffic: MITIGATED (PQ key exchange)
+- SNDL attacks on recorded traffic: MITIGATED for sessions that negotiate hybrid key exchange; classical fallback sessions do not have this protection
 - Active MitM with future CRQC: PARTIALLY MITIGATED (attacker needs to also forge ECDSA certificates, which requires real-time CRQC + certificate forgery)
 - Stored encrypted files in S3: SAFE (symmetric crypto)
 - Share envelopes: SAFE (symmetric crypto)
@@ -159,9 +158,9 @@ With Phase 1 complete (PQ TLS key exchange):
 
 On December 2, 2026 the NSA told National Security Systems to accelerate the move to CNSA 2.0. On December 5, Anthropic and OpenAI said unreleased models had found pre-existing mathematical weaknesses in some deployed public-key cryptography, that NIST's post-quantum standards are not affected, and that the findings are not an immediate public break. They did not name the algorithm. Filippo Valsorda's reading of the advisory is that 256-bit curves (P-256, X25519, Ed25519, and the related Ristretto255) are the likely worry, that P-384 remains a usable classical interim, and that ML-KEM and ML-DSA are the destination. That reading is an inference, not a confirmed break.
 
-Arkfile's file encryption is not in this set. AES-256-GCM, SHA-256, HMAC, HKDF, and Argon2id are symmetric. Public and internal certificates are already ECDSA P-384. The 256-bit elliptic-curve uses are the TLS fallback groups (plain X25519, then P-256, after X25519MLKEM768), Ed25519 session JWTs, WebAuthn ES256 (P-256), and OPAQUE (Ristretto255 OPRF plus X25519). The hybrid handshake is not plain 256-bit ECC: if ML-KEM-768 holds, a later weakness in X25519 does not decrypt a session that actually negotiated X25519MLKEM768.
+Arkfile's file encryption is not in this set. AES-256-GCM, SHA-256, HMAC, HKDF, and Argon2id are symmetric primitives. Public and newly generated internal certificates use ECDSA P-384. The remaining 256-bit elliptic-curve uses include Ed25519 session JWTs, WebAuthn ES256 (P-256), and OPAQUE. The hybrid handshake is not plain 256-bit ECC: if ML-KEM-768 holds, a later weakness in X25519 alone does not decrypt a previously recorded session that actually negotiated `X25519MLKEM768`.
 
-TLS fallbacks can be dropped once the clients Arkfile still wants to serve all offer the hybrid. That is a compatibility cutoff, not a new protocol. Do not replace the hybrid with X-Wing, and do not freeze an explicit Caddy curve list that would omit a future Go default group.
+Arkfile's public Caddy templates and direct HTTPS listener replace the plain X25519 and P-256 fallbacks with P-384. Clients offering neither `X25519MLKEM768` nor P-384 cannot connect. The explicit group list excludes newer Go defaults until they are reviewed and added deliberately. Retiring the P-384 fallback would require all supported clients to offer a hybrid group.
 
 JWTs can move to ECDSA P-384. Login does not depend on the signing algorithm, so an existing user's next login receives a P-384 token and their files, shares, and MFA enrollment stay put. Tokens already issued are Ed25519, and `auth/jwt.go` accepts only EdDSA, so a hard cutover logs every current session out. Keeping the old Ed25519 verification keys until those tokens expire leaves current sessions working. `rotate-jwt-keys` only rotates Ed25519 versions; it does not start signing P-384. P-384 is an interim. ML-DSA is the post-quantum replacement, and its signatures are several kilobytes.
 

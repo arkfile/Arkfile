@@ -489,17 +489,26 @@ sudo bash scripts/prod-deploy.sh --domain yourdomain.com --desec-token <token> -
 **Modern Cryptographic Standards:**
 - **Key Algorithm**: ECDSA P-384 (secp384r1)
 - **Signature Algorithm**: ECDSA-SHA384
-- **TLS Protocols**: TLS 1.3 only (with X25519MLKEM768 post-quantum key exchange)
-- **Cipher Suites**: AES-256-GCM, ChaCha20-Poly1305
+- **Arkfile TLS**: Caddy and Arkfile's direct HTTPS listener require TLS 1.3 and accept only `X25519MLKEM768` (hybrid post-quantum) or `secp384r1` (classical P-384 fallback) for key exchange. Clients that support neither group cannot connect.
+- **Cipher Suites**: TLS 1.3 defaults (AES-128-GCM, AES-256-GCM, and ChaCha20-Poly1305)
 
 ### Certificate Management
 
-Local self-signed certificates are created by `scripts/setup/04-setup-tls-certs.sh`. Production TLS renewal is handled by Caddy + Let's Encrypt (configured by the deploy/update scripts), not by separate maintenance scripts.
+`scripts/setup/04-setup-tls-certs.sh` creates a P-384 local CA and P-384 service certificates on fresh setups. Caddy uses Let's Encrypt for public certificates. The VPS update scripts apply the TLS group policy without replacing existing certificate files, keys, or trust anchors.
 
 To inspect a local certificate:
 ```bash
 openssl x509 -in /opt/arkfile/etc/keys/tls/arkfile/server.crt -noout -dates -subject
 ```
+
+After updating the test VPS, verify each negotiated group with OpenSSL 3.5 or later:
+
+```bash
+openssl s_client -connect test.arkfile.net:443 -servername test.arkfile.net -verify_hostname test.arkfile.net -verify_return_error -tls1_3 -groups X25519MLKEM768 -brief </dev/null
+openssl s_client -connect test.arkfile.net:443 -servername test.arkfile.net -verify_hostname test.arkfile.net -verify_return_error -tls1_3 -groups P-384 -brief </dev/null
+```
+
+Both should connect. The same probe offering only `X25519` or only `P-256` should fail. For a local developer deployment, use `-connect localhost:8443 -servername localhost -verify_hostname localhost` and the local CA with `-CAfile /opt/arkfile/etc/keys/tls/ca/ca.crt`.
 
 ## Administrative Validation
 
