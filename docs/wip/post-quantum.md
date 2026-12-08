@@ -150,3 +150,21 @@ With Phase 1 complete (PQ TLS key exchange):
 - Caddy x25519mlkem768 support: in default curves list (requires Go 1.24+ build)
 - NIST FIPS 203 (ML-KEM), FIPS 204 (ML-DSA): finalized August 2024
 - X-Wing hybrid KEM: draft-connolly-cfrg-xwing-kem
+- NSA, "Immediate Actions to Push Toward Post-Quantum" (December 2, 2026): https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/
+- Anthropic and OpenAI joint statement on cryptographic weaknesses (December 5, 2026): https://www.anthropic.com/news/joint-statement-cryptography
+- Filippo Valsorda, "What to Make of the NSA Advisory" (December 2026): https://words.filippo.io/nsa-advisory/
+- RFC 9497, The OPAQUE Asymmetric PAKE Protocol (P-256, P-384, P-521, and ristretto255 configurations)
+
+## 256-bit Elliptic Curves After the December 2026 Announcements
+
+On December 2, 2026 the NSA told National Security Systems to accelerate the move to CNSA 2.0. On December 5, Anthropic and OpenAI said unreleased models had found pre-existing mathematical weaknesses in some deployed public-key cryptography, that NIST's post-quantum standards are not affected, and that the findings are not an immediate public break. They did not name the algorithm. Filippo Valsorda's reading of the advisory is that 256-bit curves (P-256, X25519, Ed25519, and the related Ristretto255) are the likely worry, that P-384 remains a usable classical interim, and that ML-KEM and ML-DSA are the destination. That reading is an inference, not a confirmed break.
+
+Arkfile's file encryption is not in this set. AES-256-GCM, SHA-256, HMAC, HKDF, and Argon2id are symmetric. Public and internal certificates are already ECDSA P-384. The 256-bit elliptic-curve uses are the TLS fallback groups (plain X25519, then P-256, after X25519MLKEM768), Ed25519 session JWTs, WebAuthn ES256 (P-256), and OPAQUE (Ristretto255 OPRF plus X25519). The hybrid handshake is not plain 256-bit ECC: if ML-KEM-768 holds, a later weakness in X25519 does not decrypt a session that actually negotiated X25519MLKEM768.
+
+TLS fallbacks can be dropped once the clients Arkfile still wants to serve all offer the hybrid. That is a compatibility cutoff, not a new protocol. Do not replace the hybrid with X-Wing, and do not freeze an explicit Caddy curve list that would omit a future Go default group.
+
+JWTs can move to ECDSA P-384. Login does not depend on the signing algorithm, so an existing user's next login receives a P-384 token and their files, shares, and MFA enrollment stay put. Tokens already issued are Ed25519, and `auth/jwt.go` accepts only EdDSA, so a hard cutover logs every current session out. Keeping the old Ed25519 verification keys until those tokens expire leaves current sessions working. `rotate-jwt-keys` only rotates Ed25519 versions; it does not start signing P-384. P-384 is an interim. ML-DSA is the post-quantum replacement, and its signatures are several kilobytes.
+
+WebAuthn cannot leave ES256 until authenticators and browsers offer something else. Forcing P-384 or ML-DSA would disable hardware keys that only hold a P-256 credential. TOTP is the second factor that does not use these curves.
+
+OPAQUE has a P-384 configuration in RFC 9497, but the vendored libopaque implements only the Ristretto255 suite and fixes every message length to that curve. A stored `opaque_user_data` row cannot be checked under another suite, and today's re-registration flow re-runs Ristretto255 with a new server key rather than changing curves. Moving suites would require a different library on the server, in `arkfile-client`, and in the browser WASM, shipped together, plus a guided re-registration. The same password still derives the same Account Key, so files would keep opening, but nobody could log in until they finished that prompt. P-384 OPAQUE would still be elliptic-curve cryptography. There is no standard post-quantum PAKE to swap in, and sending the account password over TLS is not a substitute.
