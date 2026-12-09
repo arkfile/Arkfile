@@ -61,7 +61,7 @@ func TestAdminRequestRemovesSessionWhenServerEndsIt(t *testing.T) {
 	server := sessionEndedServer(t, "session_idle")
 	tokenFile := saveTestAdminSession(t, &AdminSession{Username: "alice12345", AccessToken: "token"})
 
-	client := newHTTPClient(server.URL, false, 0, false)
+	client := newHTTPClient(server.URL, false, false)
 	client.sessionFile = tokenFile
 	_, err := client.makeRequest("GET", "/api/admin/users", nil, "token")
 	if err == nil || err.Error() != adminSessionIdleMsg {
@@ -76,7 +76,7 @@ func TestAdminRequestKeepsSessionOnOtherUnauthorized(t *testing.T) {
 	server := sessionEndedServer(t, "")
 	tokenFile := saveTestAdminSession(t, &AdminSession{Username: "alice12345", AccessToken: "token"})
 
-	client := newHTTPClient(server.URL, false, 0, false)
+	client := newHTTPClient(server.URL, false, false)
 	client.sessionFile = tokenFile
 	if _, err := client.makeRequest("GET", "/api/admin/users", nil, "token"); err == nil {
 		t.Fatal("expected an error for HTTP 401")

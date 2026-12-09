@@ -8,7 +8,7 @@
 	# email you@example.com
 
 	servers {
-		protocols h1 h2 h3
+		protocols h1 h2
 		strict_sni_host
 	}
 }
@@ -41,10 +41,11 @@ your.domain.example {
 	}
 
 	reverse_proxy localhost:8443 {
-			transport http {
-				tls
-				tls_trusted_ca_certs /opt/arkfile/etc/keys/tls/ca/ca.crt
-			}
+		transport http {
+			tls
+			tls_trust_pool file /opt/arkfile/etc/keys/tls/ca/ca.crt
+			tls_curves x25519mlkem768 secp384r1
+		}
 		# SECURITY: strip client-controlled IP-spoofing headers
 		# before reverse-proxying. The Go process MUST NOT see any value
 		# the client picked for these. Propagate the real public peer in

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/arkfile/Arkfile/cli/jsonutil"
 	"github.com/arkfile/Arkfile/cli/mfa"
+	"github.com/arkfile/Arkfile/cli/tlspolicy"
 )
 
 // HTTPClient wraps http.Client with additional functionality.
@@ -34,12 +34,9 @@ type Response struct {
 	RefreshToken string                 `json:"refresh_token"`
 }
 
-func newHTTPClient(baseURL string, tlsInsecure bool, tlsMinVersion uint16, verbose bool) *HTTPClient {
+func newHTTPClient(baseURL string, tlsInsecure bool, verbose bool) *HTTPClient {
 	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: tlsInsecure,
-			MinVersion:         tlsMinVersion,
-		},
+		TLSClientConfig: tlspolicy.ClientTLSConfig(tlsInsecure),
 	}
 
 	return &HTTPClient{

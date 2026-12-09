@@ -281,7 +281,7 @@ if [ -n "$ACME_EMAIL_VALUE" ]; then
 	email ${ACME_EMAIL_VALUE}
 
 	servers {
-		protocols h1 h2 h3
+		protocols h1 h2
 		strict_sni_host
 	}
 }
@@ -290,7 +290,7 @@ else
     cat > "$tmp_global" <<GLOBALEOF
 {
 	servers {
-		protocols h1 h2 h3
+		protocols h1 h2
 		strict_sni_host
 	}
 }

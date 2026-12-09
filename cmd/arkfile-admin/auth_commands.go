@@ -592,7 +592,7 @@ EXAMPLES:
 	}
 
 	if session, err := loadAdminSession(config.TokenFile); err == nil && session.AccessToken != "" {
-		client := newHTTPClient(config.ServerURL, config.TLSInsecure, config.TLSMinVersion, false)
+		client := newHTTPClient(config.ServerURL, config.TLSInsecure, false)
 		_, _ = client.makeRequest("POST", "/api/logout", map[string]string{
 			"refresh_token": session.RefreshToken,
 		}, session.AccessToken)

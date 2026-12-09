@@ -2,11 +2,22 @@
 package tlspolicy
 
 import (
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/url"
 	"strings"
 )
+
+// ClientTLSConfig returns the standard TLS 1.3 client configuration for
+// Arkfile CLI tools, restricting key exchange to X25519MLKEM768 or P-384.
+func ClientTLSConfig(insecureSkipVerify bool) *tls.Config {
+	return &tls.Config{
+		InsecureSkipVerify: insecureSkipVerify,
+		MinVersion:         tls.VersionTLS13,
+		CurvePreferences:   []tls.CurveID{tls.X25519MLKEM768, tls.CurveP384},
+	}
+}
 
 // RequireLoopbackForInsecure returns an error unless serverURL names a
 // loopback host. Skipping certificate verification against any other host

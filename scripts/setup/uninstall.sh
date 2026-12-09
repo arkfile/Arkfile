@@ -84,7 +84,7 @@ print_status() {
     
     case $status in
         "FOUND")
-            echo -e "  ${BLUE}ℹ${NC} ${message}"
+            echo -e "  ${BLUE}[INFO]${NC} ${message}"
             ((COMPONENTS_FOUND++))
             ;;
         "REMOVED")
@@ -92,11 +92,11 @@ print_status() {
             ((COMPONENTS_REMOVED++))
             ;;
         "SKIPPED")
-            echo -e "  ${YELLOW}${NC} ${message}"
+            echo -e "  ${YELLOW}[SKIP]${NC} ${message}"
             ((COMPONENTS_SKIPPED++))
             ;;
         "NOT_FOUND")
-            echo -e "  ${CYAN}−${NC} ${message}"
+            echo -e "  ${CYAN}[-]${NC} ${message}"
             ;;
         "ERROR")
             echo -e "  ${RED}[X]${NC} ${message}"

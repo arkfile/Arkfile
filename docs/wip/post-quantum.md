@@ -55,9 +55,9 @@ Compatibility: Clients must offer the hybrid group or the classical P-384 fallba
 Actions:
 - [x] Configure the Arkfile Caddyfiles and the direct Go HTTPS listener to accept only `X25519MLKEM768` and `secp384r1` (P-384).
 - [x] Install/upgrade Caddy built with Go 1.24+ (required for `X25519MLKEM768` support; built via `xcaddy` with the `go.mod` Go floor)
-- [x] arkfile-client CLI: already enforces TLS 1.3 with Go default curves
+- [x] arkfile-client and arkfile-admin CLIs: enforce TLS 1.3 and restrict `CurvePreferences` to `X25519MLKEM768` and `P-384` via `cli/tlspolicy`
 - [x] Verify hybrid negotiation on `arkfile.net` and `test.arkfile.net` before restricting the classical fallbacks.
-- [ ] After deploying the restricted policy, verify hybrid and P-384 connections succeed and plain X25519 and P-256 connections fail.
+- [x] After deploying the restricted policy, verify hybrid and P-384 connections succeed and plain X25519 and P-256 connections fail on both `test.arkfile.net` and `arkfile.net` (verified via OpenSSL 3.5 and SSL Labs).
 
 How it works: X25519MLKEM768 is a hybrid key exchange combining classical X25519 with ML-KEM-768 (post-quantum lattice-based KEM). TLS session keys are derived from both, so security holds if either one is unbroken. This is transparent to application code -- only the TLS handshake changes.
 

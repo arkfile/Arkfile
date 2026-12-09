@@ -661,8 +661,8 @@ tar -tzf /opt/arkfile/backups/keys-backup-$(date +%Y%m%d).tar.gz
 # Readiness endpoint
 curl -sk https://localhost:8443/readyz
 
-# Health endpoint
-curl -sk https://localhost:8443/health
+# Liveness endpoint
+curl -sk https://localhost:8443/healthz
 ```
 
 **Log Monitoring:**
@@ -805,7 +805,7 @@ curl -sk https://localhost:8443/readyz
 
 **System is ready when:**
 - All services show "active (running)" status
-- Health endpoint returns "ready" for all checks
+- Readiness endpoint (`/readyz`) returns `{"status":"ready"}`
 - User can register with OPAQUE authentication
 - File upload, encryption, and download work correctly
 - File sharing links work in incognito mode

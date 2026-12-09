@@ -39,7 +39,7 @@ sudo install -d -m 755 -o ${USER} -g ${GROUP} "${BASE_DIR}/var/run"
 sudo install -d -m 755 -o ${USER} -g ${GROUP} "${BASE_DIR}/webroot"
 
 # Create key management subdirectories.
-# tls/ and tls/ca/ are traversable (755) for Caddy's tls_trusted_ca_certs path;
+# tls/ and tls/ca/ are traversable (755) for Caddy's tls_trust_pool CA path;
 # per-service TLS dirs and opaque/backups stay 700.
 echo "Creating key management directories..."
 sudo install -d -m 700 -o ${USER} -g ${GROUP} "${BASE_DIR}/etc/keys/opaque"

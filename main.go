@@ -28,7 +28,7 @@ import (
 	"github.com/arkfile/Arkfile/utils"
 )
 
-func setupRoutes(e *echo.Echo) {
+func registerHealthRoutes(e *echo.Echo) {
 	// Liveness probe: is the process alive?
 	e.GET("/healthz", func(c echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]string{
@@ -36,34 +36,32 @@ func setupRoutes(e *echo.Echo) {
 		})
 	})
 
-	// Readiness probe: can we serve traffic? Checks all dependencies.
+	// Readiness probe: returns minimal status without exposing backend topology or driver errors.
 	e.GET("/readyz", func(c echo.Context) error {
-		checks := map[string]string{}
-		allReady := true
-
-		// Check rqlite connectivity
-		if err := database.DB.Ping(); err != nil {
-			checks["rqlite"] = fmt.Sprintf("not ready: %v", err)
-			allReady = false
-		} else {
-			checks["rqlite"] = "ok"
+		dbReady := database.DB != nil
+		if dbReady {
+			if err := database.DB.Ping(); err != nil {
+				if logging.ErrorLogger != nil {
+					logging.ErrorLogger.Printf("Readiness database check failed: %v", err)
+				}
+				dbReady = false
+			}
 		}
 
-		// Check storage connectivity
-		if storage.Registry == nil || storage.Registry.Primary() == nil {
-			checks["storage"] = "not initialized"
-			allReady = false
-		} else {
-			checks["storage"] = "ok"
+		storageReady := storage.Registry != nil && storage.Registry.Primary() != nil
+		if !dbReady || !storageReady {
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{
+				"status": "not ready",
+			})
 		}
-
-		checks["status"] = "ready"
-		if !allReady {
-			checks["status"] = "not ready"
-			return c.JSON(http.StatusServiceUnavailable, checks)
-		}
-		return c.JSON(http.StatusOK, checks)
+		return c.JSON(http.StatusOK, map[string]string{
+			"status": "ready",
+		})
 	})
+}
+
+func setupRoutes(e *echo.Echo) {
+	registerHealthRoutes(e)
 
 	// Set the global Echo instance for handlers
 	handlers.Echo = e

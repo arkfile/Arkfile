@@ -161,7 +161,7 @@ validate_certificate() {
     
     local algorithm=$(sudo -u ${USER} openssl x509 -in "${cert_path}" -noout -text | grep "Public Key Algorithm" | head -1 | awk -F': ' '{print $2}')
     local expires=$(sudo -u ${USER} openssl x509 -in "${cert_path}" -noout -enddate | cut -d= -f2)
-    echo -e "  ${BLUE}i ${service_name}: ${algorithm}, expires ${expires}${NC}"
+    echo -e "  ${BLUE}[INFO] ${service_name}: ${algorithm}, expires ${expires}${NC}"
     
     return 0
 }

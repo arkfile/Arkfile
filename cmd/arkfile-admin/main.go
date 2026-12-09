@@ -3,7 +3,6 @@
 package main
 
 import (
-	"crypto/tls"
 	"flag"
 	"fmt"
 	"os"
@@ -164,8 +163,6 @@ func main() {
 		ConfigFile:  *configFile,
 		TokenFile:   getAdminSessionFilePath(),
 	}
-	// Force TLS 1.3 only for maximum security
-	adminConfig.TLSMinVersion = tls.VersionTLS13
 
 	if *configFile != "" {
 		if err := loadConfigFile(adminConfig, *configFile); err != nil {
@@ -181,7 +178,7 @@ func main() {
 		}
 	}
 
-	client := newHTTPClient(adminConfig.ServerURL, adminConfig.TLSInsecure, adminConfig.TLSMinVersion, verbose)
+	client := newHTTPClient(adminConfig.ServerURL, adminConfig.TLSInsecure, verbose)
 	client.sessionFile = adminConfig.TokenFile
 
 	// Parse command

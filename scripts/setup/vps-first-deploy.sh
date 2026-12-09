@@ -400,7 +400,7 @@ render_caddyfile() {
 	email ${ACME_EMAIL}
 
 	servers {
-		protocols h1 h2 h3
+		protocols h1 h2
 		strict_sni_host
 	}
 }
@@ -409,7 +409,7 @@ GLOBALEOF
         cat > "$tmp_global" <<GLOBALEOF
 {
 	servers {
-		protocols h1 h2 h3
+		protocols h1 h2
 		strict_sni_host
 	}
 }

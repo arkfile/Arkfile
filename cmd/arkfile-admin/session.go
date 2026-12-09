@@ -47,12 +47,11 @@ func readSessionEndedCode(body []byte) string {
 
 // AdminConfig holds configuration for the admin client.
 type AdminConfig struct {
-	ServerURL     string `json:"server_url"`
-	Username      string `json:"username"`
-	TLSInsecure   bool   `json:"tls_insecure"`
-	TLSMinVersion uint16 `json:"tls_min_version"`
-	TokenFile     string `json:"token_file"`
-	ConfigFile    string `json:"config_file"`
+	ServerURL   string `json:"server_url"`
+	Username    string `json:"username"`
+	TLSInsecure bool   `json:"tls_insecure"`
+	TokenFile   string `json:"token_file"`
+	ConfigFile  string `json:"config_file"`
 }
 
 // AdminSession holds admin authentication session data.
@@ -164,7 +163,7 @@ func requireAdminSession(config *AdminConfig) (*AdminSession, error) {
 		return session, nil
 	}
 	if session.ExpiresAt.IsZero() || time.Until(session.ExpiresAt) < 5*time.Minute {
-		client := newHTTPClient(config.ServerURL, config.TLSInsecure, config.TLSMinVersion, false)
+		client := newHTTPClient(config.ServerURL, config.TLSInsecure, false)
 		if err := refreshAdminSession(client, session, config.TokenFile); err != nil {
 			return nil, err
 		}

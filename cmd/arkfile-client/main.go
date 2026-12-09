@@ -6,7 +6,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -417,10 +416,7 @@ func main() {
 // newHTTPClient creates a new HTTP client with TLS 1.3 and configurable timeout
 func newHTTPClient(baseURL string, tlsInsecure bool, timeoutSecs int, verbose bool) *HTTPClient {
 	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: tlsInsecure,
-			MinVersion:         tls.VersionTLS13,
-		},
+		TLSClientConfig: tlspolicy.ClientTLSConfig(tlsInsecure),
 	}
 
 	return &HTTPClient{
