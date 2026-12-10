@@ -41,7 +41,7 @@ Arkfile builds and pins rqlite v10.8.1 (`scripts/setup/06-setup-rqlite-build.sh`
 
 By contrast, rqlite's authenticated HTTP snapshot and restore endpoints (`http/service.go`) are an exact fit for our backup runner. Calling `GET http://127.0.0.1:4001/db/backup` with HTTP Basic Auth (`RQLITE_USERNAME` and `RQLITE_PASSWORD` loaded from `secrets.env`) streams a hot, transactionally consistent SQLite file with zero downtime while both `rqlited` and `arkfile` continue serving requests. Querying `GET http://127.0.0.1:4001/status` exposes the current Raft index (the same signal rqlite's own `auto/backup/uploader.go` uses) so backup state can record the exact Raft index captured. Because rqlite's `handleBackup` reports mid-stream failures using the HTTP trailer header `X-Rqlite-Stream-Error` after writing HTTP 200, our snapshot client must inspect `resp.Trailer.Get("X-Rqlite-Stream-Error")` after reading to EOF, verify the 16-byte `SQLite format 3\x00` magic header, and run `PRAGMA quick_check` before accepting the snapshot. On restore, rqlite's `POST http://127.0.0.1:4001/boot` streams the SQLite file directly via `s.store.ReadFrom` without buffering the whole file in memory (ideal for single-node restores of any size), with `POST /db/load` available if restoring onto a multi-node cluster.
 
-Separate incidental bug noted while reviewing rqlite backup paths: `scripts/setup/deploy-common.sh` lines 613--614 currently copy `$ARKFILE_DIR/var/lib/rqlite` during pre-update rollback backups, whereas `systemd/rqlite.service` stores live data in `/opt/arkfile/var/lib/database/data`. That mismatch should be fixed separately so update rollbacks also capture the live rqlite directory accurately.
+Separate incidental bug noted while reviewing rqlite backup paths: `scripts/setup/deploy-common.sh` lines 483--487 and 613--614 currently copy and restore `$ARKFILE_DIR/var/lib/rqlite` during pre-update rollback backups, whereas `systemd/rqlite.service` stores live data in `/opt/arkfile/var/lib/database/data`. This path mismatch will be fixed alongside Phase 1 so update rollbacks also capture and restore the live rqlite directory accurately.
 
 ### Cryptographic Design and Wire Format
 
@@ -131,7 +131,7 @@ Recovery uses two composable stages so the backup passphrase never needs to ente
 5. **Clean rqlite database restore:** Stop `rqlite`, remove stale `/opt/arkfile/var/lib/database/data`, start `rqlite` with the restored `rqlite-auth.json`, poll `http://127.0.0.1:4001/status` until ready, stream `rqlite.sqlite` via `POST http://127.0.0.1:4001/boot` (falling back to `POST /db/load` if multi-node), and print recovered table row counts.
 6. **Start and verify:** Start `seaweedfs` (if local), start `arkfile`, poll `https://localhost:8443/readyz` until `ready`, verify storage connectivity, start `caddy` (unless `--no-start-caddy`), wipe `/run/arkfile-restore`, and print follow-up checks (`arkfile-admin storage-status`, `arkfile-admin verify-all`, DNS A/AAAA check).
 
-For a completely blank replacement VPS, add `scripts/setup/vps-restore-prep.sh` (reusing `scripts/setup/deploy-common.sh`) to configure the firewall, users, directories, binaries (`arkfile`, `arkfile-client`, `arkfile-admin`, `arkfile-backup-key`, `rqlited`, `caddy`), and systemd units without generating throwaway secrets or bootstrapping a fresh admin user, stopping right at the handoff to `sudo arkfile-admin backup restore`.
+For a completely blank replacement VPS, a follow-up script `scripts/setup/vps-restore-prep.sh` (reusing `scripts/setup/deploy-common.sh`) will configure the firewall, users, directories, binaries (`arkfile`, `arkfile-client`, `arkfile-admin`, `arkfile-backup-key`, `rqlited`, `caddy`), and systemd units without generating throwaway secrets or bootstrapping a fresh admin user, stopping right at the handoff to `sudo arkfile-admin backup restore`. That helper lands right after core Phase 1 passes e2e.
 
 ---
 
@@ -174,7 +174,9 @@ Using a dedicated `arkfile-backup` Unix group solves the practical SSH pull prob
   - `ReadWritePaths=/var/backups/arkfile /var/lib/arkfile-backup /run/arkfile-backup`
 - `systemd/arkfile-backup.timer`:
   - Weekly schedule: `OnCalendar=Sun *-*-* 03:30:00 UTC`, `RandomizedDelaySec=15m`, `Persistent=true`
+  - Every scheduled weekly run always creates a fresh encrypted archive (even if the Raft index and secret hashes are unchanged), continuously proving the end-to-end snapshot, consistency self-check, encryption, `Statfs` preflight, and atomic write pipeline.
   - Installed alongside existing systemd units during deploy/update, and explicitly enabled by the admin (`sudo systemctl enable --now arkfile-backup.timer`) once `recipient.json` is in place.
+  - Update scripts (`prod-update.sh`, `test-update.sh`, `local-update.sh`) stay decoupled from backup execution and print a reminder to take a manual backup (`sudo arkfile-admin backup run`) before confirming an update.
 
 ### Phase 1 Automated Testing
 
@@ -200,8 +202,9 @@ Respecting Arkfile's test script identity rule (`scripts/testing/testing-common.
 1. **Pure-Go backup package (`backup/`):** Hybrid ML-KEM-1024 + P-384 key derivation, embedded EFF Large Wordlist + `--dice` helper, local passphrase validator, chunked AES-256-GCM archive writer/reader, `manifest.json` + strict tar path whitelist, local directory store (`Statfs` preflight, atomic write + `.sha256`, count-based post-success retention), and unit tests.
 2. **Standalone static offline tool (`cmd/arkfile-backup-key`):** Wire `keygen`, `decrypt`, `verify`, `inspect`; add `CGO_ENABLED=0` static build + verification to `scripts/setup/build.sh` and `scripts/setup/deploy.sh`.
 3. **Host backup runner and restore helper (`cmd/arkfile-admin`):** Implement `arkfile-admin backup init|status|run|list|decrypt|verify|restore`, rqlite `/status` + `/db/backup` + `/boot` client, pre-encrypt master-key + user-secret-master consistency self-check, atomic file restore with SELinux/Caddy handling, and unit tests.
-4. **Systemd units, group setup, and blank-VPS prep:** Create `arkfile-backup` group and `/var/backups/arkfile` (`0750 root:arkfile-backup`) in setup/update scripts, add `systemd/arkfile-backup.service` and `systemd/arkfile-backup.timer`, add `scripts/setup/vps-restore-prep.sh`, ensure `vps-update.sh` preserves `/etc/arkfile-backup/` and `/var/backups/arkfile/`, and document the Phase 1 workflow in `docs/setup.md` and `docs/security.md`.
+4. **Systemd units, group setup, update-script reminders, and `deploy-common.sh` fix:** Create `arkfile-backup` group and `/var/backups/arkfile` (`0750 root:arkfile-backup`) in setup/update scripts, add `systemd/arkfile-backup.service` and `systemd/arkfile-backup.timer`, keep `prod-update.sh` / `test-update.sh` / `local-update.sh` decoupled with a pre-update backup reminder while preserving `/etc/arkfile-backup/` and `/var/backups/arkfile/`, fix the `var/lib/rqlite` -> `var/lib/database` rollback path mismatch in `scripts/setup/deploy-common.sh`, and document the Phase 1 workflow in `docs/setup.md` and `docs/security.md`.
 5. **E2E validation:** Add unprivileged offline tests to `scripts/testing/e2e-test.sh` and add `scripts/testing/backup-restore-test.sh` for full live wipe-and-restore validation after `dev-reset.sh` + `e2e-test.sh`.
+6. **Phase 1 follow-up (after core Phase 1 passes e2e):** Add `scripts/setup/vps-restore-prep.sh` for blank-VPS migration handoff.
 
 ---
 
