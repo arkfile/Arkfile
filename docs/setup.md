@@ -641,15 +641,19 @@ Arkfile provides unattended server-local encrypted backups that capture a hot, c
 
 **1. Generate the public recipient key (offline airgapped/Tails ceremony recommended for production):**
 ```bash
-# Copy the static CGO_ENABLED=0 binary /opt/arkfile/bin/arkfile-backup-key to an offline/Tails machine:
+# Copy the static CGO_ENABLED=0 binary /opt/arkfile/bin/arkfile-backup-key to an offline/Tails machine.
+# Option A -- physical five-dice rolls mapped to the embedded EFF Large Wordlist:
 ./arkfile-backup-key keygen --dice --out ./recipient.json
+
+# Option B -- interactive terminal prompt with echo disabled (32+ char 4-class password or 8+ EFF words):
+./arkfile-backup-key keygen --out ./recipient.json
 
 # Install ONLY recipient.json on the server (0600 root:root) and confirm the short fingerprint:
 sudo install -m 600 -o root -g 0 ./recipient.json /etc/arkfile-backup/recipient.json
 sudo /opt/arkfile/bin/arkfile-admin backup status
 
-# Home-lab / local VM convenience alternative (derives keypair in mlocked memory and exits):
-sudo /opt/arkfile/bin/arkfile-admin backup init --dice
+# Home-lab / local VM convenience alternative (prompts with echo disabled, or add --dice):
+sudo /opt/arkfile/bin/arkfile-admin backup init
 ```
 
 **2. Enable weekly automated backups and off-host SCP/SFTP pull:**

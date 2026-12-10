@@ -71,6 +71,12 @@ SUBCOMMANDS:
     restore    Restore rqlite database and server secrets/keys from a verified backup bundle
 
 EXAMPLES:
+    # On-host init (prompts interactively on the terminal with echo disabled):
+    sudo arkfile-admin backup init
+
+    # On-host init using physical five-dice rolls:
+    sudo arkfile-admin backup init --dice
+
     # Check backup status and visually confirm the recipient short fingerprint:
     sudo arkfile-admin backup status
 
@@ -95,6 +101,39 @@ func handleBackupInit(args []string) error {
 	argonMemKiB := fs.Uint("kdf-memory-kib", uint(sysbackup.DefaultArgonMemoryKiB), "Argon2id memory parameter in KiB")
 	argonTime := fs.Uint("kdf-time", uint(sysbackup.DefaultArgonTime), "Argon2id iteration count")
 	argonThreads := fs.Uint("kdf-parallelism", uint(sysbackup.DefaultArgonParallelism), "Argon2id parallelism")
+
+	fs.Usage = func() {
+		w := fs.Output()
+		fmt.Fprint(w, `Usage: sudo arkfile-admin backup init [FLAGS]
+
+On-host convenience ceremony to derive a hybrid ML-KEM-1024 + ECDH P-384 public key
+and write /etc/arkfile-backup/recipient.json (0600 root:root). For production VPS
+deployments, running 'arkfile-backup-key keygen' offline on an airgapped/Tails machine
+is recommended so the backup passphrase never enters server RAM or SSH sessions.
+
+PASSPHRASE INPUT MODES:
+    Default (no input flags):
+        Prompts interactively on the controlling terminal (/dev/tty) with echo disabled
+        so nothing is displayed on screen or recorded in shell history, then prompts once
+        more to verify recovery before writing recipient.json. Accepts either:
+          - 8+ distinct words from the EFF Large Wordlist, or
+          - a 32+ character random password with uppercase, lowercase, digits, and symbols.
+    --dice:
+        Interactive physical dice-roll mode. Prompts for 8 rolls of 5 six-sided dice
+        (digits 1-6), displays the mapped EFF Large Wordlist passphrase to record offline,
+        then prompts with echo disabled to verify your written copy.
+    --password-stdin / --dice-rolls:
+        Non-interactive pipe/flag input strictly for automated scripts and tests.
+
+FLAGS:
+`)
+		fs.PrintDefaults()
+		fmt.Fprint(w, `
+EXAMPLES:
+    sudo arkfile-admin backup init
+    sudo arkfile-admin backup init --dice
+`)
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -580,8 +619,20 @@ func handleBackupDecrypt(args []string) error {
 	fs := flag.NewFlagSet("backup decrypt", flag.ExitOnError)
 	inPath := fs.String("in", "", "Input .arksysbackup file path (required)")
 	outDir := fs.String("out", "", "Output directory for extracted bundle (required; must be new or empty)")
-	passwordStdin := fs.Bool("password-stdin", false, "Read backup passphrase from stdin")
+	passwordStdin := fs.Bool("password-stdin", false, "Read backup passphrase from stdin (non-interactive automation only)")
 	jsonOut := fs.Bool("json", false, "Output as JSON")
+
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), `Usage: arkfile-admin backup decrypt --in FILE.arksysbackup --out DIR [FLAGS]
+
+Decrypt, authenticate, and extract a .arksysbackup archive into a new or empty directory.
+By default (when --password-stdin is omitted), prompts interactively on the terminal
+with echo disabled.
+
+FLAGS:
+`)
+		fs.PrintDefaults()
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -627,8 +678,21 @@ func handleBackupDecrypt(args []string) error {
 func handleBackupVerify(args []string) error {
 	fs := flag.NewFlagSet("backup verify", flag.ExitOnError)
 	inPath := fs.String("in", "", "Input .arksysbackup file path (required)")
-	passwordStdin := fs.Bool("password-stdin", false, "Read backup passphrase from stdin")
+	passwordStdin := fs.Bool("password-stdin", false, "Read backup passphrase from stdin (non-interactive automation only)")
 	jsonOut := fs.Bool("json", false, "Output as JSON")
+
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), `Usage: arkfile-admin backup verify --in FILE.arksysbackup [FLAGS]
+
+Decrypt and verify every AEAD chunk, path whitelist rule, and SHA-256 digest in a
+.arksysbackup archive without writing any plaintext files to disk.
+By default (when --password-stdin is omitted), prompts interactively on the terminal
+with echo disabled.
+
+FLAGS:
+`)
+		fs.PrintDefaults()
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return err

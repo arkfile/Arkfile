@@ -26,16 +26,17 @@ COMMANDS:
     version    Print version information
 
 EXAMPLES:
-    # Airgapped / Tails physical dice ceremony (recommended):
-    arkfile-backup-key keygen --dice --out /media/amnesia/USB/recipient.json
-
-    # Offline passphrase ceremony (32+ char random password or 8+ EFF diceware words):
+    # Offline passphrase ceremony -- prompts interactively on the terminal with echo disabled
+    # (32+ char 4-class random password or 8+ distinct EFF Large Wordlist words):
     arkfile-backup-key keygen --out ./recipient.json
 
-    # Periodic restore drill without writing plaintext to disk:
+    # Airgapped / Tails physical dice ceremony (prompts for 8 five-dice rolls, then verifies re-entry):
+    arkfile-backup-key keygen --dice --out /media/amnesia/USB/recipient.json
+
+    # Periodic restore drill (prompts interactively for passphrase with echo disabled):
     arkfile-backup-key verify --in ./arkfile-backup-example.com-20261210-033000Z.arksysbackup
 
-    # Emergency decrypt for recovery:
+    # Emergency decrypt for recovery (prompts interactively for passphrase with echo disabled):
     arkfile-backup-key decrypt --in ./arkfile-backup-example.com-20261210-033000Z.arksysbackup --out ./recovered-bundle
 `
 
@@ -91,6 +92,38 @@ func runKeygen(args []string) error {
 	argonTime := fs.Uint("kdf-time", uint(sysbackup.DefaultArgonTime), "Argon2id iteration count")
 	argonThreads := fs.Uint("kdf-parallelism", uint(sysbackup.DefaultArgonParallelism), "Argon2id parallelism")
 
+	fs.Usage = func() {
+		w := fs.Output()
+		fmt.Fprint(w, `Usage: arkfile-backup-key keygen --out PATH [FLAGS]
+
+Generate a hybrid ML-KEM-1024 + ECDH P-384 public recipient.json file.
+
+PASSPHRASE INPUT MODES:
+    Default (no input flags):
+        Prompts interactively on the controlling terminal (/dev/tty) with echo disabled
+        so nothing is displayed on screen or recorded in shell history, then prompts once
+        more to verify recovery before writing recipient.json. Accepts either:
+          - 8+ distinct words from the EFF Large Wordlist, or
+          - a 32+ character random password with uppercase, lowercase, digits, and symbols.
+    --dice:
+        Interactive physical dice-roll mode. Prompts for 8 rolls of 5 six-sided dice
+        (digits 1-6), displays the mapped EFF Large Wordlist passphrase to record offline,
+        then prompts with echo disabled to verify your written copy.
+    --password-stdin / --dice-rolls:
+        Non-interactive pipe/flag input strictly for automated scripts and tests.
+        Note: there is intentionally no --password <value> flag because CLI arguments
+        leak in process listings (/proc/<pid>/cmdline) and shell history.
+
+FLAGS:
+`)
+		fs.PrintDefaults()
+		fmt.Fprint(w, `
+EXAMPLES:
+    arkfile-backup-key keygen --out ./recipient.json
+    arkfile-backup-key keygen --dice --out /media/amnesia/USB/recipient.json
+`)
+	}
+
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -130,8 +163,20 @@ func runDecrypt(args []string) error {
 	fs := flag.NewFlagSet("decrypt", flag.ExitOnError)
 	inPath := fs.String("in", "", "Input .arksysbackup file path (required)")
 	outDir := fs.String("out", "", "Output directory for extracted bundle (required; must be new or empty)")
-	passwordStdin := fs.Bool("password-stdin", false, "Read backup passphrase from stdin")
+	passwordStdin := fs.Bool("password-stdin", false, "Read backup passphrase from stdin (non-interactive automation only)")
 	jsonOut := fs.Bool("json", false, "Emit JSON summary on stdout")
+
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), `Usage: arkfile-backup-key decrypt --in FILE.arksysbackup --out DIR [FLAGS]
+
+Decrypt, authenticate, and extract a .arksysbackup archive into a new or empty directory.
+By default (when --password-stdin is omitted), prompts interactively on the terminal
+with echo disabled so the passphrase is never shown on screen or saved in shell history.
+
+FLAGS:
+`)
+		fs.PrintDefaults()
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -181,8 +226,21 @@ func runDecrypt(args []string) error {
 func runVerify(args []string) error {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	inPath := fs.String("in", "", "Input .arksysbackup file path (required)")
-	passwordStdin := fs.Bool("password-stdin", false, "Read backup passphrase from stdin")
+	passwordStdin := fs.Bool("password-stdin", false, "Read backup passphrase from stdin (non-interactive automation only)")
 	jsonOut := fs.Bool("json", false, "Emit JSON summary on stdout")
+
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), `Usage: arkfile-backup-key verify --in FILE.arksysbackup [FLAGS]
+
+Decrypt and verify every AEAD chunk, path whitelist rule, and SHA-256 digest in a
+.arksysbackup archive without writing any plaintext files to disk.
+By default (when --password-stdin is omitted), prompts interactively on the terminal
+with echo disabled.
+
+FLAGS:
+`)
+		fs.PrintDefaults()
+	}
 
 	if err := fs.Parse(args); err != nil {
 		return err
