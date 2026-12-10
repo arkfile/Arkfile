@@ -148,6 +148,8 @@ echo -e "${CYAN}Step 1: Stopping all services aggressively${NC}"
 echo "=================================================="
 
 # Stop services using the proven pattern from quick-start.sh
+systemctl stop arkfile-backup.timer 2>/dev/null || true
+stop_service_if_running "arkfile-backup"
 stop_service_if_running "arkfile"
 stop_service_if_running "seaweedfs"
 stop_service_if_running "rqlite"
@@ -213,10 +215,12 @@ else
     print_status "WARNING" "Arkfile directory not found, skipping data destruction"
 fi
 
-# Delete test state left by e2e-test.sh, e2e-playwright.sh, and
-# online-integrity-test.sh (stale MFA secrets, sessions, Playwright output).
+# Delete test state left by e2e-test.sh, e2e-playwright.sh,
+# online-integrity-test.sh, and backup-restore-test.sh (stale MFA secrets,
+# sessions, Playwright output, and dev backup test state).
 # A fresh reset always means fresh test state.
-for test_state_dir in /tmp/arkfile-e2e-test-data /tmp/arkfile-integrity-test-data; do
+rm -rf /etc/arkfile-backup/recipient.json /etc/arkfile-backup/backup.env /var/lib/arkfile-backup/state.json /var/backups/arkfile/* 2>/dev/null || true
+for test_state_dir in /tmp/arkfile-e2e-test-data /tmp/arkfile-integrity-test-data /tmp/arkfile-backup-restore-test-data; do
     if [ -d "$test_state_dir" ]; then
         print_status "INFO" "Nuking test state in $test_state_dir..."
         rm -rf "$test_state_dir" 2>/dev/null || true
@@ -374,6 +378,15 @@ if [ ! -x "/opt/arkfile/bin/arkfile-client" ]; then
     exit 1
 else
     print_status "SUCCESS" "arkfile-client binary verified at /opt/arkfile/bin/arkfile-client"
+fi
+
+# Ensure static offline arkfile-backup-key binary is available
+if [ ! -x "/opt/arkfile/bin/arkfile-backup-key" ]; then
+    print_status "ERROR" "arkfile-backup-key binary missing or not executable."
+    echo "    Expected location: /opt/arkfile/bin/arkfile-backup-key"
+    exit 1
+else
+    print_status "SUCCESS" "arkfile-backup-key binary verified at /opt/arkfile/bin/arkfile-backup-key"
 fi
 
 print_status "SUCCESS" "Critical file verification complete"

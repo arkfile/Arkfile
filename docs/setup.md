@@ -621,11 +621,9 @@ sudo journalctl -u arkfile --since "24 hours ago"
 
 **Weekly:**
 ```bash
-# Security audit
-./scripts/maintenance/security-audit.sh
-
-# Backup keys
-./scripts/maintenance/backup-keys.sh
+# Verify automated system backup status and pull latest encrypted archive off-host
+sudo /opt/arkfile/bin/arkfile-admin backup status
+sudo /opt/arkfile/bin/arkfile-admin backup list
 ```
 
 **Monthly:**
@@ -637,21 +635,51 @@ sudo apt update && sudo apt upgrade
 ./scripts/maintenance/check-updates.sh
 ```
 
-### Backup Procedures
+### Encrypted System Backup and Disaster Recovery
 
-**Database Backup:**
+Arkfile provides unattended server-local encrypted backups that capture a hot, consistent rqlite SQLite snapshot together with `/opt/arkfile/etc/secrets.env`, `/opt/arkfile/etc/keys/user-secret-master.bin`, `/opt/arkfile/etc/rqlite-auth.json`, `/opt/arkfile/etc/seaweedfs-s3.json` (when present), `/var/lib/caddy/caddy-env`, `/etc/caddy/Caddyfile`, and internal TLS material. Each `.arksysbackup` archive is encrypted on the server to a stored hybrid post-quantum public key (`ML-KEM-1024 + ECDH P-384` with chunked `AES-256-GCM`) so the running server never retains decryption capability.
+
+**1. Generate the public recipient key (offline airgapped/Tails ceremony recommended for production):**
 ```bash
-# Manual backup
-curl -s http://localhost:4001/db/backup -o /opt/arkfile/backups/db-backup-$(date +%Y%m%d).db
+# Copy the static CGO_ENABLED=0 binary /opt/arkfile/bin/arkfile-backup-key to an offline/Tails machine:
+./arkfile-backup-key keygen --dice --out ./recipient.json
+
+# Install ONLY recipient.json on the server (0600 root:root) and confirm the short fingerprint:
+sudo install -m 600 -o root -g 0 ./recipient.json /etc/arkfile-backup/recipient.json
+sudo /opt/arkfile/bin/arkfile-admin backup status
+
+# Home-lab / local VM convenience alternative (derives keypair in mlocked memory and exits):
+sudo /opt/arkfile/bin/arkfile-admin backup init --dice
 ```
 
-**Key Backup:**
+**2. Enable weekly automated backups and off-host SCP/SFTP pull:**
 ```bash
-# Secure key backup
-./scripts/maintenance/backup-keys.sh
+# Enable the weekly timer (keeps the 3 newest archives in /var/backups/arkfile by default)
+sudo systemctl enable --now arkfile-backup.timer
 
-# Verify backup integrity
-tar -tzf /opt/arkfile/backups/keys-backup-$(date +%Y%m%d).tar.gz
+# Trigger an immediate encrypted backup (for example before running prod-update.sh or after key rotation)
+sudo /opt/arkfile/bin/arkfile-admin backup run
+
+# Grant your SSH login user (never the arkfile service user) read access to /var/backups/arkfile:
+sudo usermod -aG arkfile-backup <your-ssh-user>
+
+# Pull encrypted archives + SHA-256 sidecars to another machine you control and verify:
+scp <your-ssh-user>@<host>:'/var/backups/arkfile/arkfile-backup-*' ./offhost-backups/
+(cd ./offhost-backups && sha256sum -c *.sha256)
+```
+
+Local archives stored only on the VPS protect against database corruption, accidental deletion, or failed updates -- NOT against disk or VPS loss. Pull `.arksysbackup` archives off-host regularly via `scp`/`sftp`. Optional settings (`BACKUP_DIR`, `BACKUP_KEEP_COUNT`, `BACKUP_MIN_FREE_MB`, `BACKUP_MIN_FREE_PERCENT`, `BACKUP_INCLUDE_INTERNAL_TLS`) can be placed in `/etc/arkfile-backup/backup.env` (`0600 root:root`).
+
+**3. Periodic verification and disaster-recovery restore:**
+```bash
+# Offline verification drill (validates passphrase, AEAD tags, whitelist, and manifest without writing plaintext):
+./arkfile-backup-key verify --in ./arkfile-backup-example.com-20261210-033000Z.arksysbackup
+
+# Two-stage restore (passphrase never enters the server):
+./arkfile-backup-key decrypt --in ./arkfile-backup-example.com-20261210-033000Z.arksysbackup --out ./recovered-bundle
+# Copy ./recovered-bundle into root-only tmpfs /run/arkfile-restore (mode 0700) on the target host, then:
+sudo /opt/arkfile/bin/arkfile-admin backup restore --from /run/arkfile-restore --dry-run
+sudo /opt/arkfile/bin/arkfile-admin backup restore --from /run/arkfile-restore --confirm --cleanup-staging
 ```
 
 ### Monitoring
@@ -798,7 +826,7 @@ curl -sk https://localhost:8443/readyz
 
 # Security operations
 ./scripts/maintenance/security-audit.sh
-./scripts/maintenance/backup-keys.sh
+sudo /opt/arkfile/bin/arkfile-admin backup status
 ```
 
 ### Success Criteria

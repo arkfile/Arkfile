@@ -103,6 +103,8 @@ sudo cp ${BASE_DIR}/systemd/${APP_NAME}.service /etc/systemd/system/
 sudo cp ${BASE_DIR}/systemd/rqlite.service /etc/systemd/system/ 2>/dev/null || true
 sudo cp ${BASE_DIR}/systemd/seaweedfs.service /etc/systemd/system/ 2>/dev/null || true
 sudo cp ${BASE_DIR}/systemd/caddy.service /etc/systemd/system/ 2>/dev/null || true
+sudo cp ${BASE_DIR}/systemd/arkfile-backup.service /etc/systemd/system/ 2>/dev/null || true
+sudo cp ${BASE_DIR}/systemd/arkfile-backup.timer /etc/systemd/system/ 2>/dev/null || true
 
 # Reload systemd daemon
 echo -e "${YELLOW}Reloading systemd...${NC}"

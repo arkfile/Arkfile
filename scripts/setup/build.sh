@@ -504,8 +504,13 @@ build_go_binaries_static() {
     
     export CGO_ENABLED=0
     unset CGO_CFLAGS CGO_LDFLAGS
+
+    echo "Building arkfile-backup-key (CGO_ENABLED=0 static offline tool)..."
+    # shellcheck disable=SC2086
+    "$GO_BINARY" build -a $PROD_BUILD_FLAGS $REPRO_FLAGS -ldflags "$CLI_LDFLAGS" -o ${BUILD_DIR}/arkfile-backup-key ./cmd/arkfile-backup-key
+    echo -e "${GREEN}[OK] arkfile-backup-key built${NC}"
     
-    echo -e "${GREEN}[OK] Go binaries built (server static; CLI vendored C static + OS libs dynamic)${NC}"
+    echo -e "${GREEN}[OK] Go binaries built (server + backup-key static; CLI vendored C static + OS libs dynamic)${NC}"
 }
 
 # Verify server static linking and CLI mixed linking policy.
@@ -523,6 +528,10 @@ verify_built_binaries() {
 
     if ! verify_cli_binary_linking "${BUILD_DIR}/arkfile-admin"; then
         ldd "${BUILD_DIR}/arkfile-admin" 2>&1 || true
+        exit 1
+    fi
+
+    if ! verify_server_binary_static "${BUILD_DIR}/arkfile-backup-key"; then
         exit 1
     fi
     
@@ -620,7 +629,7 @@ run_security_audits_and_sbom() {
         local govulncheck_failed=false
         local binary
         echo -e "${BLUE}govulncheck whitelist: ${GOVULNCHECK_WHITELIST_IDS}${NC}"
-        for binary in "${BUILD_DIR}/${APP_NAME}" "${BUILD_DIR}/arkfile-client" "${BUILD_DIR}/arkfile-admin"; do
+        for binary in "${BUILD_DIR}/${APP_NAME}" "${BUILD_DIR}/arkfile-client" "${BUILD_DIR}/arkfile-admin" "${BUILD_DIR}/arkfile-backup-key"; do
             if [ ! -x "$binary" ]; then
                 echo -e "${YELLOW}[WARNING] Skipping govulncheck; binary not found: $binary${NC}"
                 continue
@@ -907,6 +916,7 @@ mkdir -p "${BUILD_DIR}/bin"
 mv "${BUILD_DIR}/${APP_NAME}" "${BUILD_DIR}/bin/"
 mv "${BUILD_DIR}/arkfile-client" "${BUILD_DIR}/bin/"
 mv "${BUILD_DIR}/arkfile-admin" "${BUILD_DIR}/bin/"
+mv "${BUILD_DIR}/arkfile-backup-key" "${BUILD_DIR}/bin/"
 
 # Client files are already in the correct location (BUILD_CLIENT = BUILD_ROOT/client)
 # No need to move - we copied directly to BUILD_CLIENT/static earlier

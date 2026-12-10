@@ -6078,6 +6078,89 @@ run_opaque_reregistration() {
     success "OPAQUE re-registration flow complete"
 }
 
+run_system_backup_offline_cli() {
+    group "System Backup Offline CLI & Post-Quantum Crypto"
+
+    local backup_key_bin="$BUILD_DIR/arkfile-backup-key"
+    scenario "Verifying static offline arkfile-backup-key binary"
+    if [ ! -x "$backup_key_bin" ]; then
+        error "arkfile-backup-key binary missing at $backup_key_bin"
+        record_test "arkfile-backup-key static binary present" "FAIL"
+        return 0
+    fi
+
+    local ldd_out=""
+    if command -v ldd >/dev/null 2>&1; then
+        ldd_out="$(ldd "$backup_key_bin" 2>&1 || true)"
+    fi
+    if echo "$ldd_out" | grep -qi "not a dynamic executable" || file "$backup_key_bin" | grep -qi "statically linked"; then
+        record_test "arkfile-backup-key static binary present" "PASS"
+    else
+        error "arkfile-backup-key is not statically linked: $ldd_out"
+        record_test "arkfile-backup-key static binary present" "FAIL"
+    fi
+
+    local sb_dir="$TEST_DATA_DIR/system-backup"
+    rm -rf "$sb_dir"
+    mkdir -p "$sb_dir"
+    chmod 700 "$sb_dir"
+
+    scenario "Testing local passphrase policy enforcement (reject weak & non-EFF prose)"
+    local weak_out weak_code
+    safe_exec weak_out weak_code bash -c "printf 'TooShortPass1!\n' | '$backup_key_bin' keygen --password-stdin --out '$sb_dir/weak.json'"
+    if [ $weak_code -ne 0 ] && [ ! -f "$sb_dir/weak.json" ]; then
+        record_test "Backup keygen rejects weak password" "PASS"
+    else
+        error "Backup keygen accepted weak password:"; echo "$weak_out"
+        record_test "Backup keygen rejects weak password" "FAIL"
+    fi
+
+    local prose_out prose_code
+    safe_exec prose_out prose_code bash -c "printf 'correct horse battery staple purple monkey dishwasher xylophone\n' | '$backup_key_bin' keygen --password-stdin --out '$sb_dir/prose.json'"
+    if [ $prose_code -ne 0 ] && echo "$prose_out" | grep -qi "EFF Large Wordlist"; then
+        record_test "Backup keygen rejects non-EFF 8-word English prose" "PASS"
+    else
+        error "Backup keygen did not reject non-EFF prose as expected:"; echo "$prose_out"
+        record_test "Backup keygen rejects non-EFF 8-word English prose" "FAIL"
+    fi
+
+    scenario "Generating hybrid ML-KEM-1024 + P-384 recipient via physical dice rolls"
+    local dice_rolls="11111,12345,23456,34561,45612,56123,61234,66666"
+    local kg_out kg_code
+    safe_exec kg_out kg_code "$backup_key_bin" keygen \
+        --dice \
+        --dice-rolls "$dice_rolls" \
+        --kdf-memory-kib 16384 \
+        --kdf-time 1 \
+        --kdf-parallelism 1 \
+        --out "$sb_dir/recipient.json"
+    if [ $kg_code -eq 0 ] && [ -s "$sb_dir/recipient.json" ]; then
+        record_test "Backup keygen (--dice ML-KEM-1024 + P-384 + self-test)" "PASS"
+    else
+        error "Backup dice keygen failed:"; echo "$kg_out"
+        record_test "Backup keygen (--dice ML-KEM-1024 + P-384 + self-test)" "FAIL"
+        return 0
+    fi
+
+    local short_fp status_out status_code
+    short_fp="$(jq -r '.short_fingerprint // empty' "$sb_dir/recipient.json")"
+    safe_exec status_out status_code "$ADMIN_BIN" backup status \
+        --recipient-file "$sb_dir/recipient.json" \
+        --backup-env "$sb_dir/backup.env" \
+        --backup-dir "$sb_dir/archives" \
+        --state-file "$sb_dir/state.json" \
+        --json
+    if [ $status_code -eq 0 ] && [ -n "$short_fp" ] && [ "$(echo "$status_out" | jq -r '.short_fingerprint // empty')" = "$short_fp" ]; then
+        record_test "arkfile-admin backup status fingerprint match" "PASS"
+    else
+        error "backup status fingerprint check failed:"; echo "$status_out"
+        record_test "arkfile-admin backup status fingerprint match" "FAIL"
+    fi
+
+    rm -rf "$sb_dir"
+    success "System backup offline CLI checks complete"
+}
+
 main() {
     echo -e "${CYAN}  ARKFILE E2E GO CLI CLIENT TEST      ${NC}"
     echo ""
@@ -6122,6 +6205,7 @@ main() {
         run_admin_session_lifecycle
         run_admin_reregistration
         run_enable_auto_approval
+        run_system_backup_offline_cli
         run_teardown
     )
 

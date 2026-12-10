@@ -1,0 +1,12 @@
+[Unit]
+Description=Weekly Arkfile Encrypted System Backup Timer
+Documentation=https://github.com/arkfile/Arkfile
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+Unit=arkfile-backup.service
+
+[Install]
+WantedBy=timers.target

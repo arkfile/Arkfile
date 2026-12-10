@@ -9,6 +9,7 @@ NC='\033[0m'
 
 # Configuration
 GROUP_NAME="arkfile"
+BACKUP_GROUP_NAME="arkfile-backup"
 SERVICE_USER="arkfile"
 BASE_DIR="/opt/arkfile"
 
@@ -20,6 +21,15 @@ if ! getent group ${GROUP_NAME} >/dev/null; then
     sudo groupadd -r ${GROUP_NAME}
 else
     echo "Group ${GROUP_NAME} already exists"
+fi
+
+# Create dedicated system-backup reader group for scp/sftp pulls of /var/backups/arkfile
+# (never add the arkfile service user to this group).
+if ! getent group ${BACKUP_GROUP_NAME} >/dev/null; then
+    echo -e "${YELLOW}Creating backup reader group ${BACKUP_GROUP_NAME}...${NC}"
+    sudo groupadd -r ${BACKUP_GROUP_NAME}
+else
+    echo "Group ${BACKUP_GROUP_NAME} already exists"
 fi
 
 # Create single service user

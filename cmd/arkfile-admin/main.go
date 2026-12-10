@@ -104,6 +104,7 @@ SYSTEM COMMANDS:
     rotate-envelope-master     Envelope master key rotation (prepare|apply)
     rotate-jwt-keys   JWT signing key rotation (rotate|retire)
     rotate-opaque-keys OPAQUE server key rotation (rotate|replace-keys)
+    backup            Encrypted system backup & disaster-recovery restore (init|status|list|run|verify|decrypt|restore)
     version           Show version information
 
 GLOBAL OPTIONS:
@@ -452,6 +453,11 @@ func main() {
 	case "rotate-opaque-keys":
 		if err := handleRotateOpaqueKeysCommand(client, adminConfig, args); err != nil {
 			logError("OPAQUE key rotation failed: %v", err)
+			os.Exit(1)
+		}
+	case "backup":
+		if err := handleBackupCommand(client, adminConfig, args); err != nil {
+			logError("Backup command failed: %v", err)
 			os.Exit(1)
 		}
 	default:

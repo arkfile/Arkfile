@@ -66,6 +66,17 @@ sudo install -d -m 750 -o ${USER} -g ${GROUP} "${BASE_DIR}/var/setup-state"
 # Create a releases directory for deployment
 sudo install -d -m 755 -o ${USER} -g ${GROUP} "${BASE_DIR}/releases"
 
+# Create external root-owned system backup directories (isolated from /opt/arkfile)
+echo "Creating system backup directories..."
+sudo install -d -m 700 -o root -g 0 "/etc/arkfile-backup"
+sudo install -d -m 700 -o root -g 0 "/var/lib/arkfile-backup"
+sudo install -d -m 755 -o root -g 0 "/var/backups"
+if getent group arkfile-backup >/dev/null 2>&1; then
+    sudo install -d -m 750 -o root -g arkfile-backup "/var/backups/arkfile"
+else
+    sudo install -d -m 750 -o root -g 0 "/var/backups/arkfile"
+fi
+
 echo -e "${GREEN}Directory setup complete!${NC}"
 echo "Base directory: ${BASE_DIR}"
 echo "User: ${USER} (group: ${GROUP})"

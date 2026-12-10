@@ -416,6 +416,7 @@ verify_build_tree_artifacts() {
     [ -f "$BUILD_BIN/arkfile" ] || { print_status "ERROR" "arkfile binary missing after build"; exit 1; }
     [ -f "$BUILD_BIN/arkfile-client" ] || { print_status "ERROR" "arkfile-client binary missing after build"; exit 1; }
     [ -f "$BUILD_BIN/arkfile-admin" ] || { print_status "ERROR" "arkfile-admin binary missing after build"; exit 1; }
+    [ -f "$BUILD_BIN/arkfile-backup-key" ] || { print_status "ERROR" "arkfile-backup-key binary missing after build"; exit 1; }
     [ -f "$BUILD_CLIENT/static/js/dist/app.js" ] || { print_status "ERROR" "TypeScript bundle missing after build"; exit 1; }
     [ -f "$BUILD_CLIENT/static/js/libopaque.js" ] || { print_status "ERROR" "libopaque.js missing after build"; exit 1; }
 }
@@ -425,6 +426,7 @@ verify_deployed_app_artifacts() {
     [ -x "$ARKFILE_DIR/bin/arkfile" ] || { print_status "ERROR" "arkfile binary missing"; exit 1; }
     [ -x "$ARKFILE_DIR/bin/arkfile-client" ] || { print_status "ERROR" "arkfile-client binary missing"; exit 1; }
     [ -x "$ARKFILE_DIR/bin/arkfile-admin" ] || { print_status "ERROR" "arkfile-admin binary missing"; exit 1; }
+    [ -x "$ARKFILE_DIR/bin/arkfile-backup-key" ] || { print_status "ERROR" "arkfile-backup-key binary missing"; exit 1; }
     [ -f "$ARKFILE_DIR/client/static/js/dist/app.js" ] || { print_status "ERROR" "TypeScript bundle missing"; exit 1; }
     [ -f "$ARKFILE_DIR/client/static/js/libopaque.js" ] || { print_status "ERROR" "libopaque.js missing"; exit 1; }
 }
@@ -473,21 +475,26 @@ rollback_on_failure() {
                 fi
             else
                 cp "$BACKUP_DIR/systemd/"*.service /etc/systemd/system/ 2>/dev/null || rollback_failed=true
+                cp "$BACKUP_DIR/systemd/"*.timer /etc/systemd/system/ 2>/dev/null || true
             fi
         fi
         if [ "${BACKUP_APPLICATION_COMMITTED:-false}" != "true" ] && [ -f "$BACKUP_DIR/deployed-version" ]; then
             install -m 644 -o "$ARKFILE_USER" -g "$ARKFILE_GROUP" \
                 "$BACKUP_DIR/deployed-version" "$ARKFILE_DIR/etc/deployed-version" || rollback_failed=true
         fi
-        if [ "${BACKUP_APPLICATION_COMMITTED:-false}" != "true" ] && [ -d "$BACKUP_DIR/rqlite" ]; then
+        if [ "${BACKUP_APPLICATION_COMMITTED:-false}" != "true" ] && [ -d "$BACKUP_DIR/rqlite-database" ]; then
             systemctl stop rqlite 2>/dev/null || rollback_failed=true
-            rm -rf "$ARKFILE_DIR/var/lib/rqlite" 2>/dev/null || rollback_failed=true
-            cp -a "$BACKUP_DIR/rqlite" "$ARKFILE_DIR/var/lib/rqlite" || rollback_failed=true
-            chown -R "$ARKFILE_USER:$ARKFILE_GROUP" "$ARKFILE_DIR/var/lib/rqlite" || rollback_failed=true
+            rm -rf "$ARKFILE_DIR/var/lib/database" 2>/dev/null || rollback_failed=true
+            cp -a "$BACKUP_DIR/rqlite-database" "$ARKFILE_DIR/var/lib/database" || rollback_failed=true
+            chown -R "$ARKFILE_USER:$ARKFILE_GROUP" "$ARKFILE_DIR/var/lib/database" || rollback_failed=true
         fi
         if [ -f "$BACKUP_DIR/absent-artifacts" ]; then
             while IFS= read -r absent_artifact; do
                 case "$absent_artifact" in
+                    arkfile-backup-key)
+                        [ "${BACKUP_APPLICATION_COMMITTED:-false}" = "true" ] ||
+                            rm -f "$ARKFILE_DIR/bin/arkfile-backup-key" || rollback_failed=true
+                        ;;
                     caddy-binary) rm -f /usr/local/bin/caddy || rollback_failed=true ;;
                     Caddyfile) rm -f /etc/caddy/Caddyfile || rollback_failed=true ;;
                     client-static)
@@ -504,6 +511,10 @@ rollback_on_failure() {
                         ;;
                     systemd-caddy)
                         rm -f /etc/systemd/system/caddy.service || rollback_failed=true
+                        ;;
+                    systemd-timer-*)
+                        [ "${BACKUP_APPLICATION_COMMITTED:-false}" = "true" ] ||
+                            rm -f "/etc/systemd/system/${absent_artifact#systemd-timer-}.timer" || rollback_failed=true
                         ;;
                     systemd-*)
                         [ "${BACKUP_APPLICATION_COMMITTED:-false}" = "true" ] ||
@@ -572,6 +583,11 @@ backup_binaries_before_overwrite() {
     mkdir -p "$BACKUP_DIR"
     : > "$BACKUP_DIR/absent-artifacts"
     cp "$ARKFILE_DIR/bin/arkfile" "$ARKFILE_DIR/bin/arkfile-client" "$ARKFILE_DIR/bin/arkfile-admin" "$BACKUP_DIR/"
+    if [ -x "$ARKFILE_DIR/bin/arkfile-backup-key" ]; then
+        cp "$ARKFILE_DIR/bin/arkfile-backup-key" "$BACKUP_DIR/"
+    else
+        echo "arkfile-backup-key" >> "$BACKUP_DIR/absent-artifacts"
+    fi
     if [ -x /usr/local/bin/caddy ]; then
         cp /usr/local/bin/caddy "$BACKUP_DIR/caddy"
     else
@@ -593,13 +609,18 @@ backup_binaries_before_overwrite() {
         echo "database" >> "$BACKUP_DIR/absent-artifacts"
     fi
     mkdir -p "$BACKUP_DIR/systemd"
-    for service_file in arkfile caddy rqlite seaweedfs; do
+    for service_file in arkfile caddy rqlite seaweedfs arkfile-backup; do
         if [ -f "/etc/systemd/system/${service_file}.service" ]; then
             cp "/etc/systemd/system/${service_file}.service" "$BACKUP_DIR/systemd/"
         else
             echo "systemd-${service_file}" >> "$BACKUP_DIR/absent-artifacts"
         fi
     done
+    if [ -f "/etc/systemd/system/arkfile-backup.timer" ]; then
+        cp "/etc/systemd/system/arkfile-backup.timer" "$BACKUP_DIR/systemd/"
+    else
+        echo "systemd-timer-arkfile-backup" >> "$BACKUP_DIR/absent-artifacts"
+    fi
     if [ -f "$ARKFILE_DIR/etc/deployed-version" ]; then
         cp "$ARKFILE_DIR/etc/deployed-version" "$BACKUP_DIR/deployed-version"
     else
@@ -610,8 +631,8 @@ backup_binaries_before_overwrite() {
         BACKUP_RQLITE_WAS_ACTIVE=true
         print_status "INFO" "Backing up rqlite physical database..."
         systemctl stop rqlite
-        if [ -d "$ARKFILE_DIR/var/lib/rqlite" ]; then
-            cp -a "$ARKFILE_DIR/var/lib/rqlite" "$BACKUP_DIR/rqlite"
+        if [ -d "$ARKFILE_DIR/var/lib/database" ]; then
+            cp -a "$ARKFILE_DIR/var/lib/database" "$BACKUP_DIR/rqlite-database"
         fi
         systemctl start rqlite
         print_status "SUCCESS" "rqlite physical database backed up"
@@ -631,9 +652,10 @@ backup_binaries_before_overwrite() {
 
 install_binaries_from_build() {
     print_status "INFO" "Deploying Go binaries..."
-    install -m 755 -o root -g 0 "$BUILD_BIN/arkfile"        "$ARKFILE_DIR/bin/arkfile"
-    install -m 755 -o root -g 0 "$BUILD_BIN/arkfile-client" "$ARKFILE_DIR/bin/arkfile-client"
-    install -m 755 -o root -g 0 "$BUILD_BIN/arkfile-admin"  "$ARKFILE_DIR/bin/arkfile-admin"
+    install -m 755 -o root -g 0 "$BUILD_BIN/arkfile"            "$ARKFILE_DIR/bin/arkfile"
+    install -m 755 -o root -g 0 "$BUILD_BIN/arkfile-client"     "$ARKFILE_DIR/bin/arkfile-client"
+    install -m 755 -o root -g 0 "$BUILD_BIN/arkfile-admin"      "$ARKFILE_DIR/bin/arkfile-admin"
+    install -m 755 -o root -g 0 "$BUILD_BIN/arkfile-backup-key" "$ARKFILE_DIR/bin/arkfile-backup-key"
     apply_arkfile_bin_ownership "$ARKFILE_DIR"
     print_status "SUCCESS" "Binaries deployed (root-owned)"
 }
@@ -694,5 +716,31 @@ apply_arkfile_key_permissions() {
     fi
     if [ -f "$keys_dir/user-secret-master.bin" ]; then
         chmod 400 "$keys_dir/user-secret-master.bin"
+    fi
+}
+
+# Non-destructively ensure the arkfile-backup group and external system backup
+# directories exist without modifying any existing recipient.json, backup.env,
+# or .arksysbackup archives.
+ensure_system_backup_dirs_and_group() {
+    if ! getent group arkfile-backup >/dev/null 2>&1; then
+        groupadd -r arkfile-backup 2>/dev/null || true
+    fi
+    install -d -m 700 -o root -g 0 /etc/arkfile-backup
+    install -d -m 700 -o root -g 0 /var/lib/arkfile-backup
+    install -d -m 755 -o root -g 0 /var/backups
+    if getent group arkfile-backup >/dev/null 2>&1; then
+        install -d -m 750 -o root -g arkfile-backup /var/backups/arkfile
+    else
+        install -d -m 750 -o root -g 0 /var/backups/arkfile
+    fi
+}
+
+# Print a decoupled pre-update reminder to capture a manual encrypted system backup.
+print_pre_update_backup_reminder() {
+    if [ -f /etc/arkfile-backup/recipient.json ] && [ -x "$ARKFILE_DIR/bin/arkfile-admin" ]; then
+        echo -e "${YELLOW}Reminder: take an encrypted system backup before updating: sudo $ARKFILE_DIR/bin/arkfile-admin backup run${NC}"
+    else
+        echo -e "${YELLOW}Reminder: consider configuring encrypted system backups after this update (see docs/setup.md).${NC}"
     fi
 }

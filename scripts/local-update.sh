@@ -199,6 +199,7 @@ if [ "$IS_LOCAL_SEAWEEDFS" = "true" ]; then
 else
     echo -e "${YELLOW}rqlite will NOT be stopped. Storage backend (${STORAGE_PROVIDER}) is external.${NC}"
 fi
+print_pre_update_backup_reminder
 echo
 read -r -p "Type UPDATE to proceed (anything else cancels): "
 if [[ $REPLY != "UPDATE" ]]; then
@@ -242,12 +243,15 @@ sync_static_assets_from_build
 remove_stale_build_output_from_install_root "$ARKFILE_DIR"
 
 print_status "INFO" "Deploying updated systemd service files (fail closed on copy failure)..."
+ensure_system_backup_dirs_and_group
 # Caddy is not used by local deployments (self-signed TLS served by Arkfile directly),
 # so caddy.service is intentionally not copied here.
 if [ -d "$BUILD_ROOT/systemd" ]; then
-    cp "$BUILD_ROOT/systemd/arkfile.service"   /etc/systemd/system/
-    cp "$BUILD_ROOT/systemd/rqlite.service"    /etc/systemd/system/
-    cp "$BUILD_ROOT/systemd/seaweedfs.service" /etc/systemd/system/
+    cp "$BUILD_ROOT/systemd/arkfile.service"        /etc/systemd/system/
+    cp "$BUILD_ROOT/systemd/rqlite.service"         /etc/systemd/system/
+    cp "$BUILD_ROOT/systemd/seaweedfs.service"      /etc/systemd/system/
+    cp "$BUILD_ROOT/systemd/arkfile-backup.service" /etc/systemd/system/
+    cp "$BUILD_ROOT/systemd/arkfile-backup.timer"   /etc/systemd/system/
     systemctl daemon-reload
     print_status "SUCCESS" "Systemd services updated"
 else

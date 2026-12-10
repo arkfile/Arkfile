@@ -525,6 +525,12 @@ rqlite -H localhost:4001 \
    AND timestamp > datetime('now', '-1 hour');"
 ```
 
+### Encrypted System Backups (`.arksysbackup`)
+
+Arkfile's system backup subsystem (`sysbackup/`, `arkfile-backup-key`, and `arkfile-admin backup`) captures an atomic snapshot of the rqlite SQLite database alongside `secrets.env`, `user-secret-master.bin`, `rqlite-auth.json`, `seaweedfs-s3.json`, `caddy-env`, `Caddyfile`, and internal TLS material. Each archive is encrypted on the server to a public recipient config (`/etc/arkfile-backup/recipient.json`, `0600 root:root`) using a post-quantum hybrid KEM (`ML-KEM-1024 + ECDH P-384`) combined via transcript-bound `HKDF-SHA256` into chunked `AES-256-GCM` where every chunk AAD binds the header SHA-256, monotonic chunk index, and final-chunk marker. Plaintext staging uses root-only `/run/arkfile-backup` tmpfs (`RuntimeDirectory=arkfile-backup`), and a mandatory pre-encrypt consistency self-check verifies `PRAGMA quick_check` plus decryption of `system_keys` and sample MFA/contact rows before writing the encrypted archive to `/var/backups/arkfile/`.
+
+The private decapsulation keys are derived deterministically from `(passphrase, 32-byte kdf_salt)` using Argon2id (`256 MiB`, `t=4`, `p=4`) only during key generation (`arkfile-backup-key keygen` offline on an airgapped/Tails system, or `arkfile-admin backup init` on-host) and during offline verification or disaster-recovery decryption. Because the KDF salt and KEM ciphertexts reside inside each `.arksysbackup` header for self-contained recovery, offline brute-force resistance depends directly on passphrase entropy; creation enforces either 8+ distinct EFF Large Wordlist words (~103.4+ bits) or a 32+ character four-class random password locally. Bundling the database, `secrets.env`, and `user-secret-master.bin` into one recovery archive makes the backup passphrase the single root of trust for server-side secrets, while user account passwords, file contents, encrypted owner metadata, and share passwords remain strictly client-side encrypted and are never exposed even if a system backup were decrypted.
+
 ## Incident Response
 
 ### Security Incident Classification
