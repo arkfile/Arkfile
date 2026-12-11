@@ -231,13 +231,42 @@ function wireFileListScroll(): void {
     disclosureMediaBound = true;
     window.matchMedia('(max-width: 768px)').addEventListener('change', () => {
       const open = !window.matchMedia('(max-width: 768px)').matches;
-      document.querySelectorAll<HTMLDetailsElement>('.file-actions-more, .share-extra').forEach((el) => {
+      document.querySelectorAll<HTMLDetailsElement>('.share-extra').forEach((el) => {
         el.open = open;
       });
+      placeFileActionButtons();
     });
   }
   wireFilesListScrollbar(filesList);
   updateFilesListScrollbar();
+}
+
+/** On a narrow screen, park the secondary file buttons inside More. On a wide screen they stay in the action row so the flex gap separates every button. */
+function placeFileActionButtons(): void {
+  const narrow = window.matchMedia('(max-width: 768px)').matches;
+  document.querySelectorAll<HTMLElement>('.file-actions').forEach((actions) => {
+    const more = actions.querySelector<HTMLDetailsElement>('.file-actions-more');
+    const moreItems = more?.querySelector<HTMLElement>('.file-actions-more-items');
+    if (!more || !moreItems) return;
+    const pick = (cls: string) => actions.querySelector<HTMLElement>(`.${cls}`);
+    const meta = pick('file-action-meta');
+    const tags = pick('file-action-tags');
+    const download = pick('file-action-download');
+    const share = pick('file-action-share');
+    const exp = pick('file-action-export');
+    const del = pick('file-action-delete');
+    if (narrow) {
+      if (meta) moreItems.appendChild(meta);
+      if (tags) moreItems.appendChild(tags);
+      if (exp) moreItems.appendChild(exp);
+      more.open = false;
+      return;
+    }
+    const ordered = [meta, tags, download, share, exp, del].filter((el): el is HTMLElement => el !== null);
+    for (const btn of ordered) actions.appendChild(btn);
+    more.open = false;
+    actions.appendChild(more);
+  });
 }
 
 /**
@@ -740,14 +769,13 @@ function renderFilteredFileList(): void {
     more.appendChild(moreItems);
     const metaBtnExisting = fileActions.querySelector('.file-action-meta');
     const tagsBtnExisting = fileActions.querySelector('.file-action-tags');
-    if (metaBtnExisting) moreItems.appendChild(metaBtnExisting);
-    if (tagsBtnExisting) moreItems.appendChild(tagsBtnExisting);
-    moreItems.appendChild(exportBtn);
-    more.open = !window.matchMedia('(max-width: 768px)').matches;
-    fileActions.appendChild(more);
+    if (metaBtnExisting) fileActions.appendChild(metaBtnExisting);
+    if (tagsBtnExisting) fileActions.appendChild(tagsBtnExisting);
     fileActions.appendChild(downloadBtn);
     fileActions.appendChild(shareBtn);
+    fileActions.appendChild(exportBtn);
     fileActions.appendChild(deleteBtn);
+    fileActions.appendChild(more);
     const fileMain = document.createElement('div');
     fileMain.className = 'file-item-main';
     fileMain.appendChild(selectBox);
@@ -764,6 +792,7 @@ function renderFilteredFileList(): void {
   }
 
   updateFilesListScrollbar();
+  placeFileActionButtons();
 }
 
 function ensureSelectionToolbar(): void {

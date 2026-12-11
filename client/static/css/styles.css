@@ -3198,15 +3198,10 @@ a:hover {
     min-width: 0;
 }
 
-/* Wide layout: More stays open so its buttons join the row.
-   A closed details element does not render its children, so display:contents
-   alone cannot show them. */
-.file-actions-more,
-.file-actions-more-items {
-    display: contents;
-}
-
-.file-actions-more > summary {
+/* Wide layout keeps Metadata, Edit Tags, and Export Backup in the action row.
+   The More disclosure is only used below 768px. display:contents on details
+   does not give its children the row gap, which packed those three buttons. */
+.file-actions-more {
     display: none;
 }
 
