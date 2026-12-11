@@ -213,7 +213,18 @@ Compose will not imitate GTK, AppKit, or Win32; it follows the Arkfile website's
 - Accents and status: `--biolum` (`#00d4aa`), `--phosphor` (`#f0a500`), `--coral` (`#e05c5c`), `--salt` (`#ffffff`).
 - Control proportions: match `--control-height` (`2.25rem` / ~36 dp on desktop, touch-comfortable >= 44-48 dp on Android) and monospace formatting for SHA-256 digests, file IDs, and backup codes.
 
-Shared screens provide two responsive layouts over shared components: a compact layout for phone viewports and an expanded layout for desktop windows.
+Shared screens provide two responsive layouts over shared components: a compact layout for phone viewports and an expanded layout for desktop windows. The compact layout follows the same rules as the website below 768px (`docs/wip/mobile-ui-fixes.md`). Do not copy the web CSS. Do copy the behavior:
+
+- On a narrow window, the file list comes before the upload form. The list grows with the page and loads the next page when its bottom nears the viewport. It does not sit inside a second scroller under the upload form. The expanded layout may keep a bounded file list with its own scrollbar.
+- Touch targets on the compact layout are at least 44dp (closer to 48dp for primary actions). That includes tag chips, hash copy, text links, checkboxes, radios, and modal close controls. The expanded layout may keep the website's 36dp controls.
+- Primary actions on the compact layout (login, unlock, upload, download) span the content width. Destructive actions use `--coral`, including contact Delete and file Delete. Logout stays an outline, not a filled coral button.
+- A password hint field is shown only while a custom file password is selected, and the hint is sent only for that file. Share-password rules that are already satisfied are not listed as failures.
+- Share cards label the row `Created:` and put only the timestamp in the value. `Expiration:` is `Never expires` or a timestamp, not `Expires: <timestamp>`. After a share password unlocks a file, the screen no longer says the file is locked.
+- SHA-256 values wrap on the compact layout. Copy is a real button beside or under the full digest, not a clipped one-line field.
+- A progress card is dismissed before the next dialog opens. The Account Key cache prompt does not sit on top of a leftover "Verifying..." card.
+- On the compact vault, a file card shows Download, Share, and Delete. Metadata, Edit Tags, and Export Backup sit behind More. A share card shows the URL, Copy, Revoke, downloads, size, and key type. The hash, id, created time, and expiration sit behind Details. The expanded layout shows all of those rows without a disclosure.
+- Anything the user focuses, including the share URL field, is at least 16px. Share stats and the account/custom badge are about 0.9rem on a narrow screen. Panel close controls are at least 44dp.
+- The compact vault has one page scroll and a sticky Files / Upload / Shares jump. Account links are a two-column grid. Horizontal padding does not stack: the share block does not add a second inset inside the page padding.
 
 ### Desktop Platforms (After Android)
 

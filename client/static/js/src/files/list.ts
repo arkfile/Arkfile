@@ -209,13 +209,23 @@ function wireFileListScroll(): void {
     return;
   }
   listScrollWired = true;
+  const maybeLoadMore = () => {
+    const section = document.getElementById('file-section');
+    if (!section || section.classList.contains('hidden')) return;
+    const scrollsInside = filesList.scrollHeight > filesList.clientHeight + 1;
+    if (scrollsInside) {
+      const remaining = filesList.scrollHeight - filesList.scrollTop - filesList.clientHeight;
+      if (remaining < 120) void loadMoreFiles();
+      return;
+    }
+    const rect = filesList.getBoundingClientRect();
+    if (rect.bottom <= window.innerHeight + 120) void loadMoreFiles();
+  };
   filesList.addEventListener('scroll', () => {
     updateFilesListScrollbar();
-    const remaining = filesList.scrollHeight - filesList.scrollTop - filesList.clientHeight;
-    if (remaining < 120) {
-      void loadMoreFiles();
-    }
+    maybeLoadMore();
   });
+  window.addEventListener('scroll', maybeLoadMore, { passive: true });
   wireFilesListScrollbar(filesList);
   updateFilesListScrollbar();
 }
@@ -637,6 +647,7 @@ function renderFilteredFileList(): void {
     // async download function which picks the SW path when available and falls
     // back to incremental Blob construction otherwise.
     const downloadBtn = document.createElement('button');
+    downloadBtn.className = 'file-action-download';
     downloadBtn.textContent = 'Download';
     downloadBtn.addEventListener('click', () => {
       debugLog('[arkfile-download] Download button clicked');
@@ -645,6 +656,7 @@ function renderFilteredFileList(): void {
 
     // Share button
     const shareBtn = document.createElement('button');
+    shareBtn.className = 'file-action-share';
     shareBtn.textContent = 'Share';
     shareBtn.addEventListener('click', () => {
       shareFile(file.file_id, file.password_type);
@@ -652,6 +664,7 @@ function renderFilteredFileList(): void {
 
     // Export backup button
     const exportBtn = document.createElement('button');
+    exportBtn.className = 'file-action-export';
     exportBtn.textContent = 'Export Backup';
     exportBtn.title = file.password_type === 'custom'
       ? 'Export encrypted backup. Decrypt offline with arkfile-client using your account password and file password.'
@@ -663,6 +676,7 @@ function renderFilteredFileList(): void {
     // View Metadata button (only when metadata is decrypted)
     if (file.metadata_decrypted) {
       const metaBtn = document.createElement('button');
+      metaBtn.className = 'file-action-meta';
       metaBtn.textContent = 'Metadata';
       metaBtn.title = 'View full file metadata including SHA-256 digest';
       metaBtn.addEventListener('click', () => {
@@ -671,6 +685,7 @@ function renderFilteredFileList(): void {
       fileActions.appendChild(metaBtn);
 
       const editTagsBtn = document.createElement('button');
+      editTagsBtn.className = 'file-action-tags';
       editTagsBtn.textContent = 'Edit Tags';
       editTagsBtn.title = 'Add, remove, or replace tags for this file';
       editTagsBtn.addEventListener('click', () => {
@@ -695,15 +710,28 @@ function renderFilteredFileList(): void {
     // Delete button
     const deleteBtn = document.createElement('button');
     deleteBtn.textContent = 'Delete';
-    deleteBtn.className = 'danger-button';
+    deleteBtn.className = 'danger-button file-action-delete';
     deleteBtn.title = 'Permanently delete this file from the server';
     deleteBtn.addEventListener('click', () => {
       confirmAndDeleteFile(file.file_id, file.filename);
     });
 
+    const more = document.createElement('details');
+    more.className = 'file-actions-more';
+    const moreSummary = document.createElement('summary');
+    moreSummary.textContent = 'More';
+    const moreItems = document.createElement('div');
+    moreItems.className = 'file-actions-more-items';
+    more.appendChild(moreSummary);
+    more.appendChild(moreItems);
+    const metaBtnExisting = fileActions.querySelector('.file-action-meta');
+    const tagsBtnExisting = fileActions.querySelector('.file-action-tags');
+    if (metaBtnExisting) moreItems.appendChild(metaBtnExisting);
+    if (tagsBtnExisting) moreItems.appendChild(tagsBtnExisting);
+    moreItems.appendChild(exportBtn);
+    fileActions.appendChild(more);
     fileActions.appendChild(downloadBtn);
     fileActions.appendChild(shareBtn);
-    fileActions.appendChild(exportBtn);
     fileActions.appendChild(deleteBtn);
     fileElement.appendChild(fileInfo);
     fileElement.appendChild(fileActions);

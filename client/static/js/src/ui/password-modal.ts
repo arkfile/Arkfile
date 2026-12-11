@@ -196,6 +196,11 @@ const MODAL_STYLES = `
     cursor: pointer;
     padding: 0;
     line-height: 1;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     transition: color 0.2s;
   }
 

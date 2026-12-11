@@ -1241,7 +1241,7 @@ export async function handleFileUpload(): Promise<void> {
     passwordType,
     abortSignal: abortController.signal,
   };
-  if (passwordHint) {
+  if (passwordType === 'custom' && passwordHint) {
     batchOptions.passwordHint = passwordHint;
   }
   if (tagsPlaintext) {

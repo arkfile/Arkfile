@@ -716,6 +716,18 @@ body {
         flex: 1;
     }
     
+    .footer-links a,
+    .back-link {
+        display: inline-block;
+        padding: 0.55rem 0.35rem;
+        line-height: 1.3;
+    }
+
+    .share-list-section {
+        margin: 1.25rem 0;
+        padding: 0;
+    }
+
     .share-item-meta {
         flex-direction: column;
         gap: 8px;

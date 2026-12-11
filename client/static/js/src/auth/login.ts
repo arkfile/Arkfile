@@ -468,7 +468,10 @@ export class LoginManager {
         return;
       }
 
-      // Post-auth: Account Key caching (only if password is available)
+      // Post-auth: Account Key caching (only if password is available).
+      // Drop the TOTP "Verifying..." card before this dialog, or the card
+      // paints out from under it.
+      hideProgress();
       let cachedAccountKey: Uint8Array | undefined;
       if (password) {
         const cacheChoice = await promptForCacheOptIn();

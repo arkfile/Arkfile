@@ -21,6 +21,7 @@ function setupPasswordTypeToggle(): void {
   const passwordTypeRadios = document.querySelectorAll('input[name="passwordType"]');
   const customPasswordSection = document.getElementById('customPasswordSection');
   const filePassword = document.getElementById('filePassword') as HTMLInputElement;
+  const passwordHint = document.getElementById('passwordHint') as HTMLInputElement;
 
   passwordTypeRadios.forEach((radio) => {
     radio.addEventListener('change', (e) => {
@@ -33,6 +34,9 @@ function setupPasswordTypeToggle(): void {
 
       if (!useCustomPassword && filePassword) {
         filePassword.value = '';
+      }
+      if (!useCustomPassword && passwordHint) {
+        passwordHint.value = '';
       }
     });
   });

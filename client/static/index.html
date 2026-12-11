@@ -299,6 +299,11 @@
         </div>
 
         <div class="file-section hidden" id="file-section">
+            <nav class="section-jump" aria-label="Vault sections">
+                <a href="#your-files">Files</a>
+                <a href="#upload-files">Upload</a>
+                <a href="#your-shares">Shares</a>
+            </nav>
             <!-- User navigation bar -->
             <div class="user-nav">
                 <div class="user-controls">
@@ -405,7 +410,7 @@
             </div>
             
             <div class="upload-section">
-                <h2>Upload Files</h2>
+                <h2 id="upload-files">Upload Files</h2>
                 <div class="file-input-row">
                     <label for="fileInput" class="file-input-label" id="fileInputLabel">
                         Choose File(s)
@@ -448,9 +453,8 @@
                             <li>Special character: `~!@#$%^&amp;*()-_=+[]{}|;:,.&lt;&gt;? (space)</li>
                         </ul>
                     </div>
+                    <input type="text" id="passwordHint" placeholder="Password Hint (optional)">
                 </div>
-                
-                <input type="text" id="passwordHint" placeholder="Password Hint (optional)">
                 <div class="upload-tags-row">
                     <label for="uploadTagsInput">Tags (optional)</label>
                     <input type="text" id="uploadTagsInput" placeholder="e.g. PC-1,folder-A,topic-C" autocomplete="off">
@@ -466,7 +470,7 @@
             <div id="storageInfo" class="storage-info-section"></div>
 
             <div class="files-list">
-                <h2>Your Files</h2>
+                <h2 id="your-files">Your Files</h2>
                 <div id="tagFilterBar" class="tag-filter-bar" aria-label="Filter by tags">
                     <div class="tag-filter-label">Filter by tags</div>
                     <div class="tag-filter-controls">
@@ -492,7 +496,7 @@
             <!-- Share List Section -->
             <div class="share-list-section">
                 <div class="share-list-header">
-                    <h2 class="share-list-title">Your Shares</h2>
+                    <h2 id="your-shares" class="share-list-title">Your Shares</h2>
                     <button type="button" id="refresh-shares-btn" class="share-list-refresh">Refresh</button>
                 </div>
                 <div id="sharesList" class="share-list-container">

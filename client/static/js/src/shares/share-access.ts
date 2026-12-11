@@ -90,8 +90,10 @@ export class ShareAccessUI {
     // Render initial password form
     container.innerHTML = `
       <h2>Access Shared File</h2>
-      <div class="file-icon">Locked</div>
-      <p>This file is protected with a password.</p>
+      <div id="shareLockedState">
+        <div class="file-icon">Locked</div>
+        <p>This file is protected with a password.</p>
+      </div>
       
       <div id="shareAccessForm" class="password-form" data-form-type="other">
         <div class="form-group">
@@ -110,7 +112,7 @@ export class ShareAccessUI {
         <div id="shareExpectedDigestRow" class="hidden" style="margin: 0.75rem 0;">
           <p><strong>Expected SHA-256</strong></p>
           <code id="shareExpectedDigest" style="word-break: break-all; font-size: 0.85rem;"></code>
-          <button type="button" id="shareCopyDigestBtn" class="btn-copy-hash" style="margin-left: 0.5rem;">copy</button>
+          <button type="button" id="shareCopyDigestBtn" class="btn-copy-hash">Copy</button>
         </div>
         <p id="swUnavailableNote" class="warning-note" style="display:none;"></p>
         <button id="downloadBtn" class="btn primary">Download</button>
@@ -125,7 +127,7 @@ export class ShareAccessUI {
           </label>
           <input type="file" id="share-verify-file-input">
           <label for="share-verify-expected" style="display:block; margin-top: 0.5rem;">Expected SHA-256</label>
-          <input type="text" id="share-verify-expected" placeholder="64 hex characters" style="width: 100%; font-family: monospace; font-size: 0.85rem;">
+          <textarea id="share-verify-expected" class="share-verify-digest" rows="3" placeholder="64 hex characters" spellcheck="false"></textarea>
           <button type="button" id="share-verify-run-btn" class="btn secondary" style="margin-top: 0.5rem;">Verify</button>
           <div id="share-verify-result" style="margin-top: 0.5rem;"></div>
         </div>
@@ -177,7 +179,7 @@ export class ShareAccessUI {
       e.preventDefault();
       const { verifyLocalFileDigest } = await import('../files/verify-file.js');
       const fileInput = document.getElementById('share-verify-file-input') as HTMLInputElement | null;
-      const expectedInput = document.getElementById('share-verify-expected') as HTMLInputElement | null;
+      const expectedInput = document.getElementById('share-verify-expected') as HTMLTextAreaElement | null;
       const resultEl = document.getElementById('share-verify-result');
       const file = fileInput?.files?.[0];
       if (!file) {
@@ -333,6 +335,7 @@ export class ShareAccessUI {
     const downloadBtn = document.getElementById('downloadBtn');
 
     if (form) form.classList.add('hidden');
+    document.getElementById('shareLockedState')?.classList.add('hidden');
     if (details) details.classList.remove('hidden');
     if (nameDisplay) nameDisplay.textContent = filename;
     if (sizeDisplay) sizeDisplay.textContent = formatBytes(size);
@@ -341,7 +344,7 @@ export class ShareAccessUI {
     const digestRow = document.getElementById('shareExpectedDigestRow');
     const digestCode = document.getElementById('shareExpectedDigest');
     const copyBtn = document.getElementById('shareCopyDigestBtn') as HTMLButtonElement | null;
-    const verifyExpected = document.getElementById('share-verify-expected') as HTMLInputElement | null;
+    const verifyExpected = document.getElementById('share-verify-expected') as HTMLTextAreaElement | null;
     if (sha256 && digestRow && digestCode) {
       digestCode.textContent = sha256;
       digestRow.classList.remove('hidden');

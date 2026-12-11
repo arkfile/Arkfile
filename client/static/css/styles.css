@@ -532,7 +532,7 @@ input[type="checkbox"] {
     cursor: pointer;
 }
 
-.btn, button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remove):not(.security-panel-close):not(.btn-copy-hash):not(.hero-btn):not(.password-modal-close):not(.icon-button):not(.toast-dismiss):not(.toast-action), .share-action-btn, .share-list-refresh, .secondary-button, .danger-button, .btn-primary, .btn-secondary, .logout-btn, .nav-link, .remove-contact-btn, .cancel-button, .progress-modal .cancel-button, .password-modal-btn {
+.btn, button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remove):not(.security-panel-close):not(.btn-copy-hash):not(.hero-btn):not(.password-modal-close):not(.icon-button):not(.toast-dismiss):not(.toast-action):not(.danger-button), .share-action-btn, .share-list-refresh, .secondary-button, .danger-button, .btn-primary, .btn-secondary, .logout-btn, .nav-link, .remove-contact-btn, .cancel-button, .progress-modal .cancel-button, .password-modal-btn {
     padding: var(--control-pad-y) var(--control-pad-x);
     border-radius: 6px;
     cursor: pointer;
@@ -552,14 +552,14 @@ input[type="checkbox"] {
     color: var(--foam-1);
 }
 
-button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remove):not(.security-panel-close):not(.btn-copy-hash):not(.hero-btn):not(.password-modal-close):not(.icon-button):not(.toast-dismiss):not(.toast-action):hover, .btn-primary:hover, .share-action-btn:hover, .share-list-refresh:hover, .secondary-button:hover {
+button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remove):not(.security-panel-close):not(.btn-copy-hash):not(.hero-btn):not(.password-modal-close):not(.icon-button):not(.toast-dismiss):not(.toast-action):not(.danger-button):hover, .btn-primary:hover, .share-action-btn:hover, .share-list-refresh:hover, .secondary-button:hover {
     background-color: var(--current-2);
     color: var(--salt);
     transform: translateY(-1px);
     box-shadow: none;
 }
 
-.danger-button, .logout-btn, .share-action-btn.delete, .share-action-btn.revoke {
+.logout-btn, .share-action-btn.delete, .share-action-btn.revoke {
     background-color: var(--current-1);
     color: var(--foam-1);
 }
@@ -2084,6 +2084,7 @@ button.hidden,
         flex-direction: column;
         align-items: flex-start;
         gap: 0.75rem;
+        padding: 0.75rem;
     }
 
     .file-item button {
@@ -2128,7 +2129,7 @@ button.hidden,
     }
 
     .share-url-input {
-        font-size: 0.75rem;
+        font-size: 1rem;
         width: 100%;
         min-width: 0;
     }
@@ -2155,7 +2156,11 @@ button.hidden,
     }
 
     .stat-item {
-        font-size: 0.82rem;
+        font-size: 0.9rem;
+    }
+
+    .encryption-type {
+        font-size: 0.9rem;
     }
 
     .share-actions {
@@ -2192,9 +2197,10 @@ button.hidden,
     }
 
     .security-panel-close {
-        padding: 0.35rem 0.7rem;
-        font-size: 0.82rem;
-        min-height: 2.2rem;
+        padding: 0.4rem 0.85rem;
+        font-size: 0.875rem;
+        min-height: 2.75rem;
+        min-width: 2.75rem;
     }
 
     /* Mobile: Stack contact method rows vertically */
@@ -2256,14 +2262,24 @@ button.hidden,
         padding: 1rem;
     }
 
-    /* Mobile: User navigation controls - wrap when needed */
+    /* Mobile: account links in two equal columns */
     .user-controls {
-        flex-wrap: wrap;
-        justify-content: flex-end;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        justify-content: stretch;
+        width: 100%;
+        gap: 0.4rem;
     }
 
     .user-controls .nav-link {
-        margin: 2px;
+        margin: 0;
+        width: 100%;
+        justify-content: center;
+        text-align: center;
+    }
+
+    .file-section {
+        padding: 1rem;
     }
 
     /* Mobile: Reduce container padding */
@@ -3122,4 +3138,250 @@ a {
 a:hover {
     color: var(--salt);
     text-decoration: underline;
+}
+
+.share-verify-digest {
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 0.35rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.85rem;
+    line-height: 1.45;
+    resize: vertical;
+    min-height: 4.5rem;
+}
+
+#shareExpectedDigestRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+#shareExpectedDigest {
+    flex: 1 1 12rem;
+    min-width: 0;
+}
+
+/* Wide layout: More and Details stay expanded and do not add a box. */
+.file-actions-more,
+.file-actions-more-items,
+.share-extra {
+    display: contents;
+}
+
+.file-actions-more > summary,
+.share-extra > summary {
+    display: none;
+}
+
+.file-action-meta { order: 1; }
+.file-action-tags { order: 2; }
+.file-action-download { order: 3; }
+.file-action-share { order: 4; }
+.file-action-export { order: 5; }
+.file-action-delete { order: 6; }
+
+.section-jump {
+    display: none;
+}
+
+@media (max-width: 768px) {
+    #file-section:not(.hidden) {
+        display: flex;
+        flex-direction: column;
+    }
+
+    #file-section .user-nav {
+        order: 0;
+    }
+
+    #file-section .files-list {
+        order: 1;
+    }
+
+    #file-section .upload-section {
+        order: 2;
+    }
+
+    #file-section .storage-info-section {
+        order: 3;
+    }
+
+    #file-section .share-list-section {
+        order: 4;
+    }
+
+    .files-list-scroll-shell,
+    #filesList,
+    #sharesList.share-list-container {
+        max-height: none;
+        overflow: visible;
+    }
+
+    .files-list-scrollbar {
+        display: none;
+    }
+
+    #login-submit-btn,
+    #shareUnlockBtn,
+    #upload-file-btn,
+    #downloadBtn {
+        width: 100%;
+    }
+
+    .tag-chip {
+        min-height: 2rem;
+        padding: 0.35rem 0.7rem;
+        font-size: 0.85rem;
+    }
+
+    .btn-copy-hash,
+    #shareCopyDigestBtn {
+        min-height: 2.25rem;
+        padding: 0.35rem 0.75rem;
+        font-size: 0.875rem;
+    }
+
+    .stat-item-hash {
+        flex-wrap: wrap;
+        align-items: flex-start;
+    }
+
+    .hash-value {
+        flex: 1 1 100%;
+        max-width: 100%;
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+        word-break: break-all;
+    }
+
+    #file-section input[type="checkbox"],
+    #file-section input[type="radio"],
+    .upload-section input[type="radio"] {
+        width: 1.375rem;
+        height: 1.375rem;
+        min-width: 1.375rem;
+        min-height: 1.375rem;
+        accent-color: var(--current-2);
+    }
+
+    #back-to-home-link,
+    #back-to-home-from-register-link,
+    .back-link {
+        display: inline-block;
+        padding: 0.55rem 0.35rem;
+        line-height: 1.3;
+    }
+
+    .section-jump {
+        display: grid;
+        grid-template-columns: 1fr 1fr 1fr;
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        gap: 0.35rem;
+        margin: -1rem -1rem 0.75rem;
+        padding: 0.45rem 1rem;
+        background: var(--depth-3);
+        border-bottom: 1px solid var(--depth-4);
+    }
+
+    .section-jump a {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 2.75rem;
+        border: 1px solid var(--depth-4);
+        border-radius: 6px;
+        background: var(--depth-2);
+        color: var(--foam-1);
+        text-decoration: none;
+        font-size: 0.875rem;
+        font-weight: 600;
+    }
+
+    #your-files,
+    #upload-files,
+    #your-shares {
+        scroll-margin-top: 3.6rem;
+    }
+
+    .file-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        width: 100%;
+    }
+
+    .file-actions > button {
+        width: 100%;
+        margin-left: 0;
+    }
+
+    .file-actions-more {
+        display: block;
+        grid-column: 1 / -1;
+        order: 10;
+    }
+
+    .file-actions-more > summary {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: var(--control-height);
+        padding: var(--control-pad-y) var(--control-pad-x);
+        border: 2px solid var(--depth-4);
+        border-radius: 6px;
+        background: var(--depth-2);
+        color: var(--salt);
+        font-size: var(--control-font);
+        font-weight: 600;
+        cursor: pointer;
+        list-style: none;
+    }
+
+    .file-actions-more > summary::-webkit-details-marker {
+        display: none;
+    }
+
+    .file-actions-more-items {
+        display: none;
+    }
+
+    .file-actions-more[open] .file-actions-more-items {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0.4rem;
+        margin-top: 0.4rem;
+    }
+
+    .file-actions-more-items button {
+        width: 100%;
+    }
+
+    .share-extra {
+        display: block;
+        margin-top: 0.35rem;
+    }
+
+    .share-extra > summary {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: var(--control-height);
+        padding: var(--control-pad-y) var(--control-pad-x);
+        border: 2px solid var(--depth-4);
+        border-radius: 6px;
+        background: var(--depth-2);
+        color: var(--salt);
+        font-size: var(--control-font);
+        font-weight: 600;
+        cursor: pointer;
+        list-style: none;
+    }
+
+    .share-extra > summary::-webkit-details-marker {
+        display: none;
+    }
 }

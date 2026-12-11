@@ -200,10 +200,10 @@ export class ShareListUI {
       : `${share.access_count} downloads (unlimited)`;
     
     const expiresText = share.expires_at
-      ? `Expires: ${new Date(share.expires_at).toLocaleString()}`
+      ? new Date(share.expires_at).toLocaleString()
       : 'Never expires';
-    
-    const createdText = `Created: ${new Date(share.created_at).toLocaleString()}`;
+
+    const createdText = new Date(share.created_at).toLocaleString();
     
     const sizeText = share.size !== null
       ? `Size: ${formatBytes(share.size)}`
@@ -275,22 +275,25 @@ export class ShareListUI {
               <span class="stat-label">Downloads:</span>
               <span class="stat-value">${accessText}</span>
             </div>
-            <div class="stat-item">
-              <span class="stat-label">Expiration:</span>
-              <span class="stat-value">${expiresText}</span>
-            </div>
-            <div class="stat-item">
-              <span class="stat-label">Created:</span>
-              <span class="stat-value">${createdText}</span>
-            </div>
             ${sizeText ? `
               <div class="stat-item">
                 <span class="stat-label">${sizeText}</span>
               </div>
             ` : ''}
             ${pwdTypeDisplay}
-            ${sha256Display}
-            <div class="stat-item"><span class="stat-label">ID:</span><span class="stat-value" title="${shareId}">${shareIdShort}...</span></div>
+            <details class="share-extra">
+              <summary>Details</summary>
+              <div class="stat-item">
+                <span class="stat-label">Expiration:</span>
+                <span class="stat-value">${expiresText}</span>
+              </div>
+              <div class="stat-item">
+                <span class="stat-label">Created:</span>
+                <span class="stat-value">${createdText}</span>
+              </div>
+              ${sha256Display}
+              <div class="stat-item"><span class="stat-label">ID:</span><span class="stat-value" title="${shareId}">${shareIdShort}...</span></div>
+            </details>
           </div>
         </div>
         

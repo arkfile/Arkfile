@@ -110,8 +110,8 @@ export function handleTOTPFlow(data: TOTPFlowData): void {
     </div>
     <div id="backup-trouble-section" style="margin-bottom: 10px; padding-top: 8px; border-top: 1px solid var(--depth-4);">
       <p style="font-size: 13px; color: var(--foam-2); margin: 0 0 8px 0; text-align: center;">Having trouble?</p>
-      <button id="backup-signin-once" type="button" class="secondary-button" style="width: 100%; margin-bottom: 6px;">Sign in once with a backup code</button>
-      <button id="backup-reenroll" type="button" class="secondary-button" style="width: 100%;">Set up a new second factor with a backup code</button>
+      <button id="backup-signin-once" type="button" class="secondary-button" style="width: 100%; margin-bottom: 6px; white-space: normal; height: auto;">Sign in once with a backup code</button>
+      <button id="backup-reenroll" type="button" class="secondary-button" style="width: 100%; white-space: normal; height: auto;">Set up a new second factor with a backup code</button>
       <p id="mfa-admin-recovery-hint" style="font-size: 12px; color: var(--foam-2); margin: 10px 0 0; text-align: center; line-height: 1.4;"></p>
     </div>
     <button type="button" id="totp-login-cancel" class="secondary-button" style="width: 100%;">Cancel</button>
