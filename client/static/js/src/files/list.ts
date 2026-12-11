@@ -114,6 +114,7 @@ let listNextCursor: string | null = null;
 let listHasMore = false;
 let listLoadInFlight = false;
 let listScrollWired = false;
+let disclosureMediaBound = false;
 let listScrollbarWired = false;
 let selectionToolbarWired = false;
 let matchingFilterScanToken = 0;
@@ -226,6 +227,15 @@ function wireFileListScroll(): void {
     maybeLoadMore();
   });
   window.addEventListener('scroll', maybeLoadMore, { passive: true });
+  if (!disclosureMediaBound) {
+    disclosureMediaBound = true;
+    window.matchMedia('(max-width: 768px)').addEventListener('change', () => {
+      const open = !window.matchMedia('(max-width: 768px)').matches;
+      document.querySelectorAll<HTMLDetailsElement>('.file-actions-more, .share-extra').forEach((el) => {
+        el.open = open;
+      });
+    });
+  }
   wireFilesListScrollbar(filesList);
   updateFilesListScrollbar();
 }
@@ -603,6 +613,9 @@ function renderFilteredFileList(): void {
     const nameEl = document.createElement('strong');
     nameEl.textContent = file.filename;
 
+    const metaLine = document.createElement('div');
+    metaLine.className = 'file-meta-line';
+
     const sizeEl = document.createElement('span');
     sizeEl.className = 'file-size';
     sizeEl.textContent = file.size_readable;
@@ -632,11 +645,12 @@ function renderFilteredFileList(): void {
         });
         tagsRow.appendChild(chip);
       }
-      fileInfo.appendChild(tagsRow);
+      metaLine.appendChild(tagsRow);
     }
-    fileInfo.appendChild(sizeEl);
-    fileInfo.appendChild(dateEl);
-    fileInfo.appendChild(typeEl);
+    metaLine.appendChild(sizeEl);
+    metaLine.appendChild(dateEl);
+    metaLine.appendChild(typeEl);
+    fileInfo.appendChild(metaLine);
 
     const fileActions = document.createElement('div');
     fileActions.className = 'file-actions';
@@ -729,11 +743,16 @@ function renderFilteredFileList(): void {
     if (metaBtnExisting) moreItems.appendChild(metaBtnExisting);
     if (tagsBtnExisting) moreItems.appendChild(tagsBtnExisting);
     moreItems.appendChild(exportBtn);
+    more.open = !window.matchMedia('(max-width: 768px)').matches;
     fileActions.appendChild(more);
     fileActions.appendChild(downloadBtn);
     fileActions.appendChild(shareBtn);
     fileActions.appendChild(deleteBtn);
-    fileElement.appendChild(fileInfo);
+    const fileMain = document.createElement('div');
+    fileMain.className = 'file-item-main';
+    fileMain.appendChild(selectBox);
+    fileMain.appendChild(fileInfo);
+    fileElement.appendChild(fileMain);
     fileElement.appendChild(fileActions);
     filesList.appendChild(fileElement);
   }

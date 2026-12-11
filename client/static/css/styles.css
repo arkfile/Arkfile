@@ -771,21 +771,41 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 0.75rem;
+}
+
+.file-item-main {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    flex: 1;
+    min-width: 0;
+}
+
+.file-select {
+    margin-top: 0.28rem;
+    flex: none;
 }
 
 .file-item button {
     width: auto;
-    margin-left: 1rem;
+    margin-left: 0;
 }
 
 .file-info {
     display: flex;
-    align-items: center;
-    gap: 1rem;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.35rem;
     flex-grow: 1;
     min-width: 0;
-    flex-shrink: 1;
+}
+
+.file-meta-line {
+    display: flex;
     flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem 0.75rem;
 }
 
 .file-tags,
@@ -2087,6 +2107,10 @@ button.hidden,
         padding: 0.75rem;
     }
 
+    .file-item-main {
+        width: 100%;
+    }
+
     .file-item button {
         margin-left: 0;
     }
@@ -2166,6 +2190,17 @@ button.hidden,
     .share-actions {
         flex-wrap: wrap;
         gap: 0.4rem;
+        order: 2;
+        margin-top: 0.85rem;
+    }
+
+    .share-extra {
+        order: 3;
+        margin-top: 0.55rem;
+    }
+
+    .share-extra > summary {
+        display: flex;
     }
 
     /* Mobile: full-viewport overlay; Close stays on screen via sticky header */
@@ -3163,16 +3198,51 @@ a:hover {
     min-width: 0;
 }
 
-/* Wide layout: More and Details stay expanded and do not add a box. */
+/* Wide layout: More stays open so its buttons join the row.
+   A closed details element does not render its children, so display:contents
+   alone cannot show them. */
 .file-actions-more,
-.file-actions-more-items,
-.share-extra {
+.file-actions-more-items {
     display: contents;
 }
 
-.file-actions-more > summary,
+.file-actions-more > summary {
+    display: none;
+}
+
+.share-item {
+    display: flex;
+    flex-direction: column;
+}
+
+.share-extra {
+    order: 2;
+}
+
 .share-extra > summary {
     display: none;
+}
+
+.share-actions {
+    order: 3;
+    margin-top: 0.85rem;
+}
+
+.url-input-group {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.url-input-group .share-url-input {
+    flex: 1;
+    min-width: 0;
+}
+
+.share-stats {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
 }
 
 .file-action-meta { order: 1; }

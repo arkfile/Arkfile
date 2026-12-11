@@ -281,19 +281,6 @@ export class ShareListUI {
               </div>
             ` : ''}
             ${pwdTypeDisplay}
-            <details class="share-extra">
-              <summary>Details</summary>
-              <div class="stat-item">
-                <span class="stat-label">Expiration:</span>
-                <span class="stat-value">${expiresText}</span>
-              </div>
-              <div class="stat-item">
-                <span class="stat-label">Created:</span>
-                <span class="stat-value">${createdText}</span>
-              </div>
-              ${sha256Display}
-              <div class="stat-item"><span class="stat-label">ID:</span><span class="stat-value" title="${shareId}">${shareIdShort}...</span></div>
-            </details>
           </div>
         </div>
         
@@ -307,6 +294,19 @@ export class ShareListUI {
             </button>
           </div>
         ` : ''}
+        <details class="share-extra">
+          <summary>Details</summary>
+          <div class="stat-item">
+            <span class="stat-label">Expiration:</span>
+            <span class="stat-value">${expiresText}</span>
+          </div>
+          <div class="stat-item">
+            <span class="stat-label">Created:</span>
+            <span class="stat-value">${createdText}</span>
+          </div>
+          ${sha256Display}
+          <div class="stat-item"><span class="stat-label">ID:</span><span class="stat-value" title="${shareId}">${shareIdShort}...</span></div>
+        </details>
       </div>
     `;
   }
@@ -315,6 +315,11 @@ export class ShareListUI {
    * Attaches event listeners to share items
    */
   private attachEventListeners(): void {
+    const wide = !window.matchMedia('(max-width: 768px)').matches;
+    this.container.querySelectorAll<HTMLDetailsElement>('.share-extra').forEach((el) => {
+      el.open = wide;
+    });
+
     this.container.querySelectorAll<HTMLInputElement>('.share-url-input').forEach((input) => {
       input.addEventListener('click', () => input.select());
     });
