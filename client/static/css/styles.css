@@ -3210,16 +3210,21 @@ a:hover {
     flex-direction: column;
 }
 
-.share-extra {
-    order: 2;
-}
+@media (min-width: 769px) {
+    .share-extra {
+        order: 2;
+    }
 
-.share-extra > summary {
-    display: none;
+    .share-extra > summary {
+        display: none;
+    }
+
+    .share-actions {
+        order: 3;
+    }
 }
 
 .share-actions {
-    order: 3;
     margin-top: 0.85rem;
 }
 
@@ -3232,6 +3237,14 @@ a:hover {
 .url-input-group .share-url-input {
     flex: 1;
     min-width: 0;
+    width: auto;
+    margin-bottom: 0;
+}
+
+.url-input-group .btn-copy {
+    align-self: center;
+    margin-top: 0;
+    margin-bottom: 0;
 }
 
 .share-stats {
@@ -3425,9 +3438,23 @@ a:hover {
         width: 100%;
     }
 
+    .share-actions {
+        order: 2;
+    }
+
     .share-extra {
         display: block;
-        margin-top: 0.35rem;
+        order: 3;
+        margin-top: 0.55rem;
+    }
+
+    .url-input-group {
+        align-items: stretch;
+    }
+
+    .url-input-group > .btn-copy {
+        width: 100% !important;
+        align-self: stretch;
     }
 
     .share-extra > summary {
