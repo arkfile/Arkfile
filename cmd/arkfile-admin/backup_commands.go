@@ -93,10 +93,10 @@ func handleBackupInit(args []string) error {
 	fs := flag.NewFlagSet("backup init", flag.ExitOnError)
 	recipientFile := fs.String("recipient-file", sysbackup.DefaultRecipientPath, "Output path for public recipient.json")
 	dice := fs.Bool("dice", false, "Roll physical six-sided dice using the embedded EFF Large Wordlist")
-	words := fs.Int("words", sysbackup.MinDicewareWordCount, "Number of diceware words when --dice is set (8..24)")
+	words := fs.Int("words", sysbackup.MinDicewareWordCount, "Number of diceware words when --dice is set (12..20)")
 	diceRolls := fs.String("dice-rolls", "", "Comma-separated 5-digit dice rolls (non-interactive automation/testing only)")
 	passwordStdin := fs.Bool("password-stdin", false, "Read backup passphrase from stdin (automation/testing only)")
-	allowCustom := fs.Bool("allow-custom-wordlist", false, "Accept 8+ distinct alphabetic words from a non-EFF diceware wordlist")
+	allowCustom := fs.Bool("allow-custom-wordlist", false, "Accept 12+ alphabetic words (at least 8 distinct) from a non-EFF diceware wordlist")
 	force := fs.Bool("force", false, "Overwrite existing recipient.json")
 	argonMemKiB := fs.Uint("kdf-memory-kib", uint(sysbackup.DefaultArgonMemoryKiB), "Argon2id memory parameter in KiB")
 	argonTime := fs.Uint("kdf-time", uint(sysbackup.DefaultArgonTime), "Argon2id iteration count")
@@ -116,12 +116,12 @@ PASSPHRASE INPUT MODES:
         Prompts interactively on the controlling terminal (/dev/tty) with echo disabled
         so nothing is displayed on screen or recorded in shell history, then prompts once
         more to verify recovery before writing recipient.json. Accepts either:
-          - 8+ distinct words from the EFF Large Wordlist, or
+          - 12+ words from the EFF Large Wordlist (at least 8 distinct), or
           - a 32+ character random password with uppercase, lowercase, digits, and symbols.
     --dice:
-        Interactive physical dice-roll mode. Prompts for 8 rolls of 5 six-sided dice
-        (digits 1-6), displays the mapped EFF Large Wordlist passphrase to record offline,
-        then prompts with echo disabled to verify your written copy.
+        Interactive physical dice-roll mode. Prompts for 12 rolls of 5 six-sided dice
+        (digits 1-6; up to 20 words via --words), displays the mapped EFF Large Wordlist
+        passphrase to record offline, then prompts with echo disabled to verify your written copy.
     --password-stdin / --dice-rolls:
         Non-interactive pipe/flag input strictly for automated scripts and tests.
 

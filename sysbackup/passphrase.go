@@ -15,7 +15,7 @@ const (
 	MaxDecryptionPassphraseLength = 1024
 	// MinRandomDistinctChars is the minimum number of distinct bytes required in a 32+ char random password.
 	MinRandomDistinctChars = 16
-	// MinDicewareTotalLength is the minimum total length across an 8+ word diceware passphrase.
+	// MinDicewareTotalLength is the minimum total length across a 12+ word diceware passphrase.
 	MinDicewareTotalLength = 35
 	// maxIdenticalRunLength is the longest permitted run of identical consecutive characters in a random password.
 	maxIdenticalRunLength = 4
@@ -29,7 +29,7 @@ const (
 	PassphraseKindRandom   PassphraseKind = "random"
 )
 
-// ErrCustomWordlistRequired indicates an 8+ word alphabetic passphrase contains words outside the EFF Large Wordlist.
+// ErrCustomWordlistRequired indicates a 12+ word alphabetic passphrase contains words outside the EFF Large Wordlist.
 var ErrCustomWordlistRequired = errors.New("passphrase words are not all in the EFF Large Wordlist; ordinary English sentences have low entropy (use --dice, EFF Large Wordlist words, or --allow-custom-wordlist if genuinely using another diceware list)")
 
 // PassphrasePolicyOptions configures local-only creation validation for backup passphrases.
@@ -69,8 +69,8 @@ func ValidateCreationPassphrase(passphrase []byte, opts PassphrasePolicyOptions)
 	if err := checkRandomPassword(passphrase); err == nil {
 		return PassphraseKindRandom, nil
 	} else {
-		return "", fmt.Errorf("backup passphrase does not meet strength requirements: supply either (a) %d+ distinct EFF Large Wordlist words (roll physical dice with --dice) or (b) a %d+ character random password containing uppercase, lowercase, digits, symbols, and at least %d distinct characters (%v)",
-			MinDicewareWordCount, MinRandomPasswordLength, MinRandomDistinctChars, err)
+		return "", fmt.Errorf("backup passphrase does not meet strength requirements: supply either (a) %d+ EFF Large Wordlist words with at least %d distinct words (roll physical dice with --dice) or (b) a %d+ character random password containing uppercase, lowercase, digits, symbols, and at least %d distinct characters (%v)",
+			MinDicewareWordCount, MinDicewareDistinctWords, MinRandomPasswordLength, MinRandomDistinctChars, err)
 	}
 }
 
@@ -115,8 +115,8 @@ func checkDicewareShape(s string, opts PassphrasePolicyOptions) (PassphraseKind,
 		return "", nil, false
 	}
 
-	if len(distinct) < MinDicewareWordCount {
-		return "", fmt.Errorf("diceware passphrase requires at least %d distinct words (got %d distinct across %d words)", MinDicewareWordCount, len(distinct), len(parts)), true
+	if len(distinct) < MinDicewareDistinctWords {
+		return "", fmt.Errorf("diceware passphrase requires at least %d distinct words (got %d distinct across %d words)", MinDicewareDistinctWords, len(distinct), len(parts)), true
 	}
 	if len(s) < MinDicewareTotalLength {
 		return "", fmt.Errorf("diceware passphrase must be at least %d characters total (got %d)", MinDicewareTotalLength, len(s)), true

@@ -6116,16 +6116,16 @@ run_system_backup_offline_cli() {
     fi
 
     local prose_out prose_code
-    safe_exec prose_out prose_code bash -c "printf 'correct horse battery staple purple monkey dishwasher xylophone\n' | '$backup_key_bin' keygen --password-stdin --out '$sb_dir/prose.json'"
+    safe_exec prose_out prose_code bash -c "printf 'correct horse battery staple purple monkey dishwasher xylophone velvet lantern harbor meadow\n' | '$backup_key_bin' keygen --password-stdin --out '$sb_dir/prose.json'"
     if [ $prose_code -ne 0 ] && echo "$prose_out" | grep -qi "EFF Large Wordlist"; then
-        record_test "Backup keygen rejects non-EFF 8-word English prose" "PASS"
+        record_test "Backup keygen rejects non-EFF 12-word English prose" "PASS"
     else
         error "Backup keygen did not reject non-EFF prose as expected:"; echo "$prose_out"
-        record_test "Backup keygen rejects non-EFF 8-word English prose" "FAIL"
+        record_test "Backup keygen rejects non-EFF 12-word English prose" "FAIL"
     fi
 
     scenario "Generating hybrid ML-KEM-1024 + P-384 recipient via physical dice rolls"
-    local dice_rolls="11111,12345,23456,34561,45612,56123,61234,66666"
+    local dice_rolls="11111,12345,23456,34561,45612,56123,61234,11223,22334,33445,44556,66666"
     local kg_out kg_code
     safe_exec kg_out kg_code "$backup_key_bin" keygen \
         --dice \

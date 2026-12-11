@@ -51,49 +51,83 @@ func TestEFFWordlistAndDiceLookup(t *testing.T) {
 		t.Fatal("expected 4-digit roll to fail")
 	}
 
-	rolls := []string{"11111", "11112", "11113", "11114", "11115", "11116", "11121", "66666"}
+	rolls := []string{"11111", "11112", "11113", "11114", "11115", "11116", "11121", "11122", "11123", "11124", "11125", "66666"}
 	joined, words, err := WordsForDiceRolls(rolls)
 	if err != nil {
 		t.Fatalf("WordsForDiceRolls failed: %v", err)
 	}
-	if len(words) != 8 || !strings.HasPrefix(joined, "abacus ") || !strings.HasSuffix(joined, " zoom") {
+	if len(words) != 12 || !strings.HasPrefix(joined, "abacus ") || !strings.HasSuffix(joined, " zoom") {
 		t.Fatalf("unexpected joined diceware passphrase: %q", joined)
 	}
 
-	dupRolls := []string{"11111", "11111", "11113", "11114", "11115", "11116", "11121", "66666"}
-	if _, _, err := WordsForDiceRolls(dupRolls); err == nil {
+	// Fewer than 12 rolls must fail.
+	if _, _, err := WordsForDiceRolls(rolls[:11]); err == nil {
+		t.Fatal("expected <12 dice rolls to fail")
+	}
+
+	// More than 20 rolls must fail.
+	tooManyRolls := make([]string, 21)
+	for i := range tooManyRolls {
+		tooManyRolls[i] = rolls[i%len(rolls)]
+	}
+	if _, _, err := WordsForDiceRolls(tooManyRolls); err == nil {
+		t.Fatal("expected >20 dice rolls to fail")
+	}
+
+	// Natural repeated words within 12 rolls are permitted when >=8 distinct words remain (here 10 distinct).
+	naturalRepeatRolls := []string{"11111", "11111", "11113", "11113", "11115", "11116", "11121", "11122", "11123", "11124", "11125", "66666"}
+	if _, _, err := WordsForDiceRolls(naturalRepeatRolls); err != nil {
+		t.Fatalf("expected 12 rolls with >=8 distinct words to pass, got: %v", err)
+	}
+
+	// Excessive duplicates leaving <8 distinct words across 12 rolls must fail (here 7 distinct).
+	tooManyDupRolls := []string{"11111", "11111", "11111", "11111", "11111", "11111", "11112", "11113", "11114", "11115", "11116", "66666"}
+	if _, _, err := WordsForDiceRolls(tooManyDupRolls); err == nil {
 		t.Fatal("expected duplicate rolls yielding <8 distinct words to fail")
 	}
 }
 
 func TestPassphraseValidationPolicy(t *testing.T) {
-	effPass := "abacus abdomen abdominal abide abiding ability ablaze able"
+	effPass := "abacus abdomen abdominal abide abiding ability ablaze able abnormal abrasion abrasive abreast"
 	kind, err := ValidateCreationPassphrase([]byte(effPass), PassphrasePolicyOptions{})
 	if err != nil || kind != PassphraseKindDiceware {
-		t.Fatalf("expected EFF 8-word space passphrase to pass as diceware, got kind=%q err=%v", kind, err)
+		t.Fatalf("expected EFF 12-word space passphrase to pass as diceware, got kind=%q err=%v", kind, err)
 	}
 
 	effHyphen := strings.ReplaceAll(effPass, " ", "-")
 	kind, err = ValidateCreationPassphrase([]byte(effHyphen), PassphrasePolicyOptions{})
 	if err != nil || kind != PassphraseKindDiceware {
-		t.Fatalf("expected EFF 8-word hyphen passphrase to pass as diceware, got kind=%q err=%v", kind, err)
+		t.Fatalf("expected EFF 12-word hyphen passphrase to pass as diceware, got kind=%q err=%v", kind, err)
 	}
 
-	// Non-EFF ordinary English 8-word sentence must be rejected unless AllowCustomWordlist is true.
-	nonEFFSentence := "correct horse battery staple purple monkey dishwasher xylophone"
+	// Fewer than 12 EFF words must fail.
+	elevenWordEFF := "abacus abdomen abdominal abide abiding ability ablaze able abnormal abrasion abrasive"
+	if _, err := ValidateCreationPassphrase([]byte(elevenWordEFF), PassphrasePolicyOptions{}); err == nil {
+		t.Fatal("expected 11-word EFF passphrase to fail creation policy")
+	}
+
+	// 12 EFF words with natural repeats but >=8 distinct words (here 10 distinct) must pass.
+	naturalRepeatPass := "abacus abacus abdominal abdominal abiding ability ablaze able abnormal abrasion abrasive abreast"
+	kind, err = ValidateCreationPassphrase([]byte(naturalRepeatPass), PassphrasePolicyOptions{})
+	if err != nil || kind != PassphraseKindDiceware {
+		t.Fatalf("expected 12-word EFF passphrase with 10 distinct words to pass, got kind=%q err=%v", kind, err)
+	}
+
+	// Non-EFF ordinary English 12-word sentence must be rejected unless AllowCustomWordlist is true.
+	nonEFFSentence := "correct horse battery staple purple monkey dishwasher xylophone velvet lantern harbor meadow"
 	_, err = ValidateCreationPassphrase([]byte(nonEFFSentence), PassphrasePolicyOptions{})
 	if !errors.Is(err, ErrCustomWordlistRequired) {
 		t.Fatalf("expected ErrCustomWordlistRequired for non-EFF word list, got: %v", err)
 	}
 	kind, err = ValidateCreationPassphrase([]byte(nonEFFSentence), PassphrasePolicyOptions{AllowCustomWordlist: true})
 	if err != nil || kind != PassphraseKindDiceware {
-		t.Fatalf("expected AllowCustomWordlist to permit non-EFF 8-word diceware, got kind=%q err=%v", kind, err)
+		t.Fatalf("expected AllowCustomWordlist to permit non-EFF 12-word diceware, got kind=%q err=%v", kind, err)
 	}
 
-	// Duplicate word count < 8 must fail.
-	dupPass := "abacus abacus abdominal abide abiding ability ablaze able"
+	// Duplicate words leaving <8 distinct across 12 words must fail.
+	dupPass := "abacus abacus abacus abacus abacus abacus abdomen abdominal abide abiding ability ablaze"
 	if _, err := ValidateCreationPassphrase([]byte(dupPass), PassphrasePolicyOptions{}); err == nil {
-		t.Fatal("expected duplicate words (<8 distinct) to fail")
+		t.Fatal("expected duplicate words (<8 distinct across 12 words) to fail")
 	}
 
 	// Valid 32+ char 4-class random password with >=16 distinct chars.
@@ -125,7 +159,7 @@ func TestPassphraseValidationPolicy(t *testing.T) {
 }
 
 func TestHybridCryptoDeterministicAndTamperResistance(t *testing.T) {
-	pw := []byte("abacus abdomen abdominal abide abiding ability ablaze able")
+	pw := []byte("abacus abdomen abdominal abide abiding ability ablaze able abnormal abrasion abrasive abreast")
 	kdf := fastTestKDF()
 
 	priv1, err := GenerateRecipient(pw, kdf)
@@ -279,7 +313,7 @@ func TestArchiveBundleRoundTripAndPathWhitelist(t *testing.T) {
 		t.Fatalf("expected 4 collected files, got %d", len(files))
 	}
 
-	pw := []byte("abacus abdomen abdominal abide abiding ability ablaze able")
+	pw := []byte("abacus abdomen abdominal abide abiding ability ablaze able abnormal abrasion abrasive abreast")
 	priv, err := GenerateRecipient(pw, fastTestKDF())
 	if err != nil {
 		t.Fatal(err)

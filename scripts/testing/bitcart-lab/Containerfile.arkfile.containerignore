@@ -13,6 +13,7 @@ client/static/js/libopaque.debug.js
 /arkfile
 /arkfile-client
 /arkfile-admin
+/arkfile-backup-key
 build
 dist
 test-results

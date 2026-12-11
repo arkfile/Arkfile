@@ -349,6 +349,19 @@ sudo bash scripts/setup/build-client.sh
 - Prove parity after a normal `dev-reset` + e2e baseline: `bash scripts/testing/e2e-test.sh --client-path /opt/arkfile-cli/arkfile-client` (`arkfile-admin` always stays `/opt/arkfile/bin/arkfile-admin`; `--client-path` rejects `/tmp`).
 - Alpine, macOS, FreeBSD client, OpenBSD, and Windows client packaging are not covered by this Group A path yet. A green Devuan client build does not mean Arkfile server deploy on Devuan is supported. See `docs/wip/cli-builder.md`.
 
+**Standalone `arkfile-backup-key` build (static `CGO_ENABLED=0` offline tool):**
+
+To build only the static offline system-backup key ceremony and recovery tool without compiling the server, C libraries, TypeScript, or WASM:
+
+```bash
+sudo bash scripts/setup/build-backup-key.sh
+```
+
+- Build workspace: `/tmp/arkfile-backup-key-build` (not `/var/tmp/arkfile-build`).
+- Install path: `/opt/arkfile-cli/arkfile-backup-key` (does not overwrite `/opt/arkfile/bin/arkfile-backup-key`; `scripts/setup/build.sh` calls the same script with `--output` for full-stack builds).
+- `dev-reset.sh` must not remove `/tmp/arkfile-backup-key-build` or `/opt/arkfile-cli`.
+- Prove parity against a local dev deployment: `sudo bash scripts/testing/backup-restore-test.sh --backup-key-path /opt/arkfile-cli/arkfile-backup-key` (`--backup-key-path` rejects `/tmp`).
+
 **WASM / Emscripten (libopaque.js) Python note:**
 - Building the browser OPAQUE WASM module installs Emscripten `EMSCRIPTEN_VERSION` (currently 6.0.3, set in `scripts/setup/build-config.sh`) via `vendor/emsdk`, which requires **Python 3.10 or newer**. The emsdk checkout is pinned to the emsdk tag that matches `EMSCRIPTEN_VERSION`.
 - Non-production builds reuse existing `client/static/js/libopaque.js` artifacts only when the WASM build stamp (`/var/tmp/arkfile-build/wasm/libopaque-wasm-build.stamp`) matches the current Emscripten version, libopaque/liboprf/libsodium.js sources, trace defines, and WASM build script; otherwise the WASM library is rebuilt. Production builds always rebuild it.
@@ -641,11 +654,13 @@ Arkfile provides unattended server-local encrypted backups that capture a hot, c
 
 **1. Generate the public recipient key (offline airgapped/Tails ceremony recommended for production):**
 ```bash
-# Copy the static CGO_ENABLED=0 binary /opt/arkfile/bin/arkfile-backup-key to an offline/Tails machine.
-# Option A -- physical five-dice rolls mapped to the embedded EFF Large Wordlist:
+# Copy the static CGO_ENABLED=0 binary /opt/arkfile/bin/arkfile-backup-key
+# (or /opt/arkfile-cli/arkfile-backup-key from sudo bash scripts/setup/build-backup-key.sh)
+# to an offline/Tails machine.
+# Option A -- physical five-dice rolls mapped to the embedded EFF Large Wordlist (12 words default, up to 20 via --words):
 ./arkfile-backup-key keygen --dice --out ./recipient.json
 
-# Option B -- interactive terminal prompt with echo disabled (32+ char 4-class password or 8+ EFF words):
+# Option B -- interactive terminal prompt with echo disabled (32+ char 4-class password or 12+ EFF words):
 ./arkfile-backup-key keygen --out ./recipient.json
 
 # Install ONLY recipient.json on the server (0600 root:root) and confirm the short fingerprint:

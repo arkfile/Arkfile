@@ -505,10 +505,19 @@ build_go_binaries_static() {
     export CGO_ENABLED=0
     unset CGO_CFLAGS CGO_LDFLAGS
 
-    echo "Building arkfile-backup-key (CGO_ENABLED=0 static offline tool)..."
-    # shellcheck disable=SC2086
-    "$GO_BINARY" build -a $PROD_BUILD_FLAGS $REPRO_FLAGS -ldflags "$CLI_LDFLAGS" -o ${BUILD_DIR}/arkfile-backup-key ./cmd/arkfile-backup-key
-    echo -e "${GREEN}[OK] arkfile-backup-key built${NC}"
+    local backup_key_args=(--output "${BUILD_DIR}/arkfile-backup-key")
+    if [ "$PRODUCTION_BUILD" = "true" ]; then
+        backup_key_args+=(--production)
+    fi
+    if ! env \
+        "VERSION=$VERSION" \
+        "GIT_COMMIT=${GIT_COMMIT:-}" \
+        "GO_BINARY=$GO_BINARY" \
+        "ARKFILE_VENDOR_VERIFIED=true" \
+        ./scripts/setup/build-backup-key.sh "${backup_key_args[@]}"; then
+        echo -e "${RED}[X] Failed to build arkfile-backup-key${NC}"
+        exit 1
+    fi
     
     echo -e "${GREEN}[OK] Go binaries built (server + backup-key static; CLI vendored C static + OS libs dynamic)${NC}"
 }

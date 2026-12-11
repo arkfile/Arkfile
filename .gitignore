@@ -5,6 +5,7 @@
 arkfile-alpine
 /arkfile-client
 /arkfile-admin
+/arkfile-backup-key
 totp-generator
 bin/
 obj/

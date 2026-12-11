@@ -158,7 +158,7 @@ func TestAdminBackupEndToEndCommandsAndRestore(t *testing.T) {
 
 	// Step 1: Initialize recipient.json via `backup init --dice --dice-rolls` (fast KDF for unit test).
 	recipientPath := filepath.Join(backupCfgDir, "recipient.json")
-	diceRolls := "11111,11112,11113,11114,11115,11116,11121,66666"
+	diceRolls := "11111,11112,11113,11114,11115,11116,11121,11122,11123,11124,11125,66666"
 	expectedPassphrase, _, err := sysbackup.WordsForDiceRolls(strings.Split(diceRolls, ","))
 	if err != nil {
 		t.Fatal(err)

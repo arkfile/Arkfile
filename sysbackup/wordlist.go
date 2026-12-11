@@ -13,8 +13,12 @@ const (
 	EFFLargeWordlistSHA256 = "addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e"
 	// EFFLargeWordlistCount is the exact number of 5-dice entries (6^5) in the EFF Large Wordlist.
 	EFFLargeWordlistCount = 7776
-	// MinDicewareWordCount is the minimum number of diceware words required for backup passphrases.
-	MinDicewareWordCount = 8
+	// MinDicewareWordCount is the minimum and default number of diceware words required for backup passphrases.
+	MinDicewareWordCount = 12
+	// MinDicewareDistinctWords is the minimum number of distinct words required in a diceware passphrase.
+	MinDicewareDistinctWords = 8
+	// MaxDicewareWordCount is the maximum number of diceware words supported by --words (~258.5 bits, saturating 256-bit HKDF-SHA256).
+	MaxDicewareWordCount = 20
 	// DicePerWord is the number of 6-sided dice rolled per EFF Large Wordlist lookup.
 	DicePerWord = 5
 )
@@ -88,10 +92,13 @@ func WordForDiceRoll(roll string) (string, error) {
 	return word, nil
 }
 
-// WordsForDiceRolls converts 8 or more 5-digit dice rolls into their EFF words and canonical space-joined passphrase.
+// WordsForDiceRolls converts 12..20 five-dice rolls into their EFF words and canonical space-joined passphrase.
 func WordsForDiceRolls(rolls []string) (string, []string, error) {
 	if len(rolls) < MinDicewareWordCount {
 		return "", nil, fmt.Errorf("at least %d five-dice rolls are required (got %d)", MinDicewareWordCount, len(rolls))
+	}
+	if len(rolls) > MaxDicewareWordCount {
+		return "", nil, fmt.Errorf("at most %d five-dice rolls are supported (got %d)", MaxDicewareWordCount, len(rolls))
 	}
 	words := make([]string, 0, len(rolls))
 	seen := make(map[string]struct{}, len(rolls))
@@ -103,8 +110,8 @@ func WordsForDiceRolls(rolls []string) (string, []string, error) {
 		words = append(words, word)
 		seen[word] = struct{}{}
 	}
-	if len(seen) < MinDicewareWordCount {
-		return "", nil, fmt.Errorf("diceware passphrase must contain at least %d distinct words (got %d distinct across %d rolls); roll an additional word", MinDicewareWordCount, len(seen), len(rolls))
+	if len(seen) < MinDicewareDistinctWords {
+		return "", nil, fmt.Errorf("diceware passphrase must contain at least %d distinct words (got %d distinct across %d rolls)", MinDicewareDistinctWords, len(seen), len(rolls))
 	}
 	return strings.Join(words, " "), words, nil
 }

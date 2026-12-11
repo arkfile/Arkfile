@@ -3,7 +3,7 @@
 # Full Live Encrypted System Backup & Disaster-Recovery E2E Test
 #
 # Usage (run after dev-reset.sh, standalone or after e2e-test.sh):
-#   sudo bash scripts/testing/backup-restore-test.sh
+#   sudo bash scripts/testing/backup-restore-test.sh [--backup-key-path /opt/arkfile-cli/arkfile-backup-key]
 #
 # Requires sudo because it exercises root-owned /etc/arkfile-backup,
 # /var/backups/arkfile, systemd service control, simulated loss of live rqlite
@@ -11,6 +11,37 @@
 # All client operations run as the regular developer who invoked sudo.
 
 set -euo pipefail
+
+BACKUP_KEY_OVERRIDE=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --backup-key-path)
+            if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+                echo "[X] --backup-key-path requires a path" >&2
+                exit 1
+            fi
+            BACKUP_KEY_OVERRIDE="$2"
+            shift 2
+            ;;
+        --backup-key-path=*)
+            BACKUP_KEY_OVERRIDE="${1#--backup-key-path=}"
+            if [ -z "$BACKUP_KEY_OVERRIDE" ]; then
+                echo "[X] --backup-key-path requires a path" >&2
+                exit 1
+            fi
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: sudo bash scripts/testing/backup-restore-test.sh [--backup-key-path /path/to/arkfile-backup-key]"
+            exit 0
+            ;;
+        *)
+            echo "[X] Unknown option: $1" >&2
+            echo "Usage: sudo bash scripts/testing/backup-restore-test.sh [--backup-key-path /path/to/arkfile-backup-key]" >&2
+            exit 1
+            ;;
+    esac
+done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/testing/testing-common.sh
@@ -25,6 +56,26 @@ ADMIN_TOTP_SECRET="${ADMIN_TOTP_SECRET:-ARKFILEPKZBXCMJLGB5HM5D2GEVVU32D}"
 CLIENT="/opt/arkfile/bin/arkfile-client"
 ADMIN="/opt/arkfile/bin/arkfile-admin"
 BACKUP_KEY="/opt/arkfile/bin/arkfile-backup-key"
+
+if [ -n "$BACKUP_KEY_OVERRIDE" ]; then
+    if [[ "$BACKUP_KEY_OVERRIDE" != /* ]]; then
+        echo "[X] --backup-key-path must be an absolute path (got: $BACKUP_KEY_OVERRIDE)" >&2
+        exit 1
+    fi
+    case "$BACKUP_KEY_OVERRIDE" in
+        /tmp|/tmp/*)
+            echo "[X] --backup-key-path must not point under /tmp (got: $BACKUP_KEY_OVERRIDE)" >&2
+            echo "    Install a standalone tool (for example via sudo bash scripts/setup/build-backup-key.sh)" >&2
+            echo "    and pass --backup-key-path /opt/arkfile-cli/arkfile-backup-key" >&2
+            exit 1
+            ;;
+    esac
+    if [ ! -x "$BACKUP_KEY_OVERRIDE" ] || [ ! -f "$BACKUP_KEY_OVERRIDE" ]; then
+        echo "[X] --backup-key-path is not an executable file: $BACKUP_KEY_OVERRIDE" >&2
+        exit 1
+    fi
+    BACKUP_KEY="$BACKUP_KEY_OVERRIDE"
+fi
 
 RECIPIENT_FILE="/etc/arkfile-backup/recipient.json"
 BACKUP_DIR="/var/backups/arkfile"
@@ -41,8 +92,8 @@ DR_SHARE_PASSWORD="DrShare-${RUN_ID}-VeryStrongSharePass!9"
 DR_CONTACT_VALUE="@dr-signal-${RUN_ID}"
 DR_PLAINTEXT_MARKER="arkfile-dr-canary-payload-${RUN_ID}"
 
-DICE_ROLLS="11111,12345,23456,34561,45612,56123,61234,66666"
-BACKUP_PASSPHRASE="abacus anchor april basin bless body breeze zoom"
+DICE_ROLLS="11111,12345,23456,34561,45612,56123,61234,11223,22334,33445,44556,66666"
+BACKUP_PASSPHRASE=""
 
 USER_CREATED=false
 ADMIN_READY=false
@@ -135,8 +186,7 @@ run_as_dev "$BACKUP_KEY" keygen \
     --dice-rolls "$DICE_ROLLS" \
     --out "$TEST_ROOT/recipient.json" >/dev/null
 
-# Derive the exact 8 EFF words from the first backup verification by reading the deterministic lookup:
-# Wait: compute exact passphrase via arkfile-backup-key? No -- let's read the exact EFF words directly from sysbackup/eff_large_wordlist.txt if in repo, or use known EFF words!
+# Resolve the canonical 12 EFF words corresponding to DICE_ROLLS from the embedded wordlist.
 REPO_WORDLIST="$(cd "$SCRIPT_DIR/../.." && pwd)/sysbackup/eff_large_wordlist.txt"
 BACKUP_PASSPHRASE="$(
     awk -v rolls="$DICE_ROLLS" '

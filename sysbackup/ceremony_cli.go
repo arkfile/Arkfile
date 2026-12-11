@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	// InteractivePassphraseTimeout allows plenty of time to transcribe or type an 8-word diceware passphrase from paper.
+	// InteractivePassphraseTimeout allows plenty of time to transcribe or type a 12+ word diceware passphrase from paper.
 	InteractivePassphraseTimeout = 5 * time.Minute
 	// StdinPassphraseTimeout bounds non-interactive pipe reads.
 	StdinPassphraseTimeout = 30 * time.Second
@@ -94,8 +94,8 @@ func RunKeygenCeremony(opts KeygenCeremonyOptions) (*RecipientConfig, error) {
 		if wordCount <= 0 {
 			wordCount = MinDicewareWordCount
 		}
-		if wordCount < MinDicewareWordCount || wordCount > 24 {
-			return nil, fmt.Errorf("dice word count must be between %d and 24", MinDicewareWordCount)
+		if wordCount < MinDicewareWordCount || wordCount > MaxDicewareWordCount {
+			return nil, fmt.Errorf("dice word count must be between %d and %d", MinDicewareWordCount, MaxDicewareWordCount)
 		}
 
 		var rolls []string
@@ -143,7 +143,7 @@ func RunKeygenCeremony(opts KeygenCeremonyOptions) (*RecipientConfig, error) {
 	} else {
 		var err error
 		passphrase, releasePassphrase, err = ReadBackupPassphrase(
-			"Enter backup passphrase (8+ EFF diceware words or 32+ char random password): ",
+			"Enter backup passphrase (12+ EFF diceware words or 32+ char random password): ",
 			opts.PasswordStdin,
 		)
 		if err != nil {
