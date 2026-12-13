@@ -7,6 +7,7 @@
 
 import { authenticatedFetch, getUsernameFromToken } from '../utils/auth.js';
 import { showError, showSuccess } from '../ui/messages.js';
+import { askConfirm } from '../ui/modals.js';
 import { getCachedAccountKey } from '../crypto/file-encryption.js';
 import { decryptMetadataField } from '../crypto/metadata-helpers.js';
 import { AAD_FIELD_FILENAME, AAD_FIELD_SHA256 } from '../crypto/aad.js';
@@ -385,11 +386,12 @@ export class ShareListUI {
    * Revokes a share
    */
   private async revokeShare(shareId: string): Promise<void> {
-    const confirmed = confirm(
-      'Are you sure you want to revoke this share?\n\n' +
-      'This will immediately prevent anyone from accessing the file using this share link.\n\n' +
-      'This action cannot be undone.'
-    );
+    const confirmed = await askConfirm({
+      title: 'Revoke share',
+      danger: true,
+      confirmText: 'Revoke',
+      message: 'Revoke this share? The link will stop working immediately. This cannot be undone.',
+    });
 
     if (!confirmed) {
       return;

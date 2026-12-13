@@ -12,6 +12,16 @@ import { loadFiles } from '../files/list';
 import { LoginManager } from './login';
 import { escapeHtml } from '../utils/html';
 
+async function readMFAErrorMessage(response: Response): Promise<string> {
+  const body = await response.json().catch(() => ({} as { message?: string }));
+  return typeof body.message === 'string' ? body.message.trim() : '';
+}
+
+/** A wrong code is a 401, and so is a dead login session. Only the code rejection stays on the dialog. */
+function isRejectedMFACode(message: string): boolean {
+  return /invalid totp code|invalid backup code/i.test(message);
+}
+
 // Make showTOTPAppsModal available globally for inline onclick handlers
 if (typeof window !== 'undefined') {
   window.showTOTPAppsModal = showTOTPAppsModal;
@@ -293,17 +303,16 @@ async function submitMFAAuth(code: string, isBackup: boolean): Promise<void> {
       
     } else {
       hideProgress();
-      // Session expired: clear state and redirect to login
-      if (response.status === 401) {
+      const message = await readMFAErrorMessage(response);
+      if (response.status === 401 && !isRejectedMFACode(message)) {
         _pendingTOTPFlowData = null;
         ModalManager.closeAllModals();
         clearAllSessionData();
         showAuthSection();
-        showError('Session expired. Please log in again.');
+        showError(message || 'Session expired. Please log in again.');
         return;
       }
-      const errorData = await response.json().catch(() => ({}));
-      showError(errorData.message || 'TOTP verification failed');
+      showError(message || 'TOTP verification failed');
     }
   } catch (error) {
     hideProgress();
@@ -518,19 +527,18 @@ export async function completeTOTPSetup(code: string): Promise<Record<string, an
       showSuccess('TOTP setup completed successfully!');
       return data;
     } else {
-      // Session expired: clear state and redirect to login
-      if (response.status === 401) {
+      const message = await readMFAErrorMessage(response);
+      if (response.status === 401 && !isRejectedMFACode(message)) {
         if (typeof window !== 'undefined') {
           delete window.totpSetupData;
         }
         ModalManager.closeAllModals();
         clearAllSessionData();
         showAuthSection();
-        showError('Setup session expired. Please log in to continue TOTP setup.');
+        showError(message || 'Setup session expired. Please log in to continue TOTP setup.');
         return null;
       }
-      const errorData = await response.json().catch(() => ({}));
-      showError(errorData.message || 'Invalid TOTP code');
+      showError(message || 'Invalid TOTP code');
       return null;
     }
   } catch (error) {

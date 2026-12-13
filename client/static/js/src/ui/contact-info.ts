@@ -6,6 +6,7 @@
 
 import { authenticatedFetch, getUsernameFromToken } from '../utils/auth';
 import { showError, showSuccess } from './messages';
+import { askConfirm } from './modals';
 import { closeNavInlinePanelsExcept } from './sections.js';
 
 const VALID_CONTACT_TYPES = [
@@ -135,7 +136,12 @@ export async function saveContactInfo(): Promise<void> {
 
 /** Delete the user's contact info */
 export async function deleteContactInfo(): Promise<void> {
-  if (!confirm('Delete your contact information? This cannot be undone.')) return;
+  if (!(await askConfirm({
+    title: 'Delete contact information',
+    danger: true,
+    confirmText: 'Delete',
+    message: 'Delete your contact information? This cannot be undone.',
+  }))) return;
 
   try {
     const response = await authenticatedFetch('/api/user/contact-info', { method: 'DELETE' });
@@ -202,7 +208,12 @@ export async function savePendingContactInfo(): Promise<void> {
 
 /** Delete contact info from the pending-section context */
 export async function deletePendingContactInfo(): Promise<void> {
-  if (!confirm('Delete your contact information? This cannot be undone.')) return;
+  if (!(await askConfirm({
+    title: 'Delete contact information',
+    danger: true,
+    confirmText: 'Delete',
+    message: 'Delete your contact information? This cannot be undone.',
+  }))) return;
 
   try {
     const response = await authenticatedFetch('/api/user/contact-info', { method: 'DELETE' });

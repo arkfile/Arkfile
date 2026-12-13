@@ -14,6 +14,7 @@
 import { noteAbsoluteBatchEnd, refreshToken } from '../utils/auth.js';
 import { recordAccountKeyActivity } from '../crypto/account-key-cache.js';
 import { showError, showSuccess, showWarning } from '../ui/messages.js';
+import { askConfirm } from '../ui/modals.js';
 import { showProgress, updateProgress, hideProgress } from '../ui/progress.js';
 import { ensureFreshBatchAuth } from './download-batch.js';
 import { EXPORT_DOWNLOAD_PACING_MS, fetchExportResponse, triggerNativeExportDownload } from './export.js';
@@ -55,7 +56,7 @@ export interface ExportBatchEnvironment {
   triggerNative: (fileId: string) => void;
   ensureAuth: () => Promise<void>;
   sleep: (ms: number) => Promise<void>;
-  confirm: (message: string) => boolean;
+  confirm: (message: string) => boolean | Promise<boolean>;
   onProgress: (message: string) => void;
   abortController: AbortController;
 }
@@ -164,7 +165,7 @@ export async function runExportBatch(
     return result;
   }
   if (targets.length >= EXPORT_CONFIRM_THRESHOLD) {
-    const proceed = env.confirm(
+    const proceed = await env.confirm(
       `Export ${targets.length} encrypted backup bundles? Each bundle is the full stored object, ` +
         'which is larger than the original file because it includes padding.',
     );
@@ -266,7 +267,7 @@ export async function runExportBatch(
 
   let failures = await runPass(targets);
   if (failures.length > 0 && result.skipped.length === 0 && !signal.aborted) {
-    const retry = env.confirm(`${failures.length} export(s) failed. Retry them once?`);
+    const retry = await env.confirm(`${failures.length} export(s) failed. Retry them once?`);
     if (retry) {
       const failedIds = new Set(failures.map((f) => f.fileId));
       failures = await runPass(targets.filter((t) => failedIds.has(t.file_id)));
@@ -310,7 +311,14 @@ export async function exportSelectedFiles(entries: readonly ExportBatchTarget[])
     triggerNative: triggerNativeExportDownload,
     ensureAuth: ensureFreshBatchAuth,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    confirm: (message) => window.confirm(message),
+    confirm: (message) => {
+      const retry = /^\d+ export/.test(message);
+      return askConfirm({
+        title: retry ? 'Retry exports' : 'Export backups',
+        confirmText: retry ? 'Retry' : 'Export',
+        message,
+      });
+    },
     onProgress: (message) => {
       if (!progressShown) {
         progressShown = true;

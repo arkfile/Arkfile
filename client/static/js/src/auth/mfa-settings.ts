@@ -3,6 +3,7 @@
  */
 
 import { showError, showSuccess } from '../ui/messages.js';
+import { askConfirm } from '../ui/modals.js';
 import { authenticatedFetch, clearAllSessionData, csrfHeader } from '../utils/auth.js';
 import { showMFAMethodPicker } from './mfa-method.js';
 import { handleTOTPSetupFlow } from './totp-setup.js';
@@ -54,7 +55,12 @@ function renderCredentialList(container: HTMLElement, credentials: MFACredential
   container.querySelectorAll('.mfa-remove-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = (btn as HTMLElement).dataset.id;
-      if (!id || !confirm('Remove this second factor? You will be signed out on all devices.')) {
+      if (!id || !(await askConfirm({
+        title: 'Remove second factor',
+        danger: true,
+        confirmText: 'Remove',
+        message: 'Remove this second factor? You will be signed out on all devices.',
+      }))) {
         return;
       }
       const response = await authenticatedFetch(`/api/mfa/credentials/${encodeURIComponent(id)}`, {
@@ -123,7 +129,11 @@ export function wireMFASettingsPanel(): void {
   });
 
   document.getElementById('mfa-regenerate-backup-btn')?.addEventListener('click', async () => {
-    if (!confirm('Generate a new set of backup codes? Old unused codes will stop working immediately.')) {
+    if (!(await askConfirm({
+      title: 'Regenerate backup codes',
+      confirmText: 'Generate',
+      message: 'Generate a new set of backup codes? Old unused codes will stop working immediately.',
+    }))) {
       return;
     }
     const response = await authenticatedFetch('/api/mfa/backup-codes/regenerate', {

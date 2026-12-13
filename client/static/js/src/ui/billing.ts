@@ -32,6 +32,7 @@ import { authenticatedFetch, refreshToken, isAuthenticated, validateToken } from
 import { formatBytes } from '../utils/format.js';
 import { closeNavInlinePanelsExcept } from './sections.js';
 import { ensurePasswordModalStyles } from './password-modal.js';
+import { showDismissDialog } from './modals.js';
 
 /** Toggle the billing panel visibility, loading data on open. */
 export async function toggleBillingPanel(): Promise<void> {
@@ -257,7 +258,7 @@ async function startSubscriptionCheckout(planId: string): Promise<void> {
     body: JSON.stringify({ plan_id: planId }),
   });
   if (!resp.ok) {
-    alert('Could not start checkout.');
+    showDismissDialog('Checkout', 'Could not start checkout.');
     return;
   }
   const body = await resp.json();
@@ -268,7 +269,7 @@ async function startSubscriptionCheckout(planId: string): Promise<void> {
 async function openSubscriptionPortal(): Promise<void> {
   const resp = await authenticatedFetch('/api/subscriptions/portal', { method: 'POST' });
   if (!resp.ok) {
-    alert('Could not open billing portal.');
+    showDismissDialog('Billing', 'Could not open billing portal.');
     return;
   }
   const body = await resp.json();

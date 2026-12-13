@@ -10,6 +10,7 @@
 
 import { authenticatedFetch, getUsernameFromToken, getCurrentUser, fetchAdminContacts } from '../utils/auth';
 import { showError, showSuccess } from '../ui/messages';
+import { askConfirm } from '../ui/modals';
 import { downloadFile } from './download';
 import { shareFile } from './share';
 import { debugLog } from '../utils/debug-log.js';
@@ -1137,12 +1138,14 @@ async function fetchAdminContactForStorage(): Promise<void> {
 
 async function confirmAndDeleteFile(fileId: string, filename: string): Promise<void> {
   const displayName = filename === '[Encrypted]' ? fileId : filename;
-  const confirmed = window.confirm(
-    `Are you sure you want to permanently delete "${displayName}"?\n\n` +
-    `This action cannot be undone.\n\n` +
-    `Consider using "Export Backup" first to save an offline-decryptable ` +
-    `copy (.arkbackup) before deleting, if this file is important.`
-  );
+  const confirmed = await askConfirm({
+    title: 'Delete file',
+    danger: true,
+    confirmText: 'Delete',
+    message:
+      `Permanently delete "${displayName}"? This cannot be undone. ` +
+      'Export Backup first if you want an offline copy (.arkbackup).',
+  });
 
   if (!confirmed) return;
 

@@ -387,3 +387,78 @@ export function showModal(options: ModalOptions): HTMLElement {
   return ModalManager.createModal(options);
 }
 
+/** One-button notice. Close, Escape, and the backdrop all dismiss it. */
+export function showDismissDialog(title: string, message: string): void {
+  const modal = ModalManager.createModal({
+    title,
+    message,
+    allowClose: true,
+    buttons: [{
+      text: 'Close',
+      variant: 'primary',
+      loading: false,
+      action: () => {},
+    }],
+  });
+  modal.style.zIndex = '11000';
+}
+
+/**
+ * Confirm or cancel. Resolves false when the user cancels, presses Escape,
+ * or clicks the backdrop.
+ */
+export function askConfirm(options: {
+  title: string;
+  message: string;
+  confirmText?: string;
+  cancelText?: string;
+  danger?: boolean;
+}): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const modal = ModalManager.createModal({
+      title: options.title,
+      message: options.message,
+      allowClose: true,
+      buttons: [
+        {
+          text: options.confirmText || 'Confirm',
+          variant: options.danger ? 'danger' : 'primary',
+          loading: false,
+          action: () => finish(true),
+        },
+        {
+          text: options.cancelText || 'Cancel',
+          variant: 'secondary',
+          loading: false,
+          action: () => {
+            finish(false);
+            ModalManager.closeModal(modal);
+          },
+        },
+      ],
+    });
+    modal.style.zIndex = '11000';
+    modal.onclick = (e) => {
+      if (e.target === modal) {
+        finish(false);
+        ModalManager.closeModal(modal);
+      }
+    };
+    const previous = (modal as HTMLElement & { _escapeHandler?: (e: KeyboardEvent) => void })._escapeHandler;
+    if (previous) document.removeEventListener('keydown', previous);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      finish(false);
+      ModalManager.closeModal(modal);
+    };
+    document.addEventListener('keydown', onKey);
+    (modal as HTMLElement & { _escapeHandler?: (e: KeyboardEvent) => void })._escapeHandler = onKey;
+  });
+}
+

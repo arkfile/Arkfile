@@ -20,6 +20,11 @@ Left in place for `devtestuser55`, who is expected to be deleted after this audi
 
 The three original duck files and their three original shares were not revoked or deleted.
 
+A later Chrome pass added two more records on the same account:
+
+- File `arkfile-browser-pass-upload.txt` (a short text file, well under 5 MB).
+- One share created while checking the Create Share progress card. The share password is `BrowserPassShare55xx`. The share URL was not recorded.
+
 ## Homepage and login
 
 The marketing page fits. Register and Login are full width of the content column and 41px tall. Footer links (FAQ, Terms, Privacy, View Code) are 17px tall at 13.6px type, which is a small tap target.
@@ -91,3 +96,45 @@ These items are implemented in the website. The notes above are the audit that l
 5. Raise the smallest targets: tag chips, hash Copy, footer links, and the 13px checkboxes and radios. Full-width primary buttons on the login, unlock, and upload forms would match the contact panel.
 6. Revisit nested scrolling. On a phone, `#filesList` and `#sharesList` force a second scroll after a long upload form. Putting the file list above the upload form, or letting the lists grow with the page, would remove that.
 7. Let the prefilled share-verify digest wrap or use a smaller monospace size so the full hash is visible without an inner horizontal scroll.
+
+## Recheck after deploy
+
+The items in Suggested order are in the deployed test site. A later pass signed in as `devtestuser55` in fresh Chrome, Firefox, and WebKit sessions, at 390 by 844 and at 1280 by 900. Safari is not installed on the test machine, so WebKit 26.5 stood in for it. These are desktop engines with a narrow window, not Firefox for Android.
+
+Confirmed in all three engines:
+
+- The homepage footer line `Arkfile Server: test.arkfile.net -- Commit: f06d029` is fully on screen at phone width on the first load, with about 80px of footer padding under it. Desktop keeps the normal 32px footer padding, and the same line is fully visible there too. No horizontal overflow at either width.
+- Login fills the form width. The TOTP re-enroll label wraps (`white-space: normal`, 289 by 48, scroll width equal to the button). The Cache Account Key dialog opens with no progress card under it.
+- At 390px the file list is above the upload form, both lists grow with the page (`overflow: visible`, `max-height: none`), Delete is coral (`rgb(224, 92, 92)`), Metadata / Edit Tags / Export Backup sit inside a closed More control, and a share card orders Revoke before Details. Copy is a full-width button under the share URL. The password hint stays hidden while the account password is selected.
+- At 1280px those three file buttons are on the row, share details are expanded without a disclosure, and the Copy button's vertical midpoint matches the share URL field.
+
+Confirmed in Chrome only:
+
+- Create Share keeps the dialog up, shows `Creating Share` / `Deriving the share key. This may take a few seconds.`, disables Cancel while that runs, and then opens the share URL dialog.
+- Download of `mobile-audit.txt` completed with no browser download failure. The saved file was 20 bytes. This was a desktop Chrome download, not Firefox for Android's download manager.
+- The existing share `https://test.arkfile.net/shared/WJcWNnNcQSut-svMMtKNPvDrxicKws2LFMbhvS4V3aw` unlocked without still saying the file was locked, and Download was on the page.
+- Billing, Security Settings, Verify File, and Contact Info opened at desktop width. Contact Delete and the security panel's destructive button are coral. None of those panels overflowed sideways. Their close controls measured 51 by 23 at 1280px, which is the desktop size. They were not measured again at 390px.
+
+## Dialog and TOTP changes
+
+A wrong TOTP code is no longer reported as an expired session. `handlers/auth.go` returns 401 for both `Invalid TOTP code` and a dead login session. `client/static/js/src/auth/totp.ts` now reads the message. `Invalid TOTP code` and `Invalid backup code` stay on the TOTP dialog. Any other 401 still clears the session and returns to login. The same split applies to TOTP setup completion.
+
+Per-file Export Backup shows the progress card while the session is checked and the download is started, then a success notice that the browser is saving the `.arkbackup` file. A session failure or an export error opens a Close dialog instead of `alert()`.
+
+Browser `alert()` and `confirm()` dialogs in the web app now use the same styled modal (`showDismissDialog` for a notice, `askConfirm` for a choice):
+
+- Checkout and the billing portal, when they cannot start (`client/static/js/src/ui/billing.ts`).
+- Delete file (`client/static/js/src/files/list.ts`). Confirm is Delete, and it is coral.
+- Revoke share (`client/static/js/src/shares/share-list.ts`). Confirm is Revoke, and it is coral.
+- Delete contact information, including the pending-approval form (`client/static/js/src/ui/contact-info.ts`). Confirm is Delete, and it is coral.
+- Remove a second factor, and regenerate backup codes (`client/static/js/src/auth/mfa-settings.ts`). Remove is coral.
+- Retry failed downloads (`client/static/js/src/files/download-batch.ts`).
+- Confirm a large export, and retry failed exports (`client/static/js/src/files/export-batch.ts`).
+
+Cancel, Escape, and the backdrop all decline a confirmation. The narrow file-card Delete button stays one grid cell wide, the same width as Download and Share.
+
+## Still worth doing
+
+Firefox for Android still needs a pass on a real phone. Desktop Firefox does not show the Android download manager's `Download failed` notice, and it does not ask for the microphone when a file input opens. Those two reports came from Firefox on Android. The plaintext `Content-Length` fix is deployed, and desktop Chrome accepted a download, but that does not prove the Android notice is gone. Denying the microphone prompt should still open the file picker. Arkfile does not request the microphone.
+
+Billing, Security Settings, Verify File, and Contact Info still need the phone-width close-control and last-line check. The Create Share dialog was not opened on a short window (around 667px tall), which was the size that looked likely to push the footer buttons off screen before the dialog could scroll.

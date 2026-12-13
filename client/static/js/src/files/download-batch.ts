@@ -21,6 +21,7 @@ import {
 import { getAccountKey } from '../crypto/metadata-helpers.js';
 import { secureWipe } from '../crypto/primitives.js';
 import { showError, showSuccess, showWarning } from '../ui/messages.js';
+import { askConfirm } from '../ui/modals.js';
 import { showProgress, updateProgress, hideProgress } from '../ui/progress.js';
 import { showPasswordPrompt, hidePasswordPrompt } from '../ui/password-modal.js';
 import { downloadFile } from './download.js';
@@ -104,7 +105,7 @@ export interface BatchDownloadEnvironment {
     signal: AbortSignal,
   ) => Promise<CustomPasswordPromptResult>;
   ensureAuth: () => Promise<void>;
-  confirmRetry: (failedCount: number, round: number) => boolean;
+  confirmRetry: (failedCount: number, round: number) => boolean | Promise<boolean>;
   onRoundStart: (round: number, remaining: number, cancel: () => void) => void;
   onProgress: (message: string) => void;
   onRoundEnd: (summary: BatchDownloadRoundSummary) => void;
@@ -466,7 +467,7 @@ export async function runDownloadBatch(
       break;
     }
 
-    if (!env.confirmRetry(pending.length, round)) {
+    if (!(await env.confirmRetry(pending.length, round))) {
       break;
     }
   }
@@ -536,7 +537,11 @@ function browserBatchEnvironment(): BatchDownloadEnvironment {
     promptCustomPassword: promptCustomPasswordWithTimeout,
     ensureAuth: ensureFreshBatchAuth,
     confirmRetry: (failedCount, round) =>
-      window.confirm(`${failedCount} file(s) failed in round ${round}. Retry failed downloads?`),
+      askConfirm({
+        title: 'Retry downloads',
+        confirmText: 'Retry',
+        message: `${failedCount} file(s) failed in round ${round}. Retry the failed downloads?`,
+      }),
     onRoundStart: (round, remaining, cancel) => {
       showProgress({
         title: `Downloading files (round ${round})`,

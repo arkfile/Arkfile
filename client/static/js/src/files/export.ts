@@ -6,6 +6,9 @@
 // buffers a bundle in memory.
 
 import { ensureFreshBatchAuth } from './download-batch';
+import { showSuccess } from '../ui/messages';
+import { showDismissDialog } from '../ui/modals';
+import { hideProgress, showProgress } from '../ui/progress';
 
 /** Delay between native export downloads so the browser can hand each to its download manager. */
 export const EXPORT_DOWNLOAD_PACING_MS = 250;
@@ -43,16 +46,30 @@ export function fetchExportResponse(fileId: string, signal?: AbortSignal): Promi
 
 /** Per-row Export Backup: refresh the session, then start a native download. */
 export async function exportBackup(fileId: string): Promise<void> {
+  showProgress({
+    title: 'Exporting Backup',
+    message: 'Checking your session...',
+    indeterminate: true,
+  });
   try {
     await ensureFreshBatchAuth();
   } catch {
-    alert('Export failed: your session has expired. Please log in again.');
+    hideProgress();
+    showDismissDialog('Export failed', 'Your session has expired. Please log in again.');
     return;
   }
   try {
+    showProgress({
+      title: 'Exporting Backup',
+      message: 'Starting the backup download...',
+      indeterminate: true,
+    });
     triggerNativeExportDownload(fileId);
+    hideProgress();
+    showSuccess('Backup download started. Your browser will save the .arkbackup file.');
   } catch (error) {
+    hideProgress();
     console.error('Export error:', error);
-    alert('An error occurred during export.');
+    showDismissDialog('Export failed', 'An error occurred during export.');
   }
 }
