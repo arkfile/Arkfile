@@ -131,7 +131,16 @@ Browser `alert()` and `confirm()` dialogs in the web app now use the same styled
 - Retry failed downloads (`client/static/js/src/files/download-batch.ts`).
 - Confirm a large export, and retry failed exports (`client/static/js/src/files/export-batch.ts`).
 
-Cancel, Escape, and the backdrop all decline a confirmation. The narrow file-card Delete button stays one grid cell wide, the same width as Download and Share.
+Cancel, Escape, and the backdrop all decline a confirmation, and `ModalManager.closeAllModals()` also resolves any open confirmation as declined. The narrow file-card Delete button stays one grid cell wide, the same width as Download and Share.
+
+Additional frontend fixes from the code review:
+
+- Regenerating backup codes in Security Settings (`client/static/js/src/auth/mfa-settings.ts`) now displays the newly generated codes in a modal with a Download Backup Codes button instead of discarding them behind a toast.
+- The Recommended TOTP Apps modal (`client/static/js/src/ui/modals.ts`) now wires its Close button against the modal element itself (instead of querying the document before append) and replaces its inline `onmouseover`/`onmouseout` attributes with a CSS class.
+- `deriveKeyArgon2id` (`client/static/js/src/crypto/primitives.ts`) yields one paint frame (raced with a 50 ms fallback timer for background tabs) before running synchronous Argon2id so progress cards and disabled button labels actually render before the main thread blocks.
+- The share recipient Unlock File button (`client/static/js/src/shares/share-access.ts`) disables while unlocking and guards against double submission, re-enabling on wrong password or transient failure and staying disabled on permanent 403/404.
+- The File Metadata modal (`client/static/js/src/files/list.ts`) removes its `keydown` listener on Close button and backdrop clicks, not only on Escape.
+- `scripts/testing/e2e-playwright.ts` now confirms file deletion, share revocation, and contact info deletion through `[data-testid="confirm-modal"]` instead of native browser `dialog` events.
 
 ## Still worth doing
 

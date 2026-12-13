@@ -679,18 +679,16 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     await expect(deleteBtn).toBeVisible({ timeout: 5_000 });
     logStep('file-deletion', 'Delete button found on file item');
 
-    // Click Delete and accept the confirmation dialog
-    sharedPage.on('dialog', async (dialog) => {
-      if (dialog.type() === 'confirm') {
-        const msg = dialog.message();
-        logStep('file-deletion', `Confirmation dialog: "${msg.substring(0, 80)}..."`);
-        expect(msg).toContain('Export Backup');
-        await dialog.accept();
-      }
-    });
-
+    // Click Delete and accept the styled confirmation modal
     logStep('file-deletion', 'Clicking Delete button...');
     await deleteBtn.click();
+
+    const confirmModal = sharedPage.locator('[data-testid="confirm-modal"]');
+    await expect(confirmModal).toBeVisible({ timeout: 5_000 });
+    const msg = await confirmModal.innerText();
+    logStep('file-deletion', `Confirmation modal: "${msg.replace(/\s+/g, ' ').substring(0, 80)}..."`);
+    expect(msg).toContain('Export Backup');
+    await confirmModal.locator('[data-testid="confirm-modal-confirm"]').click();
 
     // Wait for file to disappear from the list (loadFiles re-renders after deletion)
     await sharedPage.waitForFunction(
@@ -704,8 +702,6 @@ test.describe.serial('Arkfile Playwright E2E', () => {
       deleteFileName,
       { timeout: 15_000 },
     );
-
-    sharedPage.removeAllListeners('dialog');
 
     // Verify file is truly gone
     const stillExists = await fileExistsInList(sharedPage, deleteFileName);
@@ -1471,16 +1467,15 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     await expect(shareAItem).toBeVisible({ timeout: 10_000 });
 
     logStep('share-revoke', 'Revoking Share A...');
-    sharedPage.on('dialog', async (dialog) => {
-      if (dialog.type() === 'confirm') await dialog.accept();
-    });
-
     await shareAItem.locator('.btn-revoke').click();
+
+    const revokeConfirm = sharedPage.locator('[data-testid="confirm-modal"]');
+    await expect(revokeConfirm).toBeVisible({ timeout: 5_000 });
+    await revokeConfirm.locator('[data-testid="confirm-modal-confirm"]').click();
 
     await expect(shareAItem.locator('[data-testid="share-status-revoked"]')).toBeVisible({ timeout: 15_000 });
 
     console.log('[OK] Share A revoked successfully');
-    sharedPage.removeAllListeners('dialog');
 
     // ---- Contact Info Lifecycle Tests (within current logged-in session) ----
     logStep('share-revoke', 'Contact Info: Navigating to app...');
@@ -1502,14 +1497,14 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     if (preExistingContactInfo.data?.has_contact_info) {
       const preExistingName = preExistingContactInfo.data.contact_info?.display_name || '';
       logStep('share-revoke', `Contact Info: Found pre-existing data (display_name="${preExistingName}"), deleting first...`);
-      sharedPage.once('dialog', async (dialog) => {
-        await dialog.accept();
-      });
       const deleteResponsePromise = sharedPage.waitForResponse((response) =>
         response.url().endsWith('/api/user/contact-info')
         && response.request().method() === 'DELETE'
       );
       await sharedPage.click('#delete-contact-info-btn');
+      const preDeleteConfirm = sharedPage.locator('[data-testid="confirm-modal"]');
+      await expect(preDeleteConfirm).toBeVisible({ timeout: 5_000 });
+      await preDeleteConfirm.locator('[data-testid="confirm-modal-confirm"]').click();
       const deleteResponse = await deleteResponsePromise;
       expect(deleteResponse.ok()).toBe(true);
     }
@@ -1576,12 +1571,16 @@ test.describe.serial('Arkfile Playwright E2E', () => {
 
     // Delete contact info
     logStep('share-revoke', 'Contact Info: Deleting...');
-    sharedPage.on('dialog', async (dialog) => {
-      await dialog.accept();
-    });
+    const contactDeleteResp = sharedPage.waitForResponse((response) =>
+      response.url().endsWith('/api/user/contact-info')
+      && response.request().method() === 'DELETE'
+    );
     await sharedPage.click('#delete-contact-info-btn');
-    await sharedPage.waitForTimeout(1_000);
-    sharedPage.removeAllListeners('dialog');
+    const contactDeleteConfirm = sharedPage.locator('[data-testid="confirm-modal"]');
+    await expect(contactDeleteConfirm).toBeVisible({ timeout: 5_000 });
+    await contactDeleteConfirm.locator('[data-testid="confirm-modal-confirm"]').click();
+    const deleteResp = await contactDeleteResp;
+    expect(deleteResp.ok()).toBe(true);
 
     // Verify deletion via API
     const ciData3 = await sharedPage.evaluate(async () => {

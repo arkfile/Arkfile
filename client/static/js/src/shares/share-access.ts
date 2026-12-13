@@ -77,6 +77,7 @@ export class ShareAccessUI {
   private ticketHolder: ShareTicketHolder | null = null;
   /** Expected SHA-256 from decrypted share envelope metadata (when present). */
   private expectedSha256: string | undefined;
+  private unlocking = false;
 
   constructor(containerId: string, shareId: string) {
     this.containerId = containerId;
@@ -214,7 +215,10 @@ export class ShareAccessUI {
   }
 
   private async handleUnlock(): Promise<void> {
+    if (this.unlocking) return;
+
     const passwordInput = document.getElementById('sharePassword') as HTMLInputElement;
+    const unlockBtn = document.getElementById('shareUnlockBtn') as HTMLButtonElement | null;
     const password = passwordInput.value;
     const statusDiv = document.getElementById('shareStatus');
     
@@ -222,6 +226,15 @@ export class ShareAccessUI {
       showError('Please enter the password');
       return;
     }
+
+    this.unlocking = true;
+    let permanentlyInvalid = false;
+    const originalBtnText = unlockBtn?.textContent || 'Unlock File';
+    if (unlockBtn) {
+      unlockBtn.disabled = true;
+      unlockBtn.textContent = 'Unlocking...';
+    }
+    passwordInput.disabled = true;
 
     // Show the progress message immediately when unlock starts.
     //
@@ -271,7 +284,7 @@ export class ShareAccessUI {
             }
             // Disable the password form - retrying will not help
             passwordInput.value = '';
-            const unlockBtn = document.getElementById('shareUnlockBtn') as HTMLButtonElement | null;
+            permanentlyInvalid = true;
             if (unlockBtn) unlockBtn.disabled = true;
             return;
           }
@@ -324,6 +337,13 @@ export class ShareAccessUI {
         statusDiv.textContent = 'Incorrect password.';
         statusDiv.className = 'error-message';
       }
+    } finally {
+      this.unlocking = false;
+      if (unlockBtn) {
+        unlockBtn.textContent = originalBtnText;
+        unlockBtn.disabled = permanentlyInvalid;
+      }
+      passwordInput.disabled = permanentlyInvalid;
     }
   }
 

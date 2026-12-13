@@ -234,9 +234,15 @@ export class ModalManager {
   public static closeModal(modal: HTMLElement): void {
     if (this.activeModals.has(modal)) {
       this.activeModals.delete(modal);
-      const handler = (modal as HTMLElement & { _escapeHandler?: (e: KeyboardEvent) => void })._escapeHandler;
-      if (handler) {
-        document.removeEventListener('keydown', handler);
+      const tagged = modal as HTMLElement & {
+        _escapeHandler?: (e: KeyboardEvent) => void;
+        _onClose?: () => void;
+      };
+      if (tagged._escapeHandler) {
+        document.removeEventListener('keydown', tagged._escapeHandler);
+      }
+      if (tagged._onClose) {
+        tagged._onClose();
       }
       modal.remove();
     }
@@ -244,9 +250,15 @@ export class ModalManager {
 
   public static closeAllModals(): void {
     this.activeModals.forEach(modal => {
-      const handler = (modal as HTMLElement & { _escapeHandler?: (e: KeyboardEvent) => void })._escapeHandler;
-      if (handler) {
-        document.removeEventListener('keydown', handler);
+      const tagged = modal as HTMLElement & {
+        _escapeHandler?: (e: KeyboardEvent) => void;
+        _onClose?: () => void;
+      };
+      if (tagged._escapeHandler) {
+        document.removeEventListener('keydown', tagged._escapeHandler);
+      }
+      if (tagged._onClose) {
+        tagged._onClose();
       }
       modal.remove();
     });
@@ -307,6 +319,28 @@ export function showTOTPAppsModal(): HTMLElement {
     ]
   };
 
+  if (!document.getElementById('modal-totp-apps-styles')) {
+    const style = document.createElement('style');
+    style.id = 'modal-totp-apps-styles';
+    style.textContent = `
+      .totp-app-link {
+        color: var(--current-2);
+        text-decoration: none;
+        font-size: 12px;
+        padding: 4px 8px;
+        border: 1px solid var(--current-2);
+        border-radius: 3px;
+        margin-left: 10px;
+        white-space: nowrap;
+      }
+      .totp-app-link:hover {
+        background-color: var(--current-2);
+        color: var(--salt);
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
   const createAppsList = (apps: any[], emoji: string, title: string) => {
     return `
       <div style="margin-bottom: 20px;">
@@ -323,17 +357,7 @@ export function showTOTPAppsModal(): HTMLElement {
                   ${app.desc}
                 </div>
               </div>
-              <a href="${app.url}" target="_blank" rel="noopener" style="
-                color: var(--current-2);
-                text-decoration: none;
-                font-size: 12px;
-                padding: 4px 8px;
-                border: 1px solid var(--current-2);
-                border-radius: 3px;
-                margin-left: 10px;
-                white-space: nowrap;
-              " onmouseover="this.style.backgroundColor='var(--current-2)'; this.style.color='var(--salt)';" 
-                 onmouseout="this.style.backgroundColor='transparent'; this.style.color='var(--current-2)';">
+              <a href="${app.url}" target="_blank" rel="noopener" class="totp-app-link">
                 View →
               </a>
             </div>
@@ -368,7 +392,7 @@ export function showTOTPAppsModal(): HTMLElement {
   };
   document.addEventListener('keydown', onKey);
 
-  document.getElementById('totp-apps-close-btn')?.addEventListener('click', closeAppsModal);
+  modal.querySelector('#totp-apps-close-btn')?.addEventListener('click', closeAppsModal);
 
   // Close modal when clicking outside
   modal.onclick = (e) => {
@@ -400,12 +424,13 @@ export function showDismissDialog(title: string, message: string): void {
       action: () => {},
     }],
   });
+  modal.setAttribute('data-testid', 'dismiss-modal');
   modal.style.zIndex = '11000';
 }
 
 /**
  * Confirm or cancel. Resolves false when the user cancels, presses Escape,
- * or clicks the backdrop.
+ * clicks the backdrop, or another flow closes all modals.
  */
 export function askConfirm(options: {
   title: string;
@@ -443,10 +468,14 @@ export function askConfirm(options: {
         },
       ],
     });
+    modal.setAttribute('data-testid', 'confirm-modal');
+    const buttons = modal.querySelectorAll('button');
+    buttons[0]?.setAttribute('data-testid', 'confirm-modal-confirm');
+    buttons[1]?.setAttribute('data-testid', 'confirm-modal-cancel');
     modal.style.zIndex = '11000';
+    (modal as HTMLElement & { _onClose?: () => void })._onClose = () => finish(false);
     modal.onclick = (e) => {
       if (e.target === modal) {
-        finish(false);
         ModalManager.closeModal(modal);
       }
     };
@@ -454,7 +483,6 @@ export function askConfirm(options: {
     if (previous) document.removeEventListener('keydown', previous);
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      finish(false);
       ModalManager.closeModal(modal);
     };
     document.addEventListener('keydown', onKey);

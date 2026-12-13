@@ -48,7 +48,7 @@ export function fetchExportResponse(fileId: string, signal?: AbortSignal): Promi
 export async function exportBackup(fileId: string): Promise<void> {
   showProgress({
     title: 'Exporting Backup',
-    message: 'Checking your session...',
+    message: 'Preparing backup download...',
     indeterminate: true,
   });
   try {
@@ -59,11 +59,6 @@ export async function exportBackup(fileId: string): Promise<void> {
     return;
   }
   try {
-    showProgress({
-      title: 'Exporting Backup',
-      message: 'Starting the backup download...',
-      indeterminate: true,
-    });
     triggerNativeExportDownload(fileId);
     hideProgress();
     showSuccess('Backup download started. Your browser will save the .arkbackup file.');

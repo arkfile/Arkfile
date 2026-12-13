@@ -1222,15 +1222,26 @@ function showMetadataModal(file: DecryptedFileEntry): void {
   }
   modal.appendChild(makeRow('File ID', file.file_id, true, true));
 
+  const close = () => {
+    document.removeEventListener('keydown', handleKey);
+    if (document.body.contains(overlay)) {
+      document.body.removeChild(overlay);
+    }
+  };
+
+  const handleKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      close();
+    }
+  };
+
   const closeSection = document.createElement('div');
   closeSection.className = 'metadata-modal-close';
 
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.textContent = 'Close';
-  closeBtn.addEventListener('click', () => {
-    document.body.removeChild(overlay);
-  });
+  closeBtn.addEventListener('click', close);
   closeSection.appendChild(closeBtn);
   modal.appendChild(closeSection);
 
@@ -1239,19 +1250,10 @@ function showMetadataModal(file: DecryptedFileEntry): void {
   // Close on backdrop click
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) {
-      document.body.removeChild(overlay);
+      close();
     }
   });
 
-  // Close on Escape key
-  const handleKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      if (document.body.contains(overlay)) {
-        document.body.removeChild(overlay);
-      }
-      document.removeEventListener('keydown', handleKey);
-    }
-  };
   document.addEventListener('keydown', handleKey);
 
   document.body.appendChild(overlay);

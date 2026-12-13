@@ -10,54 +10,113 @@
 import './setup';
 import { describe, test, expect, beforeEach, beforeAll, afterAll } from 'bun:test';
 
-interface FakeAnchor {
+interface FakeElement {
   tagName: string;
+  id: string;
+  className: string;
+  textContent: string;
   href: string;
   download: string;
   rel: string;
-  style: { display: string };
+  type: string;
+  disabled: boolean;
+  style: Record<string, string>;
+  attributes: Record<string, string>;
+  children: FakeElement[];
+  classList: { add(c: string): void; remove(c: string): void; contains(c: string): boolean };
   clicked: number;
   removed: boolean;
+  onclick: ((e: unknown) => void) | null;
+  appendChild(child: FakeElement): FakeElement;
+  setAttribute(name: string, value: string): void;
+  getAttribute(name: string): string | null;
+  querySelector(selector: string): FakeElement | null;
+  querySelectorAll(selector: string): FakeElement[];
+  addEventListener(event: string, fn: (e: unknown) => void): void;
   click(): void;
   remove(): void;
 }
 
-const createdAnchors: FakeAnchor[] = [];
+const createdAnchors: FakeElement[] = [];
+const appendedNodes: FakeElement[] = [];
 let cookieValue = '__Host-arkfile-csrf=csrf-test';
 let navigatedTo = '';
+
+function makeFakeElement(tag: string): FakeElement {
+  const classes = new Set<string>();
+  const el: FakeElement = {
+    tagName: tag.toUpperCase(),
+    id: '',
+    className: '',
+    textContent: '',
+    href: '',
+    download: '',
+    rel: '',
+    type: '',
+    disabled: false,
+    style: { display: '', setProperty() {} } as unknown as Record<string, string>,
+    attributes: {},
+    children: [],
+    classList: {
+      add(c: string) { classes.add(c); },
+      remove(c: string) { classes.delete(c); },
+      contains(c: string) { return classes.has(c); },
+    },
+    clicked: 0,
+    removed: false,
+    onclick: null,
+    appendChild(child: FakeElement) {
+      this.children.push(child);
+      return child;
+    },
+    setAttribute(name: string, value: string) {
+      this.attributes[name] = value;
+    },
+    getAttribute(name: string) {
+      return this.attributes[name] ?? null;
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+    click() {
+      this.clicked += 1;
+    },
+    remove() {
+      this.removed = true;
+    },
+  };
+  return el;
+}
+
+function collectText(node: FakeElement): string {
+  return [node.textContent, ...node.children.map(collectText)].filter(Boolean).join(' ');
+}
 
 const fakeDocument = {
   get cookie() {
     return cookieValue;
   },
-  createElement(tag: string): FakeAnchor {
-    if (tag !== 'a') throw new Error(`only <a> expected, got <${tag}>`);
-    const anchor: FakeAnchor = {
-      tagName: 'A',
-      href: '',
-      download: '',
-      rel: '',
-      style: { display: '' },
-      clicked: 0,
-      removed: false,
-      click() {
-        this.clicked += 1;
-      },
-      remove() {
-        this.removed = true;
-      },
-    };
-    createdAnchors.push(anchor);
-    return anchor;
+  createElement(tag: string): FakeElement {
+    const el = makeFakeElement(tag);
+    if (tag === 'a') createdAnchors.push(el);
+    return el;
+  },
+  getElementById() { return null; },
+  querySelector() { return null; },
+  addEventListener() {},
+  removeEventListener() {},
+  head: {
+    appendChild(node: FakeElement) { return node; },
   },
   body: {
-    appendChild(_node: unknown) {
-      return _node;
+    appendChild(node: FakeElement) {
+      appendedNodes.push(node);
+      return node;
     },
   },
 };
 
-let lastAlert = '';
+let alertCalls = 0;
 let fetchCalls: { url: string; options: any }[] = [];
 let refreshOk = true;
 
@@ -66,6 +125,7 @@ const saved = {
   document: g.document,
   alert: g.alert,
   fetch: g.fetch,
+  requestAnimationFrame: g.requestAnimationFrame,
   location: Object.getOwnPropertyDescriptor(g.window, 'location'),
 };
 
@@ -74,8 +134,12 @@ import { exportBackup, exportUrl, EXPORT_DOWNLOAD_PACING_MS } from '../files/exp
 describe('exportBackup', () => {
   beforeAll(() => {
     g.document = fakeDocument;
-    g.alert = (msg: string) => {
-      lastAlert = msg;
+    g.alert = () => {
+      alertCalls += 1;
+    };
+    g.requestAnimationFrame = (cb: () => void) => {
+      cb();
+      return 0;
     };
     g.fetch = async (url: string, options?: any) => {
       fetchCalls.push({ url, options });
@@ -99,14 +163,17 @@ describe('exportBackup', () => {
     else g.document = saved.document;
     g.alert = saved.alert;
     g.fetch = saved.fetch;
+    if (saved.requestAnimationFrame === undefined) delete g.requestAnimationFrame;
+    else g.requestAnimationFrame = saved.requestAnimationFrame;
     if (saved.location) Object.defineProperty(g.window, 'location', saved.location);
     else delete g.window.location;
   });
 
   beforeEach(() => {
     createdAnchors.length = 0;
+    appendedNodes.length = 0;
     fetchCalls = [];
-    lastAlert = '';
+    alertCalls = 0;
     navigatedTo = '';
     refreshOk = true;
     cookieValue = '__Host-arkfile-csrf=csrf-test';
@@ -124,6 +191,8 @@ describe('exportBackup', () => {
     expect(anchor.clicked).toBe(1);
     expect(anchor.removed).toBe(true);
     expect(navigatedTo).toBe('');
+    expect(alertCalls).toBe(0);
+    expect(appendedNodes.find((n) => n.attributes['data-testid'] === 'dismiss-modal')).toBeUndefined();
     for (const call of fetchCalls) {
       expect(call.url).not.toContain('export-token');
     }
@@ -138,7 +207,10 @@ describe('exportBackup', () => {
     cookieValue = '';
     await exportBackup('file-no-session');
     expect(createdAnchors.length).toBe(0);
-    expect(lastAlert).toContain('session has expired');
+    expect(alertCalls).toBe(0);
+    const dismissModal = appendedNodes.find((n) => n.attributes['data-testid'] === 'dismiss-modal');
+    expect(dismissModal).toBeDefined();
+    expect(collectText(dismissModal!)).toContain('session has expired');
   });
 
   test('encodes the file id in the export URL', () => {

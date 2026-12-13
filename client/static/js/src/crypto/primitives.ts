@@ -110,6 +110,32 @@ export function hashString(data: string): Uint8Array {
  * It uses deterministic parameters to ensure the same password + salt
  * always produces the same key.
  */
+/**
+ * Yield one paint frame before synchronous Argon2id runs on the main thread,
+ * so progress modals and disabled buttons actually render before the event
+ * loop blocks. Raced with a short timer so background tabs never stall.
+ */
+function yieldForPaint(): Promise<void> {
+  if (typeof requestAnimationFrame !== 'function') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    const timer = setTimeout(finish, 50);
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        clearTimeout(timer);
+        finish();
+      }, 0);
+    });
+  });
+}
+
 export async function deriveKeyArgon2id(
   request: KeyDerivationRequest
 ): Promise<KeyDerivationResult> {
@@ -122,6 +148,8 @@ export async function deriveKeyArgon2id(
     // Encode password as UTF-8
     const encoder = new TextEncoder();
     const passwordBytes = encoder.encode(request.password);
+
+    await yieldForPaint();
     
     // Derive key with timeout protection
     const key = await withTimeout(

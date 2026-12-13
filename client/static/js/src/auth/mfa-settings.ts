@@ -3,7 +3,7 @@
  */
 
 import { showError, showSuccess } from '../ui/messages.js';
-import { askConfirm } from '../ui/modals.js';
+import { askConfirm, ModalManager } from '../ui/modals.js';
 import { authenticatedFetch, clearAllSessionData, csrfHeader } from '../utils/auth.js';
 import { showMFAMethodPicker } from './mfa-method.js';
 import { handleTOTPSetupFlow } from './totp-setup.js';
@@ -148,6 +148,71 @@ export function wireMFASettingsPanel(): void {
     const envelope = await response.json();
     const data = envelope.data || envelope;
     const codes = (data.backup_codes || []) as string[];
-    showSuccess(`Generated ${codes.length} new backup codes. Save them securely.`);
+    showRegeneratedBackupCodesModal(codes);
   });
+}
+
+function downloadRegeneratedBackupCodes(codes: string[]): void {
+  const content = [
+    'ARKFILE BACKUP CODES',
+    '--------------------',
+    '',
+    'Store these codes in a secure location.',
+    'Each code can only be used once.',
+    '',
+    'Generated: ' + new Date().toISOString(),
+    '',
+    ...codes.map((code, i) => `${i + 1}. ${code}`),
+    '',
+    '[!] WARNING: Keep these codes secret!',
+  ].join('\n');
+
+  const blob = new Blob([content], { type: 'text/plain' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'arkfile-backup-codes.txt';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showSuccess('Backup codes downloaded.');
+}
+
+function showRegeneratedBackupCodesModal(codes: string[]): void {
+  const modal = ModalManager.createModal({
+    title: 'New Backup Codes',
+    message: 'Save these codes in a secure location. Your previous unused backup codes are no longer valid, and these codes will not be shown again.',
+    allowClose: false,
+    buttons: [
+      {
+        text: 'Download Backup Codes',
+        variant: 'secondary',
+        loading: false,
+        action: () => downloadRegeneratedBackupCodes(codes),
+      },
+      {
+        text: 'I Have Saved These Codes',
+        variant: 'primary',
+        loading: false,
+        action: () => {},
+      },
+    ],
+  });
+  modal.style.zIndex = '11000';
+
+  const content = modal.querySelector('.modal-content');
+  const buttons = content?.lastElementChild;
+  if (content && buttons && codes.length > 0) {
+    const grid = document.createElement('div');
+    grid.className = 'backup-codes-grid';
+    grid.style.marginBottom = '20px';
+    for (const code of codes) {
+      const item = document.createElement('div');
+      item.className = 'backup-code';
+      item.textContent = code;
+      grid.appendChild(item);
+    }
+    content.insertBefore(grid, buttons);
+  }
 }
