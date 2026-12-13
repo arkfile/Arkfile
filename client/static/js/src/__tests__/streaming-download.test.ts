@@ -672,4 +672,47 @@ describe('StreamingDownloadManager - SW DataCloneError Fallback', () => {
     expect(result.streamedViaSw).toBeUndefined();
     expect(result.error).toMatch(/ack timeout/i);
   });
+
+  test('advertises plaintext length to the service worker, not encrypted size_bytes', async () => {
+    let postedLength = -1;
+    const controller = {
+      postMessage: (data: { contentLength?: number }) => {
+        postedLength = data.contentLength ?? -1;
+        throw new DOMException('The object cannot be cloned.', 'DataCloneError');
+      },
+    };
+    (globalThis as any).navigator = {
+      serviceWorker: {
+        controller,
+        register: async () => ({ active: { state: 'activated' } }),
+      },
+    };
+
+    const fek = randomBytes(32);
+    const plaintext = new TextEncoder().encode('length header is plaintext');
+    const FILE_ID = 'test-plaintext-length';
+    const encryptedChunk = await buildEncryptedChunk(plaintext, fek, FILE_ID, 0, 1);
+
+    setFetchMock(withChunkingConfig(async (url: string) => {
+      if (url.includes('/metadata')) {
+        return new Response(JSON.stringify(makeShareMeta(encryptedChunk.byteLength, 1, plaintext.length, FILE_ID)), { status: 200 });
+      }
+      if (url.includes('/chunks/0')) {
+        return new Response(encryptedChunk.buffer as ArrayBuffer, { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    }));
+
+    const manager = new StreamingDownloadManager('', {
+      shareTicket: FAKE_SHARE_TICKET,
+      showProgressUI: false,
+    });
+
+    const result = await manager.downloadSharedFile(FAKE_SHARE_ID, fek, { filename: 'length.bin' });
+
+    expect(postedLength).toBe(plaintext.length);
+    expect(postedLength).not.toBe(encryptedChunk.byteLength);
+    expect(result.success).toBe(true);
+    expect(result.blobUrl).toBeDefined();
+  });
 });

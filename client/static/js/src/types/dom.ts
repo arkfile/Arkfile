@@ -60,6 +60,8 @@ interface ProgressOptions {
   indeterminate?: boolean;
   allowCancel?: boolean;
   onCancel?: () => void;
+  /** Draw above password dialogs. Used while a dialog must stay open underneath. */
+  coverDialogs?: boolean;
 }
 
 interface ProgressState {

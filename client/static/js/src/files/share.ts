@@ -52,11 +52,26 @@ interface FileMetaResponse {
 
 // Share Password Prompt (modal)
 
+interface SharePasswordInput {
+  password: string;
+  expiresMinutes: number;
+  maxAccesses?: number;
+}
+
+interface ShareCreateOutcome {
+  success: boolean;
+  shareUrl?: string;
+  error?: string;
+}
+
 /**
  * Show a modal that asks for a share password and optional expiry.
- * Returns null if the user cancels.
+ * The dialog stays open while onCreate runs. Returns the share URL, or null
+ * if the user cancels before creation starts.
  */
-function promptForSharePassword(): Promise<{ password: string; expiresMinutes: number; maxAccesses?: number } | null> {
+function promptForSharePassword(
+  onCreate: (input: SharePasswordInput) => Promise<ShareCreateOutcome>,
+): Promise<string | null> {
   return new Promise((resolve) => {
     const OVERLAY_ID = 'arkfile-share-modal-overlay';
 
@@ -132,8 +147,37 @@ function promptForSharePassword(): Promise<{ password: string; expiresMinutes: n
     const feedbackEl = document.getElementById('share-pw-feedback') as HTMLUListElement;
     const errorEl = document.getElementById('share-modal-error') as HTMLElement;
     const submitBtn = document.getElementById('share-modal-submit') as HTMLButtonElement;
+    const cancelBtn = document.getElementById('share-modal-cancel') as HTMLButtonElement;
+    const closeBtn = document.getElementById('share-modal-close') as HTMLButtonElement;
+    const expiryValueEl = document.getElementById('share-expiry-value') as HTMLInputElement;
+    const expiryUnitEl = document.getElementById('share-expiry-unit') as HTMLSelectElement;
+    const dialogEl = overlay.querySelector('.password-modal') as HTMLElement;
 
     let passwordValid = false;
+    let busy = false;
+
+    const setFormLocked = (locked: boolean) => {
+      busy = locked;
+      dialogEl.setAttribute('aria-busy', locked ? 'true' : 'false');
+      submitBtn.disabled = locked;
+      cancelBtn.disabled = locked;
+      closeBtn.disabled = locked;
+      pwInput.disabled = locked;
+      confirmInput.disabled = locked;
+      maxDownloadsInput.disabled = locked;
+      expiryValueEl.disabled = locked;
+      expiryUnitEl.disabled = locked;
+      overlay.querySelectorAll<HTMLButtonElement>('.password-toggle-btn').forEach((btn) => {
+        btn.disabled = locked;
+      });
+    };
+
+    const showFormError = (message: string) => {
+      setFormLocked(false);
+      submitBtn.textContent = 'Create Share';
+      errorEl.textContent = message;
+      errorEl.style.display = 'block';
+    };
 
     const cleanup = () => {
       document.removeEventListener('keydown', onKey);
@@ -142,7 +186,11 @@ function promptForSharePassword(): Promise<{ password: string; expiresMinutes: n
       overlay.remove();
     };
 
-    const cancel = () => { cleanup(); resolve(null); };
+    const cancel = () => {
+      if (busy) return;
+      cleanup();
+      resolve(null);
+    };
 
     // Real-time password validation feedback (debounced)
     let validationTimer: ReturnType<typeof setTimeout> | null = null;
@@ -190,22 +238,19 @@ function promptForSharePassword(): Promise<{ password: string; expiresMinutes: n
         errorEl.style.display = 'block';
         return;
       }
+      if (busy) return;
 
-      submitBtn.disabled = true;
+      setFormLocked(true);
       submitBtn.textContent = 'Validating...';
+      errorEl.style.display = 'none';
       const validation = await validateSharePassword(pw);
       if (!validation.meets_requirements) {
-        errorEl.textContent = validation.reasons.join('. ') || 'Password does not meet requirements.';
-        errorEl.style.display = 'block';
-        submitBtn.disabled = false;
-        submitBtn.textContent = 'Create Share';
+        showFormError(validation.reasons.join('. ') || 'Password does not meet requirements.');
         return;
       }
 
       const maxDl = parseInt(maxDownloadsInput.value, 10);
 
-      const expiryValueEl = document.getElementById('share-expiry-value') as HTMLInputElement;
-      const expiryUnitEl = document.getElementById('share-expiry-unit') as HTMLSelectElement;
       const expiryValue = parseInt(expiryValueEl.value, 10) || 0;
       const expiryUnit = expiryUnitEl.value;
       let expiresMinutes = 0;
@@ -217,14 +262,25 @@ function promptForSharePassword(): Promise<{ password: string; expiresMinutes: n
         }
       }
 
-      const result: { password: string; expiresMinutes: number; maxAccesses?: number } = {
+      const input: SharePasswordInput = {
         password: pw,
         expiresMinutes,
       };
-      if (maxDl > 0) result.maxAccesses = maxDl;
+      if (maxDl > 0) input.maxAccesses = maxDl;
 
-      cleanup();
-      resolve(result);
+      submitBtn.textContent = 'Creating share...';
+      errorEl.style.display = 'none';
+      try {
+        const created = await onCreate(input);
+        if (!created.success || !created.shareUrl) {
+          showFormError(created.error || 'Failed to create share.');
+          return;
+        }
+        cleanup();
+        resolve(created.shareUrl);
+      } catch {
+        showFormError('An error occurred while creating the share.');
+      }
     };
 
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') cancel(); };
@@ -436,36 +492,40 @@ export async function shareFile(fileId: string, passwordType: string): Promise<v
       console.warn('Could not decrypt sha256 for share metadata');
     }
 
-    // 6. Prompt for share password
-    const shareInput = await promptForSharePassword();
-    if (!shareInput) return;
-
-    // 7. Build FileInfo and create the share
+    // 6. Prompt for share password. The dialog stays up while the share key
+    // is derived and the share is sent.
     const fileInfo: FileInfo = {
       filename,
       fek,
       sizeBytes: meta.size_bytes,
       sha256,
     };
-
     const creator = new ShareCreator(fileInfo);
-    const shareRequest: Parameters<typeof creator.createShare>[0] = {
-      fileId,
-      sharePassword: shareInput.password,
-      expiresAfterMinutes: shareInput.expiresMinutes,
-    };
-    if (shareInput.maxAccesses !== undefined) {
-      shareRequest.maxAccesses = shareInput.maxAccesses;
-    }
-    const result = await creator.createShare(shareRequest);
+    const shareUrl = await promptForSharePassword(async (input) => {
+      showProgress({
+        title: 'Creating Share',
+        message: 'Deriving the share key. This may take a few seconds.',
+        indeterminate: true,
+        coverDialogs: true,
+      });
+      try {
+        const shareRequest: Parameters<typeof creator.createShare>[0] = {
+          fileId,
+          sharePassword: input.password,
+          expiresAfterMinutes: input.expiresMinutes,
+        };
+        if (input.maxAccesses !== undefined) {
+          shareRequest.maxAccesses = input.maxAccesses;
+        }
+        return await creator.createShare(shareRequest);
+      } finally {
+        hideProgress();
+      }
+    });
+    if (!shareUrl) return;
 
-    if (!result.success) {
-      showError(result.error || 'Failed to create share.');
-      return;
-    }
-
-    // 8. Show the share URL
-    showShareUrlModal(result.shareUrl!);
+    // 7. Show the share URL
+    showShareUrlModal(shareUrl);
 
   } catch (err) {
     console.error('Share creation error:', err);

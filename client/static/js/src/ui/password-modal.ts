@@ -208,6 +208,10 @@ const MODAL_STYLES = `
     color: var(--salt);
   }
 
+  .password-modal-close:disabled {
+    opacity: 0.45;
+  }
+
   .password-modal-body {
     padding: 20px;
   }

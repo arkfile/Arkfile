@@ -25,7 +25,8 @@ export class ProgressManager {
     if (options.percentage !== undefined) this.addPercentageText(progressDiv, options.percentage);
     if (options.allowCancel && options.onCancel) this.addCancelButton(progressDiv, options.onCancel);
 
-    this.addBackdrop();
+    if (options.coverDialogs) progressDiv.classList.add('cover-dialogs');
+    this.addBackdrop(options.coverDialogs === true);
     document.body.appendChild(progressDiv);
 
     // Set internal state
@@ -90,9 +91,9 @@ export class ProgressManager {
     container.appendChild(cancelButton);
   }
 
-  private static addBackdrop(): void {
+  private static addBackdrop(coverDialogs: boolean): void {
     const backdrop = document.createElement('div');
-    backdrop.className = 'progress-backdrop';
+    backdrop.className = coverDialogs ? 'progress-backdrop cover-dialogs' : 'progress-backdrop';
     document.body.appendChild(backdrop);
   }
 

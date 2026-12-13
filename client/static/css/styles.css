@@ -559,6 +559,11 @@ button:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remov
     box-shadow: none;
 }
 
+button.password-modal-btn-submit:not(.hidden):not(.password-toggle-btn):not(.tag-chip):not(.tag-chip-remove):not(.security-panel-close):not(.btn-copy-hash):not(.hero-btn):not(.password-modal-close):not(.icon-button):not(.toast-dismiss):not(.toast-action):not(.danger-button):active:not(:disabled) {
+    background-color: var(--depth-4);
+    transform: translateY(1px);
+}
+
 .logout-btn, .share-action-btn.delete, .share-action-btn.revoke {
     background-color: var(--current-1);
     color: var(--foam-1);
@@ -2940,6 +2945,14 @@ button.hidden,
     height: 100%;
     background-color: color-mix(in srgb, var(--depth-1) 80%, transparent);
     z-index: 1400;
+}
+
+.progress-modal.cover-dialogs {
+    z-index: 10050;
+}
+
+.progress-backdrop.cover-dialogs {
+    z-index: 10040;
 }
 
 /* Password Toggle Styles */

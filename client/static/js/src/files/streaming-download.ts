@@ -208,6 +208,16 @@ export class StreamingDownloadManager {
     return this.chunkingConfig.aesGcm.nonceSizeBytes + this.chunkingConfig.aesGcm.tagSizeBytes;
   }
 
+  /**
+   * Plaintext length advertised to the browser download manager.
+   * size_bytes is the encrypted stream; each chunk is longer by nonce + tag.
+   */
+  private plaintextContentLength(sizeBytes: number, chunkCount: number): number {
+    const chunks = Number.isFinite(chunkCount) && chunkCount > 0 ? Math.trunc(chunkCount) : 0;
+    const plain = sizeBytes - chunks * this.aesGcmOverhead;
+    return plain > 0 ? plain : 0;
+  }
+
   /** Download a file using chunked download with decryption (owner downloads). */
   async downloadFile(fileId: string, fek: Uint8Array): Promise<StreamingDownloadResult> {
     const t0 = Date.now();
@@ -246,12 +256,15 @@ export class StreamingDownloadManager {
       );
       debugLog(`${LOG_PREFIX_FILE} Metadata decrypted in ${Date.now() - tDecMeta}ms`);
 
-      // 3. Stream-decrypt chunks via SW (preferred) or Blob fallback
+      // 3. Stream-decrypt chunks via SW (preferred) or Blob fallback.
+      // Content-Length is the plaintext length. Firefox marks the download
+      // failed when fewer bytes arrive than size_bytes (the encrypted length).
       const tStream = Date.now();
+      const plaintextBytes = this.plaintextContentLength(metadata.size_bytes, metadata.total_chunks);
       const streamResult = await this.streamDecryptedChunks(
         () => this.makeFileChunkGenerator(fileId, metadata, fek),
         metadata.total_chunks,
-        metadata.size_bytes,
+        plaintextBytes,
         filename,
         sha256sum,
         LOG_PREFIX_FILE,
@@ -261,7 +274,7 @@ export class StreamingDownloadManager {
 
       if (this.options.showProgressUI) hideProgress();
 
-      debugLog(`${LOG_PREFIX_FILE} Download complete: chunks=${metadata.total_chunks}, bytes_decrypted=${metadata.size_bytes}, total_ms=${Date.now() - t0}, sw_path=${streamResult.streamedViaSw === true}, hash_verification=${streamResult.hashVerification ?? 'n/a'}`);
+      debugLog(`${LOG_PREFIX_FILE} Download complete: chunks=${metadata.total_chunks}, plaintext_bytes=${plaintextBytes}, total_ms=${Date.now() - t0}, sw_path=${streamResult.streamedViaSw === true}, hash_verification=${streamResult.hashVerification ?? 'n/a'}`);
 
       return {
         success: true,
@@ -323,10 +336,11 @@ export class StreamingDownloadManager {
       const sha256sum = shareMetadata?.sha256;
 
       const tStream = Date.now();
+      const plaintextBytes = this.plaintextContentLength(metadata.size_bytes, metadata.chunk_count);
       const streamResult = await this.streamDecryptedChunks(
         () => this.makeShareChunkGenerator(shareId, metadata, fek),
         metadata.chunk_count,
-        metadata.size_bytes,
+        plaintextBytes,
         filename,
         sha256sum,
         LOG_PREFIX_SHARE,
@@ -336,7 +350,7 @@ export class StreamingDownloadManager {
 
       if (this.options.showProgressUI) hideProgress();
 
-      debugLog(`${LOG_PREFIX_SHARE} Download complete: chunks=${metadata.chunk_count}, bytes_decrypted=${metadata.size_bytes}, total_ms=${Date.now() - t0}, sw_path=${streamResult.streamedViaSw === true}, hash_verification=${streamResult.hashVerification ?? 'n/a'}`);
+      debugLog(`${LOG_PREFIX_SHARE} Download complete: chunks=${metadata.chunk_count}, plaintext_bytes=${plaintextBytes}, total_ms=${Date.now() - t0}, sw_path=${streamResult.streamedViaSw === true}, hash_verification=${streamResult.hashVerification ?? 'n/a'}`);
 
       return {
         success: true,
