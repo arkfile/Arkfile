@@ -93,6 +93,17 @@ func parseEitherTierToken(tokenString string) (*jwt.Token, error) {
 	return nil, err
 }
 
+// HasValidCredential reports whether tokenString is a signed, unexpired
+// Arkfile JWT of either tier. A present but invalid bearer token is not a
+// credential. Callers use this to avoid treating a real session as anonymous.
+func HasValidCredential(tokenString string) bool {
+	if tokenString == "" {
+		return false
+	}
+	_, err := parseEitherTierToken(tokenString)
+	return err == nil
+}
+
 // RevokeToken adds a token to the revocation list. Accepts either temp-tier
 // or full-tier tokens so that /api/logout and /api/revoke-token work for any
 // session state.

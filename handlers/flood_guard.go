@@ -2,11 +2,13 @@ package handlers
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/labstack/echo/v4"
 
+	"github.com/arkfile/Arkfile/auth"
 	"github.com/arkfile/Arkfile/logging"
 )
 
@@ -266,6 +268,24 @@ func (g *floodGuardService) IsBlocked(entityID string) (bool, int) {
 	return true, retryAfter
 }
 
+// presentedSessionToken returns a bearer token or a session cookie value.
+// CookieTokenMiddleware has not copied the cookie into Authorization yet,
+// because the flood guard runs first.
+func presentedSessionToken(c echo.Context) string {
+	header := c.Request().Header.Get("Authorization")
+	if len(header) > 7 && strings.EqualFold(header[:7], "Bearer ") {
+		if token := strings.TrimSpace(header[7:]); token != "" {
+			return token
+		}
+	}
+	for _, name := range []string{CookieFullToken, CookieTempToken} {
+		if ck, err := c.Cookie(name); err == nil && ck.Value != "" {
+			return ck.Value
+		}
+	}
+	return ""
+}
+
 // isAuthenticatedRequest checks whether the request carries a valid JWT token.
 // Authenticated users who hit 404s (e.g. deleted file) should not be penalized.
 func isAuthenticatedRequest(c echo.Context) bool {
@@ -295,6 +315,14 @@ func FloodGuardMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		path := c.Request().URL.Path
 		if isFloodGuardExemptPath(path) {
+			return next(c)
+		}
+
+		// A valid session is not part of the anonymous flood bucket. The JWT
+		// middleware has not run yet, so the entity ID would otherwise be the
+		// client IP and a scanner on that IP would lock out the operator.
+		// An unsigned or garbage bearer token does not take this path.
+		if auth.HasValidCredential(presentedSessionToken(c)) {
 			return next(c)
 		}
 
