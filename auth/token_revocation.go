@@ -97,6 +97,12 @@ func parseEitherTierToken(tokenString string) (*jwt.Token, error) {
 // or full-tier tokens so that /api/logout and /api/revoke-token work for any
 // session state.
 func RevokeToken(db *sql.DB, tokenString, reason string) error {
+	return RevokeTokenForUser(db, tokenString, reason, "")
+}
+
+// RevokeTokenForUser revokes tokenString. When owner is non-empty, the token
+// must belong to that account.
+func RevokeTokenForUser(db *sql.DB, tokenString, reason, owner string) error {
 	token, err := parseEitherTierToken(tokenString)
 	if err != nil {
 		return err
@@ -105,6 +111,9 @@ func RevokeToken(db *sql.DB, tokenString, reason string) error {
 	claims, ok := token.Claims.(*Claims)
 	if !ok {
 		return errors.New("invalid token claims")
+	}
+	if owner != "" && claims.Username != owner {
+		return errors.New("token does not belong to this account")
 	}
 
 	// Get token ID and expiry

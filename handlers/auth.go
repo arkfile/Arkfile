@@ -223,9 +223,12 @@ func RevokeToken(c echo.Context) error {
 	if request.Token == "" {
 		return JSONError(c, http.StatusBadRequest, "Token is required")
 	}
+	if len(request.Reason) > 200 {
+		return JSONError(c, http.StatusBadRequest, "Reason is too long")
+	}
 
-	// Revoke the token
-	err := auth.RevokeToken(database.DB, request.Token, request.Reason)
+	// Revoke the token only when it belongs to the caller.
+	err := auth.RevokeTokenForUser(database.DB, request.Token, request.Reason, username)
 	if err != nil {
 		logging.ErrorLogger.Printf("Failed to revoke token: %v", err)
 		return JSONError(c, http.StatusInternalServerError, "Failed to revoke token")
@@ -343,6 +346,13 @@ func OpaqueRegisterResponse(c echo.Context) error {
 		logging.ErrorLogger.Printf("OPAQUE registration response bind error: %v", err)
 		return JSONError(c, http.StatusBadRequest, "Invalid request format")
 	}
+	// Count every registration-response attempt, including names that already
+	// exist, so the register rate limiter is not a no-op.
+	entityID := logging.GetOrCreateEntityID(c)
+	if recordErr := recordAuthFailedAttempt("register", entityID); recordErr != nil {
+		logging.ErrorLogger.Printf("Failed to record registration attempt: %v", recordErr)
+	}
+
 	// Validate username format (fail fast before creating OPAQUE session)
 	if request.Username == "" {
 		return JSONError(c, http.StatusBadRequest, "Username is required")
@@ -576,37 +586,9 @@ func OpaqueAuthResponse(c echo.Context) error {
 	var userRecord []byte
 	if err != nil {
 		if err == sql.ErrNoRows {
-			// An operator-initiated OPAQUE credential rotation deletes the
-			// account's OPAQUE record and flags it for re-registration. When a
-			// flagged account reaches the (now empty) record lookup, route the
-			// client into the one-time re-registration ceremony instead of the
-			// enumeration-resistant fake-record path.
-			flagged, flagErr := models.UserRequiresReregistration(database.DB, request.Username)
-			if flagErr != nil {
-				logging.ErrorLogger.Printf("Failed to check re-registration flag for %s: %v", request.Username, flagErr)
-				return JSONError(c, http.StatusInternalServerError, "Authentication failed")
-			}
-			if flagged {
-				user, userErr := models.GetUserByUsername(database.DB, request.Username)
-				if userErr != nil && userErr != sql.ErrNoRows {
-					logging.ErrorLogger.Printf("Failed to load flagged account %s: %v", request.Username, userErr)
-					return JSONError(c, http.StatusInternalServerError, "Authentication failed")
-				}
-				// A flagged admin gets the same generic failure as any other
-				// missing password record. The public login must not say which
-				// accounts are admins.
-				if userErr == nil && user.IsAdmin {
-					var fakeErr error
-					userRecord, fakeErr = auth.DeriveFakeUserRecord(request.Username)
-					if fakeErr != nil {
-						logging.ErrorLogger.Printf("Failed to derive fake user record for %s: %v", request.Username, fakeErr)
-						return JSONError(c, http.StatusInternalServerError, "Authentication failed")
-					}
-				} else {
-					return respondAccountRequiresReregistration(c, request.Username, "")
-				}
-			}
-			// Derive fake user record to prevent account enumeration
+			// A missing record, including one deleted by an older flagging
+			// build, uses the fake record. The re-registration handoff is
+			// issued only after OPAQUE login succeeds in OpaqueAuthFinalize.
 			var fakeErr error
 			userRecord, fakeErr = auth.DeriveFakeUserRecord(request.Username)
 			if fakeErr != nil {
@@ -713,6 +695,17 @@ func OpaqueAuthFinalize(c echo.Context) error {
 	if err := auth.DeleteAuthSession(database.DB, request.SessionID); err != nil {
 		logging.ErrorLogger.Printf("Warning: Failed to delete auth session for %s: %v", request.Username, err)
 		// Continue - session will expire naturally
+	}
+
+	// The password is proven. A flagged account must store a new OPAQUE record
+	// before MFA. A flagged admin does that only through arkfile-admin; the
+	// public login stays a generic failure so it does not identify admins.
+	if reregister, reregErr := loginRequiresReregistration(request.Username); reregErr != nil {
+		return JSONError(c, http.StatusInternalServerError, "Authentication failed")
+	} else if reregister == reregistrationAdmin {
+		return JSONError(c, http.StatusUnauthorized, "Invalid credentials")
+	} else if reregister == reregistrationRequired {
+		return respondAccountRequiresReregistration(c, request.Username, "")
 	}
 
 	challenge, err := auth.BuildMFAChallenge(database.DB, request.Username)

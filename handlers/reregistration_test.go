@@ -95,7 +95,7 @@ func setReregTokenOnContext(c echo.Context, username string) {
 	c.Set("user", &jwt.Token{Claims: &auth.Claims{Username: username}})
 }
 
-func TestAdminFlagUserReregistration_DeletesOpaqueAndSetsFlag(t *testing.T) {
+func TestAdminFlagUserReregistration_KeepsOpaqueAndSetsFlag(t *testing.T) {
 	db := setupReregDB(t)
 	const admin = "admin12345"
 	const target = "target1234"
@@ -116,10 +116,10 @@ func TestAdminFlagUserReregistration_DeletesOpaqueAndSetsFlag(t *testing.T) {
 	require.NoError(t, AdminFlagUserReregistration(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
 
-	// OPAQUE record removed, flag set, users row preserved.
+	// OPAQUE record kept so login can prove the password, flag set, users row preserved.
 	var opaqueCount int
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM opaque_user_data WHERE username = ?`, target).Scan(&opaqueCount))
-	assert.Equal(t, 0, opaqueCount)
+	assert.Equal(t, 1, opaqueCount)
 
 	var flag bool
 	require.NoError(t, db.QueryRow(`SELECT requires_reregistration FROM users WHERE username = ?`, target).Scan(&flag))

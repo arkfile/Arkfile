@@ -128,15 +128,20 @@ func RegisterRoutes() {
 
 	// MFA Setup/Verify/Auth/Recovery/Reset - temp or dual-tier JWT depending on route
 	mfaGroup := Echo.Group("/api/mfa")
-	mfaGroup.POST("/recover-with-backup-code", RecoverWithBackupCode, auth.MFAJWTMiddleware(), MarkedSessionMiddleware)
-	mfaGroup.POST("/reset", MFAReset,
+	mfaGroup.POST("/recover-with-backup-code", MFARateLimitMiddleware("mfa_reset")(RecoverWithBackupCode), auth.MFAJWTMiddleware(), MarkedSessionMiddleware)
+	mfaGroup.POST("/reset", MFARateLimitMiddleware("mfa_reset")(MFAReset),
 		auth.MFAResetJWTMiddleware(),
 		auth.FullTokenRevocationMiddleware(database.DB),
 		SessionLifetimeMiddleware(database.DB),
 		MarkedSessionMiddleware,
 	)
 	mfaGroup.POST("/setup", MFASetup, auth.MFAJWTMiddleware(), MarkedSessionMiddleware)
-	mfaGroup.POST("/verify", MFARateLimitMiddleware("mfa_verify")(MFAVerify), auth.MFAJWTMiddleware(), MarkedSessionMiddleware)
+	mfaGroup.POST("/verify", MFARateLimitMiddleware("mfa_verify")(MFAVerify),
+		auth.MFAVerifyJWTMiddleware(),
+		auth.FullTokenRevocationMiddleware(database.DB),
+		SessionLifetimeUnlessMFAHandoff(database.DB),
+		MarkedSessionMiddleware,
+	)
 	mfaGroup.POST("/auth", MFARateLimitMiddleware("mfa_auth")(MFAAuth), auth.MFAJWTMiddleware(), MarkedSessionMiddleware)
 	mfaGroup.POST("/webauthn/register/begin", WebAuthnRegisterBegin, auth.MFAJWTMiddleware(), MarkedSessionMiddleware)
 	mfaGroup.POST("/webauthn/register/finish", MFARateLimitMiddleware("mfa_verify")(WebAuthnRegisterFinish), auth.MFAJWTMiddleware(), MarkedSessionMiddleware)

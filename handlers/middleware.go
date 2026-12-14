@@ -15,11 +15,31 @@ import (
 
 	"github.com/arkfile/Arkfile/auth"
 	"github.com/arkfile/Arkfile/config"
+	"github.com/arkfile/Arkfile/crypto"
 	"github.com/arkfile/Arkfile/database"
 	"github.com/arkfile/Arkfile/logging"
 	"github.com/arkfile/Arkfile/models"
 	"github.com/arkfile/Arkfile/utils"
 )
+
+const (
+	jsonBodyLimitBytes  int64 = 1 << 20
+	chunkBodyLimitSlack int64 = 1024
+)
+
+// BodyLimitMiddleware caps request bodies. Chunk uploads may be one encrypted
+// chunk. Every other route is limited to 1 MiB of JSON.
+func BodyLimitMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		limit := jsonBodyLimitBytes
+		path := c.Request().URL.Path
+		if c.Request().Method == http.MethodPost && strings.Contains(path, "/api/uploads/") && strings.Contains(path, "/chunks/") {
+			limit = crypto.PlaintextChunkSize() + int64(crypto.AesGcmOverhead())
+		}
+		c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, limit+chunkBodyLimitSlack)
+		return next(c)
+	}
+}
 
 // parseIPAddress safely converts IP string to net.IP
 func parseIPAddress(ipStr string) net.IP {

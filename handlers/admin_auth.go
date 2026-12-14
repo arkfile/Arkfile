@@ -67,15 +67,8 @@ func AdminOpaqueAuthResponse(c echo.Context) error {
 			request.Username).Scan(&userRecordHex)
 		if dbErr != nil {
 			if dbErr == sql.ErrNoRows {
-				flagged, flagErr := models.UserRequiresReregistration(database.DB, request.Username)
-				if flagErr != nil {
-					logging.ErrorLogger.Printf("Failed to check re-registration flag for admin %s: %v", request.Username, flagErr)
-					return JSONError(c, http.StatusInternalServerError, "Authentication failed")
-				}
-				if flagged {
-					return respondAccountRequiresReregistration(c, request.Username, models.LoginKindAdmin)
-				}
-				// If opaque record is missing, fall back to fake record gracefully
+				// A missing record does not get a re-registration handoff.
+				// The handoff is issued only after OPAQUE login succeeds.
 				var fakeErr error
 				userRecord, fakeErr = auth.DeriveFakeUserRecord(request.Username)
 				if fakeErr != nil {
@@ -182,7 +175,7 @@ func AdminOpaqueAuthFinalize(c echo.Context) error {
 		logging.ErrorLogger.Printf("Admin OPAQUE authentication failed for %s: %v", request.Username, err)
 		// Record failed login attempt
 		entityID := logging.GetOrCreateEntityID(c)
-		if recordErr := recordAuthFailedAttempt("admin_login", entityID); recordErr != nil {
+		if recordErr := recordAuthFailedAttempt("login", entityID); recordErr != nil {
 			logging.ErrorLogger.Printf("Failed to record admin login failure: %v", recordErr)
 		}
 		// Clean up session
@@ -194,6 +187,14 @@ func AdminOpaqueAuthFinalize(c echo.Context) error {
 	if err := auth.DeleteAuthSession(database.DB, request.SessionID); err != nil {
 		logging.ErrorLogger.Printf("Warning: Failed to delete admin auth session for %s: %v", request.Username, err)
 		// Continue - session will expire naturally
+	}
+
+	flagged, flagErr := models.UserRequiresReregistration(database.DB, request.Username)
+	if flagErr != nil {
+		return JSONError(c, http.StatusInternalServerError, "Authentication failed")
+	}
+	if flagged {
+		return respondAccountRequiresReregistration(c, request.Username, models.LoginKindAdmin)
 	}
 
 	challenge, err := auth.BuildMFAChallenge(database.DB, request.Username)

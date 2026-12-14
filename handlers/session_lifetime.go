@@ -12,6 +12,21 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
+// SessionLifetimeUnlessMFAHandoff applies the session clocks to full tokens
+// and leaves an MFA handoff token alone. POST /api/mfa/verify accepts both.
+func SessionLifetimeUnlessMFAHandoff(db *sql.DB) echo.MiddlewareFunc {
+	lifetime := SessionLifetimeMiddleware(db)
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			claims, ok := auth.GetClaimsFromContext(c)
+			if ok && slices.Contains(claims.Audience, auth.AudienceMFA) {
+				return next(c)
+			}
+			return lifetime(next)(c)
+		}
+	}
+}
+
 // SessionLifetimeMiddleware enforces server-side limits for full login
 // families. Refresh performs the same clock check in ValidateRefreshSession.
 func SessionLifetimeMiddleware(db *sql.DB) echo.MiddlewareFunc {

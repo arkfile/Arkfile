@@ -266,6 +266,7 @@ func main() {
 	e.IPExtractor = echo.ExtractIPDirect()
 
 	// Basic security middleware first
+	e.Use(handlers.BodyLimitMiddleware)
 	e.Use(middleware.Recover())
 	e.Use(middleware.SecureWithConfig(middleware.SecureConfig{
 		XSSProtection:      "1; mode=block",

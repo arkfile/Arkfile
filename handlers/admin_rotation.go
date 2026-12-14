@@ -197,8 +197,9 @@ func AdminRotateOpaqueKeys(c echo.Context) error {
 }
 
 // AdminReplaceOpaqueKeys replaces OPAQUE server keys only when every active
-// account is already flagged and opaque_user_data is empty. Use after
-// flag-user-reregistration --all; prefer AdminRotateOpaqueKeys for the atomic flow.
+// account is already flagged. Use after flag-user-reregistration --all, or
+// prefer AdminRotateOpaqueKeys for the atomic flow. Existing password records
+// stay until each user proves the password.
 func AdminReplaceOpaqueKeys(c echo.Context) error {
 	adminUsername := auth.GetUsernameFromToken(c)
 

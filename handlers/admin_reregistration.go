@@ -18,15 +18,12 @@ type AdminFlagReregistrationRequest struct {
 	Confirm bool `json:"confirm"`
 }
 
-// flagUserForReregistration performs the per-user state change used by both the
-// single-user and all-users admin paths: it removes the account's OPAQUE record
-// (so the next login lands on the flagged re-registration branch) and sets the
-// re-registration flag, atomically. It does not touch files, MFA, shares, or any
-// other user data.
+// flagUserForReregistration marks an account so the next successful OPAQUE
+// login must replace the password record under the current server key.
+// The existing opaque_user_data row is kept. Deleting it would let anyone
+// who knows the username obtain a re-registration handoff without proving
+// the password. Files, MFA, shares, and other user data are untouched.
 func flagUserForReregistration(tx *sql.Tx, username string) error {
-	if _, err := tx.Exec(`DELETE FROM opaque_user_data WHERE username = ?`, username); err != nil {
-		return err
-	}
 	return models.SetUserRequiresReregistration(tx, username, true)
 }
 

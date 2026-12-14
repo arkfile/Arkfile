@@ -488,31 +488,16 @@ func TestCompositeEntityID_NATDisambiguation(t *testing.T) {
 		t.Errorf("Tor Browser should collapse into the Firefox bucket: %s != %s", idFW, idTor)
 	}
 
-	// A genuinely different browser family on the same IP + language MUST still
-	// produce a different entity ID, preserving NAT disambiguation at the
-	// browser-family level.
+	// Browser family and language are caller-controlled and must not split the
+	// rate-limit identity of one IP.
 	chrome := EntityIDInput{
 		IP:             sharedIP,
 		UserAgent:      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0",
-		AcceptLanguage: "en-US,en;q=0.9",
+		AcceptLanguage: "fr-FR,fr;q=0.8",
 	}
-	safari := EntityIDInput{
-		IP:             sharedIP,
-		UserAgent:      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/604.1",
-		AcceptLanguage: "en-US,en;q=0.9",
-	}
-
 	idChrome := service.GetCompositeEntityID(chrome)
-	idSafari := service.GetCompositeEntityID(safari)
-
-	if idChrome == idFW {
-		t.Errorf("Chrome vs Firefox on same IP should produce different entity IDs: %s == %s", idChrome, idFW)
-	}
-	if idSafari == idFW {
-		t.Errorf("Safari vs Firefox on same IP should produce different entity IDs: %s == %s", idSafari, idFW)
-	}
-	if idChrome == idSafari {
-		t.Errorf("Chrome vs Safari on same IP should produce different entity IDs: %s == %s", idChrome, idSafari)
+	if idChrome != idFW {
+		t.Errorf("Same IP must share an entity ID across browsers: %s != %s", idChrome, idFW)
 	}
 }
 
@@ -573,15 +558,15 @@ func TestCompositeEntityID_AcceptLanguageAffectsID(t *testing.T) {
 	ip := net.ParseIP("192.168.1.100")
 	ua := "Mozilla/5.0 Chrome/120.0"
 
-	// Different primary language -> different entity ID (bucket-level signal).
+	// Language and user-agent must not change the anonymous entity ID.
 	input1 := EntityIDInput{IP: ip, UserAgent: ua, AcceptLanguage: "en-US,en;q=0.9"}
-	input2 := EntityIDInput{IP: ip, UserAgent: ua, AcceptLanguage: "fr-FR,fr;q=0.8"}
+	input2 := EntityIDInput{IP: ip, UserAgent: "curl/8.0", AcceptLanguage: "fr-FR,fr;q=0.8"}
 
 	entityID1 := service.GetCompositeEntityID(input1)
 	entityID2 := service.GetCompositeEntityID(input2)
 
-	if entityID1 == entityID2 {
-		t.Errorf("Different primary language should produce different entity IDs: %s == %s", entityID1, entityID2)
+	if entityID1 != entityID2 {
+		t.Errorf("Accept-Language and User-Agent must not change the entity ID: %s != %s", entityID1, entityID2)
 	}
 
 	// Same primary language, differing only in q-values / secondary locales ->

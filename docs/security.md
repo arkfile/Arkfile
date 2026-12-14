@@ -596,12 +596,12 @@ Debug logging may reveal additional operational context and should be enabled on
 
 OPAQUE server keys are the one key layer that cannot be re-wrapped in place: each `opaque_user_data` record is bound to the server key and OPRF seed present at registration, and the server never holds the password needed to re-wrap it. Rotating these keys is therefore a deliberate, guided operation in which affected users transparently re-register their OPAQUE record on their next sign-in. This is a routine administrative task suitable for periodic rotation (for example every 1–2 years); the same procedure also covers the rare case of a suspected key issue.
 
-Re-registration never deletes the `users` row or any child rows. Files, shares, MFA enrollment, credits, contact info, settings, and the public Account Key salt and KDF profile are preserved. A user who re-registers with the same password therefore regenerates the same Account Key, so account-wrapped files and metadata continue to decrypt. The clients confirm the password locally by test-decrypting an Account-Key-encrypted metadata sample before finalizing, so a mismatched password is never bound to the account.
+Re-registration never deletes the `users` row, the existing `opaque_user_data` row, or any child rows. Files, shares, MFA enrollment, credits, contact info, settings, and the public Account Key salt and KDF profile are preserved. The next login still completes OPAQUE against the existing record, which proves the password to the server. Only that successful login receives a re-registration handoff. The new record is stored under the current server key and the flag is cleared. A user who re-registers with the same password therefore regenerates the same Account Key, so account-wrapped files and metadata continue to decrypt. Clients still test-decrypt an Account-Key-encrypted metadata sample before finalizing.
 
 **Rotate for the whole deployment (recommended atomic flow):**
 
 ```bash
-# Flags every active account, clears opaque_user_data, replaces server keys,
+# Flags every active account, keeps opaque_user_data, replaces server keys,
 # reloads them in the running service, and force-logs-out all sessions.
 # ORDER IS LOAD-BEARING: do not replace OPAQUE server keys before flagging
 # accounts, or users will see a generic authentication failure instead of the
@@ -618,11 +618,11 @@ Or use the runbook wrapper: `bash scripts/maintenance/rotate-opaque-keys.sh`
 arkfile-admin flag-user-reregistration --all --confirm
 
 # Step 2: Replace server keys only after every account is flagged and
-# opaque_user_data is empty. This step refuses to run if ordering is wrong.
+# every account is flagged. This step refuses to run if ordering is wrong.
 arkfile-admin rotate-opaque-keys replace-keys --confirm
 ```
 
-Do not run key replacement before step 1. The `replace-keys` subcommand enforces that every active account is flagged and that no `opaque_user_data` rows remain; the atomic `rotate` subcommand performs both steps in the correct order automatically.
+Do not run key replacement before step 1. The `replace-keys` subcommand enforces that every active account is flagged. Existing `opaque_user_data` rows remain until each user proves the password and stores a new record. The atomic `rotate` subcommand flags accounts and replaces the server keys in that order.
 
 On their next login, each user is met with a clear, structured prompt (HTTP 409 `account_requires_reregistration`) and is guided through the re-registration ceremony within the same login attempt, continuing into their existing MFA. Admin accounts are flagged too, and they re-register only by running `arkfile-admin login` on the server; the website and `arkfile-client` give a flagged admin the generic login failure. Confirm that an on-box `arkfile-admin login` works before rotating keys on a deployment you cannot reach over SSH. To rotate a single account instead, use:
 

@@ -12,8 +12,9 @@ import (
 const reregistrationRequiredCode = "account_requires_reregistration"
 
 // performReregistration runs the one-time OPAQUE re-registration ceremony for a
-// flagged account. It is invoked from the login flow when the login response
-// step returns account_requires_reregistration. The password is still required
+// flagged account. It is invoked from the login flow when login finalize
+// returns account_requires_reregistration after the password has been proven.
+// The password is still required
 // after this returns (to derive the Account Key), so it is NOT zeroized here.
 //
 // When the user owns files, the entered password is confirmed against an

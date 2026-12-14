@@ -455,7 +455,28 @@ EXAMPLES:
 			"auth_u":     base64.StdEncoding.EncodeToString(authU),
 		}
 		loginResp, err = client.makeRequest("POST", "/api/admin/login/finalize", authFinishReq, "")
-		if err != nil {
+		if err != nil && loginResp != nil && loginResp.Error == reregistration.RequiredCode {
+			fmt.Println("This admin account needs a one-time security re-registration on this server.")
+			finalData, rerr := reregistration.Perform(
+				func(method, path string, body map[string]string, token string) (map[string]interface{}, error) {
+					resp, reqErr := client.makeRequest(method, path, body, token)
+					if resp == nil {
+						return nil, reqErr
+					}
+					return resp.Data, reqErr
+				},
+				"/api/admin/reregister/response",
+				"/api/admin/reregister/finalize",
+				*usernameFlag,
+				[]byte(password),
+				loginResp.Data,
+				serverID,
+			)
+			if rerr != nil {
+				return rerr
+			}
+			loginResp = &Response{Success: true, Data: finalData}
+		} else if err != nil {
 			return fmt.Errorf("admin authentication finalization failed: %w", err)
 		}
 	}

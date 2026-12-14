@@ -66,15 +66,14 @@ func TestVerifyOpaqueKeyRotationPreconditions_RejectsUnflaggedUsers(t *testing.T
 	assert.Contains(t, err.Error(), "not flagged")
 }
 
-func TestVerifyOpaqueKeyRotationPreconditions_RejectsRemainingRecords(t *testing.T) {
+func TestVerifyOpaqueKeyRotationPreconditions_AllowsExistingRecords(t *testing.T) {
 	db := openOpaqueRotationTestDB(t)
 	insertOpaqueRotationUser(t, db, "alice", true)
 	_, err := db.Exec(`INSERT INTO opaque_user_data (username, opaque_user_record) VALUES ('alice', X'0102')`)
 	require.NoError(t, err)
 
 	err = VerifyOpaqueKeyRotationPreconditions(db)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "opaque_user_data")
+	require.NoError(t, err)
 }
 
 func TestReplaceOpaqueServerKeysGuarded_RequiresPreconditions(t *testing.T) {
@@ -123,7 +122,7 @@ func TestRotateOpaqueServerKeysDeployment_FlagsUsersAndReplacesKeys(t *testing.T
 
 	var remaining int
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM opaque_user_data`).Scan(&remaining))
-	assert.Equal(t, 0, remaining)
+	assert.Equal(t, 1, remaining)
 
 	var unflagged int
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM users WHERE requires_reregistration = false`).Scan(&unflagged))

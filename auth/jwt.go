@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arkfile/Arkfile/logging"
 	"github.com/arkfile/Arkfile/utils"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -289,7 +290,20 @@ func JWTMiddleware() echo.MiddlewareFunc {
 			return echo.NewHTTPError(http.StatusUnauthorized, "Unauthorized")
 		},
 	}
-	return echojwt.WithConfig(config)
+	return withEntityUsername(echojwt.WithConfig(config))
+}
+
+// withEntityUsername copies the authenticated username onto the request so
+// rate limiting can key on the account without inspecting the JWT dump.
+func withEntityUsername(inner echo.MiddlewareFunc) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return inner(func(c echo.Context) error {
+			if username := GetUsernameFromToken(c); username != "" {
+				c.Set(logging.ContextUsernameKey, username)
+			}
+			return next(c)
+		})
+	}
 }
 
 // stripBearerPrefix returns the JWT string from an Authorization header value.
@@ -313,7 +327,7 @@ func ResetJWTMiddleware() echo.MiddlewareFunc {
 			return echo.NewHTTPError(http.StatusUnauthorized, "Unauthorized")
 		},
 	}
-	return echojwt.WithConfig(config)
+	return withEntityUsername(echojwt.WithConfig(config))
 }
 
 // ReregistrationJWTMiddleware validates the OPAQUE re-registration handoff token
@@ -330,7 +344,7 @@ func ReregistrationJWTMiddleware() echo.MiddlewareFunc {
 			return echo.NewHTTPError(http.StatusUnauthorized, "Unauthorized")
 		},
 	}
-	return echojwt.WithConfig(config)
+	return withEntityUsername(echojwt.WithConfig(config))
 }
 
 // MFAResetJWTMiddleware accepts either a full-tier token (aud=arkfile-api,
@@ -372,7 +386,47 @@ func MFAResetJWTMiddleware() echo.MiddlewareFunc {
 			return echo.NewHTTPError(http.StatusUnauthorized, "Unauthorized")
 		},
 	}
-	return echojwt.WithConfig(config)
+	return withEntityUsername(echojwt.WithConfig(config))
+}
+
+// MFAVerifyJWTMiddleware accepts the MFA handoff token used during enrollment
+// and a full session token used when adding TOTP as a second factor.
+func MFAVerifyJWTMiddleware() echo.MiddlewareFunc {
+	config := echojwt.Config{
+		NewClaimsFunc: func(c echo.Context) jwt.Claims {
+			return new(Claims)
+		},
+		ParseTokenFunc: func(_ echo.Context, auth string) (interface{}, error) {
+			tokenString := stripBearerPrefix(auth)
+			mfaParser := jwt.NewParser(
+				jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
+				jwt.WithAudience(AudienceMFA),
+				jwt.WithIssuer(Issuer),
+				jwt.WithExpirationRequired(),
+			)
+			if mfaToken, err := parseEdDSAAnyKey(mfaParser, tokenString, GetJWTTempVerificationKeys()); err == nil && mfaToken.Valid {
+				return mfaToken, nil
+			}
+			fullParser := jwt.NewParser(
+				jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
+				jwt.WithIssuer(Issuer),
+				jwt.WithExpirationRequired(),
+			)
+			fullToken, err := parseEdDSAAnyKey(fullParser, tokenString, GetJWTFullVerificationKeys())
+			if err != nil || !fullToken.Valid {
+				return nil, fmt.Errorf("invalid token")
+			}
+			claims, ok := fullToken.Claims.(*Claims)
+			if !ok || claims.RequiresMFA || !slices.Contains(claims.Audience, AudienceAPI) {
+				return nil, fmt.Errorf("invalid token")
+			}
+			return fullToken, nil
+		},
+		ErrorHandler: func(c echo.Context, err error) error {
+			return echo.NewHTTPError(http.StatusUnauthorized, "Unauthorized")
+		},
+	}
+	return withEntityUsername(echojwt.WithConfig(config))
 }
 
 // MFAJWTMiddleware validates temporary MFA-handoff tokens (aud=arkfile-mfa).
@@ -388,7 +442,7 @@ func MFAJWTMiddleware() echo.MiddlewareFunc {
 			return echo.NewHTTPError(http.StatusUnauthorized, "Unauthorized")
 		},
 	}
-	return echojwt.WithConfig(config)
+	return withEntityUsername(echojwt.WithConfig(config))
 }
 
 // RequireFullJWT is defense-in-depth: even though JWTMiddleware enforces the

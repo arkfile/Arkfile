@@ -33,9 +33,9 @@ type OpaqueKeyReplaceResult struct {
 }
 
 // VerifyOpaqueKeyRotationPreconditions ensures every active account is flagged
-// for re-registration and no OPAQUE user records remain. Replacing server keys
-// before these conditions hold routes logins through DeriveFakeUserRecord instead
-// of the structured account_requires_reregistration response.
+// for re-registration before the server key is replaced. Existing
+// opaque_user_data rows stay in place so login can still prove the password.
+// The record is replaced only after that proof.
 func VerifyOpaqueKeyRotationPreconditions(db *sql.DB) error {
 	var unflagged int
 	err := db.QueryRow(
@@ -48,18 +48,6 @@ func VerifyOpaqueKeyRotationPreconditions(db *sql.DB) error {
 		return fmt.Errorf(
 			"refusing to replace OPAQUE server keys: %d active account(s) are not flagged for re-registration; run flag-user-reregistration --all first, or use rotate-opaque-keys rotate for the atomic flow",
 			unflagged,
-		)
-	}
-
-	var remainingRecords int
-	err = db.QueryRow(`SELECT COUNT(*) FROM opaque_user_data`).Scan(&remainingRecords)
-	if err != nil {
-		return fmt.Errorf("failed to count opaque user records: %w", err)
-	}
-	if remainingRecords > 0 {
-		return fmt.Errorf(
-			"refusing to replace OPAQUE server keys: %d opaque_user_data row(s) still present; run flag-user-reregistration --all first to clear them",
-			remainingRecords,
 		)
 	}
 
@@ -148,7 +136,8 @@ func ReplaceOpaqueServerKeys() (OpaqueKeyReplaceResult, error) {
 }
 
 // ReplaceOpaqueServerKeysGuarded replaces server keys only when every active
-// account is already flagged and opaque_user_data is empty.
+// account is already flagged. Existing password records stay until each
+// user proves the password and stores a new one.
 func ReplaceOpaqueServerKeysGuarded(db *sql.DB) (OpaqueKeyReplaceResult, error) {
 	var result OpaqueKeyReplaceResult
 	if err := VerifyOpaqueKeyRotationPreconditions(db); err != nil {
@@ -157,10 +146,11 @@ func ReplaceOpaqueServerKeysGuarded(db *sql.DB) (OpaqueKeyReplaceResult, error) 
 	return ReplaceOpaqueServerKeys()
 }
 
-// RotateOpaqueServerKeysDeployment performs the recommended atomic deployment
-// rotation: flag every active account, clear all OPAQUE user records, replace
-// the server keys, and reload them in memory. Callers should force-logout the
-// returned usernames so sessions pick up the new state immediately.
+// RotateOpaqueServerKeysDeployment flags every active account and replaces
+// the server keys. Existing opaque_user_data rows are not deleted: each
+// record still authenticates under the key material it was created with,
+// and the next successful login must store a new record under the current
+// server key. Callers should force-logout the returned usernames.
 func RotateOpaqueServerKeysDeployment(db *sql.DB) (OpaqueRotationResult, error) {
 	var result OpaqueRotationResult
 
@@ -175,10 +165,6 @@ func RotateOpaqueServerKeysDeployment(db *sql.DB) (OpaqueRotationResult, error) 
 		return result, fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback()
-
-	if _, err := tx.Exec(`DELETE FROM opaque_user_data`); err != nil {
-		return result, fmt.Errorf("failed to clear opaque user records: %w", err)
-	}
 
 	flagged, err := models.FlagAllUsersForReregistration(tx)
 	if err != nil {

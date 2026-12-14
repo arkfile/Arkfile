@@ -21,6 +21,30 @@ const (
 	CodeReregistrationTokenInvalid    = "reregistration_token_invalid"
 )
 
+const (
+	reregistrationNone = iota
+	reregistrationRequired
+	reregistrationAdmin
+)
+
+// loginRequiresReregistration reports whether a just-proven login must replace
+// its OPAQUE record before MFA. Admin accounts are reported separately so the
+// public login can stay a generic failure.
+func loginRequiresReregistration(username string) (int, error) {
+	flagged, err := models.UserRequiresReregistration(database.DB, username)
+	if err != nil || !flagged {
+		return reregistrationNone, err
+	}
+	user, err := models.GetUserByUsername(database.DB, username)
+	if err != nil {
+		return reregistrationNone, err
+	}
+	if user.IsAdmin {
+		return reregistrationAdmin, nil
+	}
+	return reregistrationRequired, nil
+}
+
 // reregistrationVerifier is a single account-key-encrypted metadata sample the
 // client uses to confirm, before finalizing, that the entered password still
 // derives the Account Key that wraps the user's existing files. The sample is

@@ -5983,9 +5983,9 @@ run_opaque_reregistration() {
         return 0
     fi
 
-    # Operator flags the account: deletes only the OPAQUE record, sets
-    # requires_reregistration, and force-logs-out the user. Files, shares, MFA
-    # enrollment, and settings are all preserved.
+    # Operator flags the account and force-logs-out the user. The OPAQUE
+    # record stays so the next login can prove the password before it is
+    # replaced. Files, shares, MFA enrollment, and settings are preserved.
     admin_login_with_totp "Admin login (re-registration flag)" >/dev/null
 
     scenario "Flagging $TEST_USERNAME for OPAQUE re-registration"
@@ -6001,9 +6001,8 @@ run_opaque_reregistration() {
         return 0
     fi
 
-    # Negative: a WRONG password must be rejected by the client's pre-finalize
-    # password-match check (the user owns files), leaving the account flagged
-    # and unchanged so the correct password can still re-register afterward.
+    # Negative: a WRONG password fails OPAQUE before any re-registration
+    # handoff is issued, leaving the account flagged and unchanged.
     scenario "Re-registration rejects an incorrect password (no changes made)"
     wait_for_totp_window_if_used "$TEST_USERNAME"
     local bad_totp_code
@@ -6022,7 +6021,7 @@ run_opaque_reregistration() {
         --password-stdin \
         --totp-code '$bad_totp_code' \
         --non-interactive"
-    if [ $bad_code -ne 0 ] && echo "$bad_out" | grep -qi "does not match"; then
+    if [ $bad_code -ne 0 ] && echo "$bad_out" | grep -Eqi "does not match|incorrect password"; then
         record_test "Re-registration wrong-password rejected" "PASS"
     else
         error "Wrong-password re-registration was not rejected as expected:"; echo "$bad_out"

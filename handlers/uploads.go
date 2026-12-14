@@ -145,6 +145,11 @@ func CreateUploadSession(c echo.Context) error {
 			"Missing encrypted FEK envelope")
 	}
 
+	if request.TotalSize < int64(crypto.AesGcmOverhead())+1 {
+		return JSONErrorCode(c, http.StatusBadRequest, "invalid_total_size",
+			"total_size must be the encrypted stream length")
+	}
+
 	// Validate password type
 	if request.PasswordType != "account" && request.PasswordType != "custom" {
 		return JSONErrorCode(c, http.StatusBadRequest, "invalid_password_type",
@@ -757,10 +762,15 @@ func UploadChunk(c echo.Context) error {
 	partNumber := chunkNumber + 1
 
 	// Read the chunk data to calculate hash while streaming to storage
+	maxChunkSize := crypto.PlaintextChunkSize() + gcmOverhead
+	c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, maxChunkSize)
 	chunkData, err := io.ReadAll(c.Request().Body)
 	if err != nil {
 		logging.ErrorLogger.Printf("Failed to read chunk data for hash calculation: %v", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to read chunk data")
+		return echo.NewHTTPError(http.StatusBadRequest, "Failed to read chunk data")
+	}
+	if int64(len(chunkData)) < gcmOverhead+1 || int64(len(chunkData)) > maxChunkSize {
+		return echo.NewHTTPError(http.StatusBadRequest, "Chunk size is outside the allowed range")
 	}
 
 	// Verify the client-supplied X-Chunk-Hash against the SHA-256 of the

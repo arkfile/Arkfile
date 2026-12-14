@@ -15,13 +15,16 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
+// ContextUsernameKey is set by JWT middleware to the authenticated username.
+// Rate limiting reads it instead of formatting the JWT.
+const ContextUsernameKey = "arkfile_entity_username"
+
 // EntityIDService provides privacy-preserving entity identification
 // using HMAC with daily-rotating keys derived from a master secret.
 //
-// Entity IDs are computed from composite inputs to distinguish different
-// clients behind shared IP addresses (NAT, VPN, corporate networks):
-//   - Authenticated requests use the username as input
-//   - Unauthenticated requests use IP + coarse User-Agent/Accept-Language buckets
+// Entity IDs are computed from composite inputs:
+//   - Authenticated requests use the username
+//   - Unauthenticated requests use the client IP only
 type EntityIDService struct {
 	masterSecret   []byte
 	keyCache       map[string][]byte // Cache for derived daily keys
@@ -71,28 +74,13 @@ func NewEntityIDService(config EntityIDConfig) (*EntityIDService, error) {
 // composite inputs. This is the primary method for entity ID generation.
 //
 // For authenticated requests (Username is set): HMAC(daily_key, "user:" + username)
-// For anonymous requests: HMAC(daily_key, "anon:" + IP + "|" + uaBucket + "|" + langBucket)
+// For anonymous requests: HMAC(daily_key, "anon:" + IP)
 //
 // The "user:"/"anon:" prefix prevents collisions between the two input domains.
+// Anonymous keys do not include User-Agent or Accept-Language. Those headers
+// are chosen by the caller, and a fresh value would be a fresh rate-limit bucket.
 //
 // The HMAC output is returned at full width (32 bytes / 64 hex characters).
-// The previous 16-character (64-bit) truncation created a non-trivial birthday
-// collision risk across a day window: two unrelated anonymous visitors sharing
-// an entity ID also share a rate-limit bucket and an enumeration counter, which
-// lets an attacker burn a neighbor's budget or hide inside a noisy shared
-// bucket. Full width drops that collision probability to effectively zero for
-// any realistic daily population at negligible storage cost (the field is TEXT).
-//
-// Browser fingerprint signals (User-Agent, Accept-Language) are reduced to
-// coarse, low-entropy buckets before entering the HMAC. The intent of the
-// composite input is NAT disambiguation, not fingerprint harvesting: a raw
-// User-Agent carries platform, OS version, CPU architecture and exact build
-// numbers, and a raw Accept-Language list with q-values is similarly
-// near-unique, so including them verbatim would bake a strong day-stable
-// tracker into the persisted pseudonym. Coarse bucketing preserves enough
-// signal to distinguish a few co-located browsers behind one NAT while keeping
-// each recipient inside a large anonymity set (e.g. all Tor Browser / Firefox
-// users on the same IP collapse to one bucket).
 func (e *EntityIDService) GetCompositeEntityID(input EntityIDInput) string {
 	timeWindow := e.GetCurrentTimeWindow()
 	dailyKey := e.getDailyKey(timeWindow)
@@ -104,13 +92,11 @@ func (e *EntityIDService) GetCompositeEntityID(input EntityIDInput) string {
 		mac.Write([]byte("user:"))
 		mac.Write([]byte(input.Username))
 	} else if input.IP != nil {
-		// Anonymous: combine IP with coarse browser buckets for NAT disambiguation
+		// Anonymous throttles key only on the IP. User-Agent and
+		// Accept-Language are caller-controlled and must not mint a new
+		// rate-limit identity.
 		mac.Write([]byte("anon:"))
 		mac.Write([]byte(input.IP.String()))
-		mac.Write([]byte("|"))
-		mac.Write([]byte(userAgentBucket(input.UserAgent)))
-		mac.Write([]byte("|"))
-		mac.Write([]byte(acceptLanguageBucket(input.AcceptLanguage)))
 	} else {
 		return "unknown"
 	}
@@ -369,13 +355,9 @@ func GetOrCreateEntityID(c interface{}) string {
 
 	var input EntityIDInput
 
-	// Try to extract username from JWT claims in context (authenticated requests)
 	if ctx, ok := c.(ContextWithGet); ok {
-		if user := ctx.Get("user"); user != nil {
-			// The JWT middleware stores claims; try to extract username
-			if claims, ok := extractUsernameFromClaims(user); ok && claims != "" {
-				input.Username = claims
-			}
+		if username, ok := ctx.Get(ContextUsernameKey).(string); ok && username != "" {
+			input.Username = username
 		}
 	}
 

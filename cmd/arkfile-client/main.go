@@ -1016,8 +1016,16 @@ func handleLoginCommand(client *HTTPClient, config *ClientConfig, args []string)
 			"auth_u":     encodeBase64(authU),
 		}, "")
 		if err != nil {
-			clearBytes(password)
-			return fmt.Errorf("OPAQUE authentication finalization failed: %w", err)
+			if loginResp != nil && loginResp.Error == reregistrationRequiredCode {
+				loginResp, err = client.performReregistration(*usernameFlag, password, loginResp)
+				if err != nil {
+					clearBytes(password)
+					return err
+				}
+			} else {
+				clearBytes(password)
+				return fmt.Errorf("OPAQUE authentication finalization failed: %w", err)
+			}
 		}
 	}
 

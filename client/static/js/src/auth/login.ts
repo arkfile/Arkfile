@@ -175,6 +175,16 @@ export class LoginManager {
       });
 
       if (!responseStep2.ok) {
+        if (responseStep2.status === 409) {
+          const errBody = await responseStep2.json().catch(() => null);
+          if (errBody && errBody.error === ACCOUNT_REQUIRES_REREGISTRATION) {
+            await LoginManager.handleReregistration(credentials, (errBody.data || {}) as ReregistrationRequiredData);
+            return;
+          }
+          hideProgress();
+          showError(errBody?.message || 'Authentication failed');
+          return;
+        }
         const errorText = await responseStep2.text();
         hideProgress();
         showError(`Authentication finalization failed: ${errorText}`);
@@ -275,8 +285,9 @@ export class LoginManager {
   /**
    * Run the one-time OPAQUE re-registration ceremony for a flagged account.
    *
-   * Invoked from login() when the login response step returns
-   * account_requires_reregistration. The browser carries the short-lived
+   * Invoked from login() when login finalize returns
+   * account_requires_reregistration after the password has been proven.
+   * The browser carries the short-lived
    * handoff token via the temp-tier HttpOnly cookie the server set on the 409,
    * so the ceremony requests need no explicit Authorization header.
    *
