@@ -38,7 +38,7 @@ Before running `test-deploy.sh`, the target VPS must have:
    - Port 8443 should NOT be publicly accessible (Caddy proxies to it internally on localhost)
    - DNS A record for the intended domain, e.g. `test.arkfile.net`, pointing to the VPS IP
 4. **System packages** (script will verify/install):
-   - Go 1.26+ (from package manager or manual install)
+   - Go 1.27.5+ (from package manager or manual install; the `go` line in go.mod)
    - gcc, make, cmake, pkg-config, git
    - libsodium-dev (or libsodium-devel on RHEL-family)
    - openssl, curl, ca-certificates
@@ -1004,12 +1004,12 @@ dnf config-manager --set-enabled crb
 dnf install -y glibc-static libsodium-static
 ```
 
-6. Install Go 1.26+ manually (package manager version too old)
+6. Install Go 1.27.5+ manually (package manager version too old)
 ```bash
 dnf remove -y golang   # remove old version if installed
 cd /tmp
-curl -LO https://go.dev/dl/go1.26.1.linux-amd64.tar.gz
-tar -C /usr/local -xzf go1.26.1.linux-amd64.tar.gz
+curl -LO https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+tar -C /usr/local -xzf go1.27.5.linux-amd64.tar.gz
 cat > /etc/profile.d/golang.sh << 'EOF'
 export PATH=$PATH:/usr/local/go/bin
 EOF

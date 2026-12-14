@@ -65,7 +65,7 @@ RUN cd /build/liboprf/src && \
     make SODIUM_PATH=/usr/local LIBOPRF_PATH=/build/liboprf/src
 
 # === STAGE 2: Go Builder ===
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 RUN apk add --no-cache gcc musl-dev
 
 # Copy static C libraries from stage 1
@@ -133,7 +133,7 @@ rqlite is pure Go -- `CGO_ENABLED=0` works perfectly. This is a true minimal scr
 
 ```containerfile
 # === STAGE 1: Builder ===
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 RUN apk add --no-cache git
 WORKDIR /src
 RUN git clone --depth 1 --branch v9.4.1 https://github.com/rqlite/rqlite.git . && \

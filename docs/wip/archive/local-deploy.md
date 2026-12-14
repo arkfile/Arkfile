@@ -38,7 +38,7 @@ Before running `local-deploy.sh`, the target machine must have:
 1. **OS**: Debian 12+, Ubuntu 22.04+, Alma/Rocky 9+, or Fedora 39+
 2. **Hardware**: Minimum 2 vCPU, 4GB RAM, 20GB storage
 3. **System packages** (script will verify):
-   - Go 1.26+ (from package manager or manual install)
+   - Go 1.27.5+ (from package manager or manual install; the `go` line in go.mod)
    - gcc, make, cmake, pkg-config, git
    - libsodium-dev (or libsodium-devel on RHEL-family)
    - openssl, curl, ca-certificates

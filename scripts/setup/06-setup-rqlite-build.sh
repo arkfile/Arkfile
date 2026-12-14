@@ -131,7 +131,7 @@ install_dependencies() {
         
         if [ "$GO_SKIP" != "true" ]; then
             echo "Warning: Distro Go packages are often outdated. Consider installing Go manually from https://golang.org/dl/"
-            echo "Skipping golang-go package due to version concerns. Please ensure Go 1.26+ is installed."
+            echo "Skipping golang-go package due to version concerns. Please ensure Go 1.27.5+ is installed."
         fi
     elif command -v dnf &> /dev/null; then
         echo "Using dnf package manager..."
@@ -171,7 +171,7 @@ install_dependencies() {
         fi
     else
         echo -e "${RED}No supported package manager found${NC}"
-        echo "Please install manually: git, go (1.26+), make, gcc, ca-certificates, curl"
+        echo "Please install manually: git, go (1.27.5+), make, gcc, ca-certificates, curl"
         echo "Detected OS: $OS"
         exit 1
     fi
@@ -184,7 +184,7 @@ compare_go_versions() {
     local version1="$1"
     local version2="$2"
     
-    # Extract version numbers (e.g., "1.24.4" from "go1.24.4")
+    # Extract version numbers (e.g., "1.27.5" from "go1.27.5")
     local v1=$(echo "$version1" | sed 's/^go//' | sed 's/\./ /g')
     local v2=$(echo "$version2" | sed 's/^go//' | sed 's/\./ /g')
     
@@ -209,7 +209,7 @@ compare_go_versions() {
 
 # Function to get minimum required Go version from go.mod files
 get_minimum_go_version() {
-    local min_version="1.26"  # Default fallback
+    local min_version="1.27.5"  # Default fallback; go.mod is the authority when present
     
     # Check project's go.mod
     if [ -f "go.mod" ]; then
@@ -307,10 +307,10 @@ check_go_available() {
         exit 1
     fi
     
-    # Extract version (e.g., "go1.24.4" from "go version go1.24.4 linux/amd64")
+    # Extract version (e.g., "go1.27.5" from "go version go1.27.5 linux/amd64")
     DETECTED_GO_VERSION=$(echo "$GO_VERSION_OUTPUT" | grep -o 'go[0-9]\+\.[0-9]\+\.[0-9]\+' | head -1)
     if [ -z "$DETECTED_GO_VERSION" ]; then
-        # Fallback for versions without patch number (e.g., "go1.24")
+        # Fallback for versions without patch number (e.g., "go1.27")
         DETECTED_GO_VERSION=$(echo "$GO_VERSION_OUTPUT" | grep -o 'go[0-9]\+\.[0-9]\+' | head -1)
     fi
     

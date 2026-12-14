@@ -252,6 +252,8 @@ The following accounts are **DEVELOPMENT ONLY** and are automatically blocked in
 
 **Go Installation:**
 
+Arkfile requires Go 1.27.5 or later, which is the `go` line in `go.mod`. Distro packages are often older than that. Use the manual install below when `go version` reports anything earlier.
+
 **Option 1: Package Manager (Recommended)**
 ```bash
 # Debian/Ubuntu
@@ -278,9 +280,9 @@ go version
 
 **Option 2: Manual Install (Latest Version)**
 ```bash
-# Install Go 1.26.0 or later
-wget https://go.dev/dl/go1.26.0.linux-amd64.tar.gz
-sudo tar -C /usr/local -xzf go1.26.0.linux-amd64.tar.gz
+# Install Go 1.27.5 or later (the `go` line in go.mod)
+wget https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+sudo tar -C /usr/local -xzf go1.27.5.linux-amd64.tar.gz
 
 # Add Go to PATH for manual installs
 echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.bashrc

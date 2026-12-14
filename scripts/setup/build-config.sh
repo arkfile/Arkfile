@@ -1075,12 +1075,12 @@ require_bun_zig_build() {
     return 0
 }
 
-# Print the `go` directive from the repository go.mod (e.g. 1.26.9).
+# Print the `go` directive from the repository go.mod (e.g. 1.27.5).
 gomod_go_version() {
     grep '^go [0-9]' "$BUILD_CONFIG_DIR/../../go.mod" 2>/dev/null | awk '{print $2}' | head -1
 }
 
-# Return 0 when Go version $1 (e.g. 1.26.9 or go1.26.9) is at least $2.
+# Return 0 when Go version $1 (e.g. 1.27.5 or go1.27.5) is at least $2.
 go_version_at_least() {
     local have="${1#go}" want="${2#go}" have_num want_num
     [ -n "$have" ] && [ -n "$want" ] || return 1

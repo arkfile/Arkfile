@@ -449,7 +449,7 @@ Many scripts support environment variables for customization:
 ## Script Dependencies
 
 ### Prerequisites
-- Go 1.26.0+ (for building)
+- Go 1.27.5+ (for building; the `go` line in go.mod)
 - Bun 1.3.14 (last Zig-built 1.3.x; for TypeScript compilation and WebAssembly tests). Do not use 1.4 or later.
 - Python 3 (for some maintenance scripts)
 - curl (for health checks)

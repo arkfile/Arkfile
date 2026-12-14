@@ -88,31 +88,30 @@ find_go_binary() {
 }
 
 check_go_version() {
-    local required_major=1
-    local required_minor=26
+    local go_binary required_version current_version
+    required_version="$(gomod_go_version)"
+    if [ -z "$required_version" ]; then
+        required_version="1.27.5"
+    fi
 
-    local go_binary
     if ! go_binary=$(find_go_binary); then
         echo "[X] Go compiler not found in standard locations"
         echo "   Checked: PATH, /usr/bin/go, /usr/local/bin/go, /usr/local/go/bin/go"
-        echo "   Please install Go 1.26+ from your package manager or https://golang.org"
+        echo "   Please install Go ${required_version} or later from https://go.dev/dl/"
         exit 1
     fi
 
     echo "[OK] Found Go at: $go_binary"
 
-    local current_version=$("$go_binary" version | grep -o 'go[0-9]\+\.[0-9]\+' | sed 's/go//')
-    local current_major=$(echo $current_version | cut -d. -f1)
-    local current_minor=$(echo $current_version | cut -d. -f2)
+    current_version=$("$go_binary" version | grep -o 'go[0-9]\+\.[0-9]\+\(\.[0-9]\+\)\?' | head -1 | sed 's/^go//')
 
-    if [ "$current_major" -lt "$required_major" ] ||
-       ([ "$current_major" -eq "$required_major" ] && [ "$current_minor" -lt "$required_minor" ]); then
-        echo "[X] Go version $current_version is too old"
-        echo "Required: Go ${required_major}.${required_minor}+ (from go.mod)"
+    if ! go_version_at_least "$current_version" "$required_version"; then
+        echo "[X] Go version ${current_version:-unknown} is too old"
+        echo "Required: Go ${required_version} or later (from go.mod)"
         exit 1
     fi
 
-    echo "[OK] Go version $current_version meets requirements (>= ${required_major}.${required_minor})"
+    echo "[OK] Go version $current_version meets requirements (>= ${required_version})"
 }
 
 # =============================================================================
