@@ -92,7 +92,21 @@ func TestFloodGuard_NoPenaltyUnderThreshold(t *testing.T) {
 	}
 }
 
-// TestFloodGuard_Tier1At10Hits verifies tier 1 penalty at 10 hits
+// TestFloodGuard_ResetClearsPenalty verifies a dev reset drops an active block.
+func TestFloodGuard_ResetClearsPenalty(t *testing.T) {
+	g := newTestFloodGuard()
+	entity := "test-entity-reset"
+	for i := 0; i < 10; i++ {
+		g.RecordUnauthorizedHit(entity)
+	}
+	if blocked, _ := g.IsBlocked(entity); !blocked {
+		t.Fatal("entity should be blocked before reset")
+	}
+	g.reset()
+	if blocked, _ := g.IsBlocked(entity); blocked {
+		t.Fatal("entity should not be blocked after reset")
+	}
+}
 func TestFloodGuard_Tier1At10Hits(t *testing.T) {
 	g := newTestFloodGuard()
 	entity := "test-entity-t1"

@@ -170,7 +170,7 @@ CYAN='\033[0;36m'
 NC='\033[0m'
 
 success() { echo -e "${GREEN}[OK] $1${NC}"; echo "[OK] $1" >> "$LOG_FILE"; }
-error()   { echo -e "${RED}[X] $1${NC}"; echo "[ERROR] $1" >> "$LOG_FILE"; }
+error()   { echo -e "${RED}[X] $1${NC}" >&2; echo "[ERROR] $1" >> "$LOG_FILE"; }
 warning() { echo -e "${YELLOW}[!] $1${NC}"; echo "[WARN] $1" >> "$LOG_FILE"; }
 info()    { echo -e "${CYAN}[i] $1${NC}"; echo "[INFO] $1" >> "$LOG_FILE"; }
 scenario() { echo -e "\n${BLUE}$1${NC}"; echo -e "\n=== $1 ===" >> "$LOG_FILE"; }
@@ -3764,6 +3764,23 @@ run_security_rate_limits() {
         error "Flood guard security event not found in admin security-events (suspicious_pattern)"
         echo "$sec_flood_output"
         record_test "Flood guard: security event recorded (unauthorized_flood)" "FAIL"
+    fi
+
+    # The probes share this machine's IP with every later login. Clear the
+    # in-memory penalty before the next group, or that login is refused and
+    # the suite stops.
+    local admin_token reset_code
+    admin_token=$(jq -r '.access_token // empty' "$HOME/.arkfile-admin-session.json" 2>/dev/null)
+    reset_code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST \
+        -H "Authorization: Bearer $admin_token" \
+        -H "Content-Type: application/json" \
+        -d '{}' \
+        "$SERVER_URL/api/admin/dev-test/flood-guard/reset" 2>/dev/null)
+    if [ "$reset_code" = "200" ]; then
+        record_test "Flood guard: test IP penalty cleared" "PASS"
+    else
+        error "Flood guard reset failed: HTTP $reset_code"
+        record_test "Flood guard: test IP penalty cleared" "FAIL"
     fi
 
     success "Security rate limits complete"

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -286,8 +287,26 @@ func presentedSessionToken(c echo.Context) string {
 	return ""
 }
 
-// isAuthenticatedRequest checks whether the request carries a valid JWT token.
-// Authenticated users who hit 404s (e.g. deleted file) should not be penalized.
+// reset drops every in-memory flood tracker. Dev/test only. A rate-limit
+// demonstration must not leave the test host's IP blocked for the rest of
+// the run, because anonymous identity is the client IP.
+func (g *floodGuardService) reset() {
+	g.mu.Lock()
+	g.trackers = make(map[string]*floodTracker)
+	g.mu.Unlock()
+}
+
+// AdminResetFloodGuard clears the in-memory anonymous flood counters.
+// Registered only when the dev/test admin API is enabled.
+func AdminResetFloodGuard(c echo.Context) error {
+	if _, errResp := requireAdminWithUsername(c); errResp != nil {
+		return errResp
+	}
+	defaultFloodGuard.reset()
+	return JSONResponse(c, http.StatusOK, "Flood guard reset", nil)
+}
+
+// isAuthenticatedRequest reports whether route middleware has already accepted a JWT.
 func isAuthenticatedRequest(c echo.Context) bool {
 	return c.Get("user") != nil
 }

@@ -394,6 +394,7 @@ func RegisterRoutes() {
 		// so it does not leave the test host's entityID in a multi-hour
 		// cooldown that would block manual testing afterward. Dev/test only.
 		devTestAdminGroup.POST("/registration-throttle/reset", AdminResetRegistrationThrottle)
+		devTestAdminGroup.POST("/flood-guard/reset", AdminResetFloodGuard)
 		devTestAdminGroup.POST("/sessions/shift", AdminShiftSessionClocks)
 	}
 }
