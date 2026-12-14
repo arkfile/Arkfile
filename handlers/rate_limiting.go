@@ -509,6 +509,16 @@ func getOrCreateAuthRateLimitEntry(endpointType, entityID string) (*AuthRateLimi
 	return &entry, nil
 }
 
+// recordRegisterConflict counts a "username already registered" answer.
+// Creating a new account is not a failure: the daily success throttle covers
+// that, and counting every sign-up here blocks the allowed free registrations.
+func recordRegisterConflict(c echo.Context) {
+	entityID := logging.GetOrCreateEntityID(c)
+	if err := recordAuthFailedAttempt("register", entityID); err != nil {
+		logging.ErrorLogger.Printf("Failed to record registration conflict: %v", err)
+	}
+}
+
 // recordAuthFailedAttempt records a failed authentication attempt
 func recordAuthFailedAttempt(endpointType, entityID string) error {
 	shareID := "auth_" + endpointType + "_" + entityID

@@ -346,12 +346,6 @@ func OpaqueRegisterResponse(c echo.Context) error {
 		logging.ErrorLogger.Printf("OPAQUE registration response bind error: %v", err)
 		return JSONError(c, http.StatusBadRequest, "Invalid request format")
 	}
-	// Count every registration-response attempt, including names that already
-	// exist, so the register rate limiter is not a no-op.
-	entityID := logging.GetOrCreateEntityID(c)
-	if recordErr := recordAuthFailedAttempt("register", entityID); recordErr != nil {
-		logging.ErrorLogger.Printf("Failed to record registration attempt: %v", recordErr)
-	}
 
 	// Validate username format (fail fast before creating OPAQUE session)
 	if request.Username == "" {
@@ -365,6 +359,7 @@ func OpaqueRegisterResponse(c echo.Context) error {
 	folded := utils.FoldUsername(request.Username)
 	exists, err := models.UserFoldedExists(database.DB, folded)
 	if err == nil && exists {
+		recordRegisterConflict(c)
 		return JSONError(c, http.StatusConflict, "Username already registered")
 	}
 
@@ -438,6 +433,7 @@ func OpaqueRegisterFinalize(c echo.Context) error {
 	if err == nil && exists {
 		// Clean up session
 		auth.DeleteAuthSession(database.DB, request.SessionID)
+		recordRegisterConflict(c)
 		return JSONError(c, http.StatusConflict, "Username already registered")
 	}
 
