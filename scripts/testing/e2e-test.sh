@@ -3708,67 +3708,44 @@ run_admin_operations() {
 }
 
 # Tests that entities generating excessive 401/404 responses get progressively blocked.
-# Uses a distinct User-Agent to isolate this test's entity ID from other curl calls.
+# Anonymous entity IDs are HMAC(daily key, "anon:" + client IP). User-Agent and
+# Accept-Language do not split the bucket, so earlier 401/404s in this run share
+# the counter. A clean counter blocks on the request after the 10th hit. A
+# counter that already has hits from this suite blocks sooner. Either way a
+# block must appear within one threshold window of new probes.
 run_security_rate_limits() {
     group "Security rate limits"
 
     local FLOOD_UA="arkfile-flood-test-scanner"
-    # Isolate this test's entity ID from other curl probes. The entity ID is
-    # HMAC(key, "anon:" + IP + "|" + uaBucket + "|" + langBucket). On loopback
-    # the IP is fixed, and the custom UA above collapses into the "other" UA
-    # bucket (shared with curl's own UA), so the only remaining axis we control
-    # is the Accept-Language bucket. A distinct primary language ("xx") yields a
-    # distinct langBucket, giving this test a fresh flood-guard counter that
-    # other UA-less curl probes in the suite do not pollute. See
-    # logging/entity_id.go acceptLanguageBucket.
-    local FLOOD_LANG="xx"
-    scenario "Unauthenticated probes under threshold"
-    local all_under_threshold=true
-    for i in $(seq 1 9); do
-        local probe_code
-        probe_code=$(curl -sk -o /dev/null -w '%{http_code}' \
+    scenario "Flood guard blocks within one threshold window"
+    local blocked_headers=""
+    local blocked_on=0
+    local i
+    for i in $(seq 1 12); do
+        local probe_headers probe_code
+        probe_headers=$(curl -sk -D - -o /dev/null \
             -H "User-Agent: $FLOOD_UA" \
-            -H "Accept-Language: $FLOOD_LANG" \
             "${SERVER_URL}/wp-scan-${i}.php" 2>/dev/null)
+        probe_code=$(echo "$probe_headers" | head -1 | awk '{print $2}')
+        info "Probe $i: HTTP $probe_code"
         if [ "$probe_code" = "429" ]; then
-            all_under_threshold=false
-            warning "Probe $i/9 got 429 (unexpected, flood guard triggered too early)"
+            blocked_headers="$probe_headers"
+            blocked_on=$i
+            break
         fi
     done
-    if [ "$all_under_threshold" = true ]; then
-        record_test "Flood guard: 9 probes under threshold (no 429)" "PASS"
+    if [ "$blocked_on" -ge 1 ]; then
+        record_test "Flood guard: 429 returned within threshold window" "PASS"
+        info "Flood guard blocked entity on probe $blocked_on"
     else
-        record_test "Flood guard: 9 probes under threshold (no 429)" "FAIL"
-    fi
-    scenario "Tenth probe triggers flood guard"
-    local probe_10_code
-    probe_10_code=$(curl -sk -o /dev/null -w '%{http_code}' \
-        -H "User-Agent: $FLOOD_UA" \
-        -H "Accept-Language: $FLOOD_LANG" \
-        "${SERVER_URL}/wp-scan-10.php" 2>/dev/null)
-    info "Probe 10: HTTP $probe_10_code"
-    # The 10th request itself may or may not get 429 (depends on whether the middleware
-    # counts the response and blocks in the same request or the next). Record it.
-    scenario "Eleventh probe gets 429 when blocked"
-    local probe_11_code probe_11_headers
-    probe_11_headers=$(curl -sk -D - -o /dev/null \
-        -H "User-Agent: $FLOOD_UA" \
-        -H "Accept-Language: $FLOOD_LANG" \
-        "${SERVER_URL}/wp-scan-11.php" 2>/dev/null)
-    probe_11_code=$(echo "$probe_11_headers" | head -1 | awk '{print $2}')
-
-    if [ "$probe_11_code" = "429" ]; then
-        record_test "Flood guard: 429 returned after threshold" "PASS"
-        info "Flood guard blocked entity with 429 after 10+ unauthorized requests"
-    else
-        error "Expected 429 on 11th probe, got HTTP $probe_11_code"
-        record_test "Flood guard: 429 returned after threshold" "FAIL"
+        error "Expected 429 within 12 probes of one IP, never blocked"
+        record_test "Flood guard: 429 returned within threshold window" "FAIL"
     fi
     scenario "Verify Retry-After header on flood guard response"
-    if echo "$probe_11_headers" | grep -qi "Retry-After"; then
+    if [ -n "$blocked_headers" ] && echo "$blocked_headers" | grep -qi "Retry-After"; then
         record_test "Flood guard: Retry-After header present" "PASS"
         local retry_val
-        retry_val=$(echo "$probe_11_headers" | grep -i "Retry-After" | awk '{print $2}' | tr -d '\r')
+        retry_val=$(echo "$blocked_headers" | grep -i "Retry-After" | awk '{print $2}' | tr -d '\r')
         info "Retry-After: ${retry_val}s"
     else
         error "429 response missing Retry-After header"
