@@ -111,4 +111,4 @@ Command-Line arkfile-client Go Utility
 8. Share a file, download it from a separate private browser session
 9. Revoke the share, and attempt to download it again
 10. Export an .arkbackup of a file, use arkfile-client to decrypt locally, check tags
-11. `export --all --output-dir DIR`, `backup-manifest create/verify`, then `decrypt-blob --bundle-dir DIR` on a terminal and enter each custom password after its hint
+11. `export --all --output-dir DIR`, `backup-manifest create/verify`, `verify-file --file PATH --sha256 HEX` on a local file, then `decrypt-blob --bundle-dir DIR` on a terminal and enter each custom password after its hint

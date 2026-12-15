@@ -62,6 +62,7 @@ COMMANDS:
     export            Export encrypted files as .arkbackup bundles (one, selected, tagged, or all)
     decrypt-blob      Decrypt or inspect .arkbackup bundles offline (no network required)
     backup-manifest   Create or verify an integrity manifest for a bundle folder (no password)
+    verify-file       Compare a local file to a SHA-256 digest (no password, no server)
     contact-info      Manage your contact information (get, set, delete)
     billing           PAYG balance, usage, and top-ups
     subscription      Subscription plans and Subscription Bridge checkout
@@ -94,6 +95,7 @@ EXAMPLES:
     arkfile-client decrypt-blob --bundle-dir ./backup --output-dir ./restore
     arkfile-client backup-manifest create --bundle-dir ./backup
     arkfile-client backup-manifest verify --bundle-dir ./backup
+    arkfile-client verify-file --file document.pdf --sha256 <64 hex characters>
     arkfile-client list-files
     arkfile-client list-files --json
     arkfile-client list-files --tags 'Food,FUN'
@@ -265,7 +267,7 @@ func main() {
 	args := flag.Args()[1:]
 
 	// Auto-start agent for most commands
-	if command != "agent" && command != "__agent-daemon" && command != "version" && command != "" {
+	if command != "agent" && command != "__agent-daemon" && command != "version" && command != "verify-file" && command != "" {
 		if err := ensureAgentRunning(); err != nil {
 			logVerbose("Warning: Failed to start agent: %v", err)
 		}
@@ -343,6 +345,11 @@ func main() {
 	case "backup-manifest":
 		if err := handleBackupManifestCommand(args); err != nil {
 			logError("Backup manifest failed: %v", err)
+			os.Exit(1)
+		}
+	case "verify-file":
+		if err := handleVerifyFileCommand(args); err != nil {
+			logError("Verify file failed: %v", err)
 			os.Exit(1)
 		}
 	case "generate-totp":

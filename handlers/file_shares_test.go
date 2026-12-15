@@ -380,6 +380,11 @@ func TestGetShareDownloadMetadata_OmitsOwnerMetadataAndHints(t *testing.T) {
 	c, rec, mock, _ := setupTestEnv(t, http.MethodGet, "/api/public/shares/"+shareID+"/metadata", nil)
 	c.SetParamNames("id")
 	c.SetParamValues(shareID)
+	ticketKey, keyErr := crypto.GetShareTicketKey()
+	require.NoError(t, keyErr)
+	ticket, ticketErr := crypto.IssueShareTicket(ticketKey, shareID, "uninitialized", time.Now())
+	require.NoError(t, ticketErr)
+	c.Request().Header.Set("X-Share-Ticket", ticket)
 
 	shareSQL := `SELECT file_id, expires_at, revoked_at, revoked_reason, access_count, max_accesses FROM file_share_keys WHERE share_id = \?`
 	mock.ExpectQuery(shareSQL).WithArgs(shareID).WillReturnRows(
@@ -412,6 +417,27 @@ func TestGetShareDownloadMetadata_OmitsOwnerMetadataAndHints(t *testing.T) {
 		}
 	}
 	assert.NotContains(t, rec.Body.String(), "password_hint")
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestGetShareDownloadMetadata_RequiresTicket(t *testing.T) {
+	shareID := testShareID
+	c, _, mock, _ := setupTestEnv(t, http.MethodGet, "/api/public/shares/"+shareID+"/metadata", nil)
+	c.SetParamNames("id")
+	c.SetParamValues(shareID)
+
+	shareSQL := `SELECT file_id, expires_at, revoked_at, revoked_reason, access_count, max_accesses FROM file_share_keys WHERE share_id = \?`
+	mock.ExpectQuery(shareSQL).WithArgs(shareID).WillReturnRows(
+		sqlmock.NewRows([]string{"file_id", "expires_at", "revoked_at", "revoked_reason", "access_count", "max_accesses"}).
+			AddRow("11111111-2222-4333-8444-555555555555", nil, nil, nil, 0, nil),
+	)
+
+	err := GetShareDownloadMetadata(c)
+	require.Error(t, err)
+	httpErr, ok := err.(*echo.HTTPError)
+	require.True(t, ok)
+	assert.Equal(t, http.StatusForbidden, httpErr.Code)
+	assert.Contains(t, httpErr.Message, "ticket")
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 

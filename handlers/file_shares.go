@@ -439,7 +439,7 @@ func validateShareDownloadCredential(c echo.Context, shareID string, chunkIndex 
 
 	ticket := c.Request().Header.Get("X-Share-Ticket")
 	if ticket == "" {
-		logging.WarningLogger.Printf("Chunk download attempt without share ticket: share_id=%s", shareID[:8])
+		logging.WarningLogger.Printf("Share download without ticket: share_id=%s", shareLogRef(shareID))
 		return echo.NewHTTPError(http.StatusForbidden, "Share download ticket required")
 	}
 
@@ -450,15 +450,20 @@ func validateShareDownloadCredential(c echo.Context, shareID string, chunkIndex 
 	}
 	if _, err := arkcrypto.VerifyShareTicket(ticketKey, ticket, shareID, entityID, time.Now()); err != nil {
 		logging.WarningLogger.Printf("Invalid share ticket: share_id=%s, entity_id=%s, error=%v", shareID[:8], entityID, err)
+		details := map[string]interface{}{
+			"endpoint":        "download_share_chunk",
+			"share_id_prefix": shareID[:min(8, len(shareID))],
+			"credential":      "ticket",
+		}
+		if chunkIndex >= 0 {
+			details["chunk_index"] = chunkIndex
+		} else {
+			details["endpoint"] = "get_share_download_metadata"
+		}
 		logging.LogSecurityEventWithEntityID(
 			logging.EventInvalidDownloadToken,
 			entityID,
-			map[string]interface{}{
-				"endpoint":        "download_share_chunk",
-				"share_id_prefix": shareID[:min(8, len(shareID))],
-				"chunk_index":     chunkIndex,
-				"credential":      "ticket",
-			},
+			details,
 		)
 		if recordErr := recordFailedAttempt(shareID, entityID); recordErr != nil {
 			logging.ErrorLogger.Printf("Failed to record invalid ticket attempt: %v", recordErr)
@@ -818,6 +823,10 @@ func GetShareDownloadMetadata(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to process request")
 	} else if blocked {
 		return echo.NewHTTPError(http.StatusForbidden, "Download limit reached")
+	}
+
+	if err := validateShareDownloadCredential(c, shareID, -1); err != nil {
+		return err
 	}
 
 	// Get file chunk info

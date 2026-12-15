@@ -248,6 +248,8 @@ The export GET is a normal protected route under the full-session MFA stack (JWT
 
 **Offline decryption:** `arkfile-client decrypt-blob --bundle <file>.arkbackup --output <file>` decrypts a bundle locally with no server access required. Repeatable `--bundle` or `--bundle-dir DIR` with `--output-dir` restores many bundles, grouped by Account Key with one password entry per group; `--inspect` shows decrypted owner metadata without reading payloads. `--username` is optional; when supplied, it must match every bundle's `owner_username`.
 
+**Local file check:** `arkfile-client verify-file --file PATH --sha256 HEX` streams SHA-256 of a local file and compares it to the expected digest. It takes no password and does not contact the server. A match prints the digest. A mismatch exits non-zero.
+
 **Integrity manifest:** `arkfile-client backup-manifest create|verify --bundle-dir DIR` writes or checks an optional local `arkbackup-manifest.json` listing only each bundle's stored name, `file_id`, bundle version, byte length, and whole-bundle SHA-256. It needs no password and no server.
 
 ---
@@ -281,11 +283,13 @@ File sharing is split into two namespaces:
 1. Open `/shared/:id` (or use CLI) and fetch the share envelope from `/api/public/shares/:id/envelope`
 2. Decrypt envelope with share password to obtain FEK and Download Token
 3. Exchange the Download Token for a short-lived share ticket via `/api/public/shares/:id/ticket`
-4. Fetch metadata using the share ticket
+4. Fetch metadata with `X-Share-Ticket`. The envelope endpoint stays open so the recipient can obtain the salt and ciphertext before deriving the share key. Metadata and chunk downloads require the ticket.
 5. Download each chunk sequentially using the share ticket
 6. Decrypt each chunk using AES-GCM with the FEK
 
-The Download Token is cryptographically bound to the share via AAD (Additional Authenticated Data), preventing token reuse across different shares. Chunk requests use a short-lived share ticket rather than the static download token.
+The Download Token is cryptographically bound to the share via AAD (Additional Authenticated Data), preventing token reuse across different shares. Chunk requests use a short-lived share ticket rather than the static download token. The ticket is bound to the recipient's entity ID and expires in 10 minutes. Clients refresh it and retry a 403.
+
+After decrypting the share envelope, every client must validate the embedded `kdf_params` against the compile-time Argon2id floors before using the derived share key. The algorithm must be `argon2id`, and memory, iterations, parallelism, and derived key length must each be at least the floors in `crypto/argon2id-params.json` (the same floors `crypto.ValidateShareKDFParams` enforces). A missing or weaker parameter block means the envelope is rejected. The server cannot see these parameters because they are inside the encrypted envelope.
 
 ---
 

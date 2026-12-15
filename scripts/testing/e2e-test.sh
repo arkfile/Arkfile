@@ -1230,6 +1230,23 @@ run_files_custom_password() {
         record_test "Custom test file creation" "PASS"
         CUSTOM_FILE_SHA256=$(sha256sum "$custom_test_file" | awk '{print $1}')
         info "Custom file SHA-256: $CUSTOM_FILE_SHA256"
+        local vf_out vf_code vf_bad_out vf_bad_code
+        safe_exec vf_out vf_code \
+            $CLIENT verify-file --file "$custom_test_file" --sha256 "$CUSTOM_FILE_SHA256"
+        if [ $vf_code -eq 0 ]; then
+            record_test "verify-file matches local SHA-256" "PASS"
+        else
+            error "verify-file failed:"; echo "$vf_out"
+            record_test "verify-file matches local SHA-256" "FAIL"
+        fi
+        safe_exec vf_bad_out vf_bad_code \
+            $CLIENT verify-file --file "$custom_test_file" --sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+        if [ $vf_bad_code -ne 0 ]; then
+            record_test "verify-file rejects a wrong digest" "PASS"
+        else
+            error "verify-file accepted a wrong digest"
+            record_test "verify-file rejects a wrong digest" "FAIL"
+        fi
     else
         error "Failed to generate custom test file:"; echo "$gen_output"
         record_test "Custom test file creation" "FAIL"
@@ -3017,9 +3034,19 @@ run_shares() {
     scenario "Share D public responses carry no password hint"
     sleep 2 # Rate limit buffer
     if [ -n "$SHARE_D_ID" ] && [ -n "$CUSTOM_HINT_SENTINEL" ]; then
-        local share_d_env share_d_meta
+        local share_d_env share_d_meta share_d_meta_code share_d_meta_body
         share_d_env=$(curl -sk "${SERVER_URL}/api/public/shares/${SHARE_D_ID}/envelope" 2>/dev/null || true)
-        share_d_meta=$(curl -sk "${SERVER_URL}/api/public/shares/${SHARE_D_ID}/metadata" 2>/dev/null || true)
+        share_d_meta_body="$TEST_DATA_DIR/share_d_meta_noticket.txt"
+        share_d_meta_code=$(curl -sk -o "$share_d_meta_body" -w '%{http_code}' \
+            "${SERVER_URL}/api/public/shares/${SHARE_D_ID}/metadata" 2>/dev/null || true)
+        share_d_meta=$(cat "$share_d_meta_body" 2>/dev/null || true)
+        rm -f "$share_d_meta_body"
+        if [ "$share_d_meta_code" = "403" ]; then
+            record_test "Share metadata without ticket rejected" "PASS"
+        else
+            error "Share metadata without a ticket returned HTTP $share_d_meta_code"
+            record_test "Share metadata without ticket rejected" "FAIL"
+        fi
         if [ -z "$share_d_env" ]; then
             error "Share D envelope response was empty"
             record_test "Share D hint privacy canary" "FAIL"

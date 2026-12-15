@@ -47,10 +47,22 @@ function renderCredentialList(container: HTMLElement, credentials: MFACredential
           <strong>${methodDisplayName(cred)}</strong>
           ${cred.created_at ? `<div style="font-size: 0.85rem; color: var(--foam-2);">Enrolled ${new Date(cred.created_at).toLocaleString()}</div>` : ''}
         </div>
-        <button type="button" class="secondary-button mfa-remove-btn" data-id="${escapeHtml(cred.credential_id)}">Remove</button>
+        <div style="display:flex; gap: 0.5rem; flex-wrap: wrap;">
+          ${cred.method_type === 'webauthn' ? `<button type="button" class="secondary-button mfa-rename-btn" data-id="${escapeHtml(cred.credential_id)}" data-label="${escapeHtml(cred.label || '')}">Rename</button>` : ''}
+          <button type="button" class="secondary-button mfa-remove-btn" data-id="${escapeHtml(cred.credential_id)}">Remove</button>
+        </div>
       </div>
     </div>
   `).join('');
+
+  container.querySelectorAll('.mfa-rename-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = (btn as HTMLElement).dataset.id;
+      const current = (btn as HTMLElement).dataset.label || '';
+      if (!id) return;
+      beginRename(container, id, current);
+    });
+  });
 
   container.querySelectorAll('.mfa-remove-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -82,6 +94,49 @@ function renderCredentialList(container: HTMLElement, credentials: MFACredential
       showSuccess('Second factor removed. Please sign in again.');
       window.location.reload();
     });
+  });
+}
+
+function beginRename(container: HTMLElement, credentialID: string, current: string): void {
+  const button = container.querySelector(`.mfa-rename-btn[data-id="${CSS.escape(credentialID)}"]`);
+  const actions = button?.parentElement;
+  if (!actions) return;
+  actions.replaceChildren();
+
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.maxLength = 64;
+  input.value = current;
+  input.setAttribute('aria-label', 'Security key label');
+  input.style.maxWidth = '16rem';
+
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.className = 'secondary-button';
+  save.textContent = 'Save';
+
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'secondary-button';
+  cancel.textContent = 'Cancel';
+
+  actions.append(input, save, cancel);
+  input.focus();
+
+  cancel.addEventListener('click', () => {
+    void loadMFASettingsPanel();
+  });
+  save.addEventListener('click', async () => {
+    const response = await authenticatedFetch(`/api/mfa/credentials/${encodeURIComponent(credentialID)}/label`, {
+      method: 'PATCH',
+      body: JSON.stringify({ label: input.value.trim() }),
+    });
+    if (!response.ok) {
+      showError('Failed to rename security key. Use at most 64 printable ASCII characters, or leave the label empty to clear it.');
+      return;
+    }
+    showSuccess('Security key label updated.');
+    await loadMFASettingsPanel();
   });
 }
 
