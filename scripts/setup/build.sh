@@ -688,6 +688,7 @@ run_security_audits_and_sbom() {
         --exclude './client/static/js/node_modules/**' \
         --exclude './vendor/**' \
         --exclude './vendor_c/**' \
+        --exclude './clients/kotlin/**' \
         -o "cyclonedx-json=${sbom_base}"; then
         echo -e "${RED}[X] Syft failed to generate the dependency SBOM${NC}"
         exit 1

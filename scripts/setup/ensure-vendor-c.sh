@@ -126,7 +126,8 @@ try_git_submodules() {
     if git submodule update --init --recursive --force \
         "$VENDOR_C_LIBOPAQUE_DIR" \
         "$VENDOR_C_LIBOPRF_DIR" \
-        "$LIBSODIUM_DIR" 2>/dev/null; then
+        "$LIBSODIUM_DIR" \
+        "$VENDOR_C_ARGON2_DIR" 2>/dev/null; then
         return 0
     fi
     if git submodule update --init --recursive --force 2>/dev/null; then
@@ -138,7 +139,8 @@ try_git_submodules() {
 vendor_c_sources_present() {
     [ -f "$OPAQUE_C_SOURCE" ] && \
     [ -f "$OPRF_C_SOURCE" ] && \
-    { [ -f "$LIBSODIUM_DIR/configure" ] || [ -f "$LIBSODIUM_DIR/autogen.sh" ]; }
+    { [ -f "$LIBSODIUM_DIR/configure" ] || [ -f "$LIBSODIUM_DIR/autogen.sh" ]; } && \
+    [ -f "$VENDOR_C_ARGON2_DIR/include/argon2.h" ]
 }
 
 ensure_vendor_c_sources() {
@@ -173,12 +175,19 @@ ensure_vendor_c_sources() {
         "$VENDOR_C_LIBSODIUM_TAG" \
         tag
 
+    clone_pinned_repo \
+        "https://github.com/P-H-C/phc-winner-argon2.git" \
+        "$VENDOR_C_ARGON2_DIR" \
+        "$VENDOR_C_ARGON2_COMMIT" \
+        commit
+
     if ! vendor_c_sources_present; then
         echo "[X] Failed to provision C vendor sources under $VENDOR_C_ROOT"
         echo "    Expected:"
         echo "      $OPAQUE_C_SOURCE"
         echo "      $OPRF_C_SOURCE"
         echo "      $LIBSODIUM_DIR/configure (or autogen.sh)"
+        echo "      $VENDOR_C_ARGON2_DIR/include/argon2.h"
         return 1
     fi
 

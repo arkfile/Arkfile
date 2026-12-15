@@ -200,3 +200,13 @@ pid/
 !/bun.lock
 core.*
 dump.*
+
+# Kotlin/Compose client. The sources live under clients/kotlin/; these outputs do not.
+clients/kotlin/**/.gradle/
+clients/kotlin/**/build/
+clients/kotlin/local.properties
+clients/kotlin/**/jniLibs/
+*.apk
+*.jks
+*.keystore
+*.p12

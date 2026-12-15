@@ -219,6 +219,7 @@ fi
 # online-integrity-test.sh, and backup-restore-test.sh (stale MFA secrets,
 # sessions, Playwright output, and dev backup test state).
 # A fresh reset always means fresh test state.
+# /tmp/arkfile-kotlin-build is the Kotlin native out-of-tree build and is not deleted here.
 rm -rf /etc/arkfile-backup/recipient.json /etc/arkfile-backup/backup.env /var/lib/arkfile-backup/state.json /var/backups/arkfile/* 2>/dev/null || true
 for test_state_dir in /tmp/arkfile-e2e-test-data /tmp/arkfile-integrity-test-data /tmp/arkfile-backup-restore-test-data; do
     if [ -d "$test_state_dir" ]; then

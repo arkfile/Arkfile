@@ -11,3 +11,8 @@
 	#   git -C vendor_c/jedisct1/libsodium checkout 1.0.22-RELEASE
 	# The WASM path uses an independent libsodium pin under
 	# vendor_c/stef/libopaque/js/libsodium.js (see build-libopaque-wasm.sh).
+[submodule "vendor_c/P-H-C/phc-winner-argon2"]
+	path = vendor_c/P-H-C/phc-winner-argon2
+	url = https://github.com/P-H-C/phc-winner-argon2.git
+	# Pin to release 20190702:
+	#   git -C vendor_c/P-H-C/phc-winner-argon2 checkout 62358ba2123abd17fccf2a108a301d4b52c01a7c

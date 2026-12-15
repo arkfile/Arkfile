@@ -4,7 +4,7 @@
 # Supported families: Debian/Ubuntu/Devuan 6, RHEL/Alma/Rocky/Fedora,
 # openSUSE/SLES, and Arch (pacman). Builds only arkfile-client (no server,
 # admin, TypeScript, or WASM).
-# Build workspace: /tmp/arkfile-client-build (never /var/tmp/arkfile-build).
+# Build workspace: /tmp/arkfile-client-build (never /var/tmp/arkfile-build, never /tmp/arkfile-kotlin-build).
 # Install path:    /opt/arkfile-cli/arkfile-client (never /opt/arkfile/bin).
 #
 # Usage (from repo root):
