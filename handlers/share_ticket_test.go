@@ -33,19 +33,6 @@ func ticketTokenAndHash(t *testing.T) (tokenB64, hashB64 string) {
 	return
 }
 
-// expectRateLimitCheck mocks the two queries getOrCreateRateLimitEntry runs
-// for an entity with no prior failures, so checkRateLimit returns allowed.
-func expectRateLimitCheck(mock sqlmock.Sqlmock, shareID string) {
-	mock.ExpectExec(`INSERT OR IGNORE INTO share_access_attempts`).
-		WithArgs(shareID, sqlmock.AnyArg()).
-		WillReturnResult(sqlmock.NewResult(1, 0))
-	mock.ExpectQuery(`SELECT share_id, entity_id, failed_count, last_failed_attempt, next_allowed_attempt`).
-		WithArgs(shareID, sqlmock.AnyArg()).
-		WillReturnRows(sqlmock.NewRows([]string{
-			"share_id", "entity_id", "failed_count", "last_failed_attempt", "next_allowed_attempt",
-		}).AddRow(shareID, "uninitialized", 0, nil, nil))
-}
-
 func TestIssueShareDownloadTicket_Success(t *testing.T) {
 	tokenB64, hashB64 := ticketTokenAndHash(t)
 
@@ -53,8 +40,6 @@ func TestIssueShareDownloadTicket_Success(t *testing.T) {
 	c, rec, mock, _ := setupTestEnv(t, http.MethodPost, "/api/public/shares/"+testShareID+"/ticket", bytes.NewReader(reqBody))
 	c.SetParamNames("id")
 	c.SetParamValues(testShareID)
-
-	expectRateLimitCheck(mock, testShareID)
 
 	shareRows := sqlmock.NewRows([]string{
 		"download_token_hash", "expires_at", "revoked_at", "revoked_reason", "access_count", "max_accesses",
@@ -95,8 +80,6 @@ func TestIssueShareDownloadTicket_InvalidToken(t *testing.T) {
 	c.SetParamNames("id")
 	c.SetParamValues(testShareID)
 
-	expectRateLimitCheck(mock, testShareID)
-
 	shareRows := sqlmock.NewRows([]string{
 		"download_token_hash", "expires_at", "revoked_at", "revoked_reason", "access_count", "max_accesses",
 	}).AddRow(hashB64, nil, nil, nil, 0, nil)
@@ -130,8 +113,6 @@ func TestIssueShareDownloadTicket_ShareNotFound(t *testing.T) {
 	c.SetParamNames("id")
 	c.SetParamValues(testShareID)
 
-	expectRateLimitCheck(mock, testShareID)
-
 	mock.ExpectQuery(`SELECT download_token_hash, expires_at, revoked_at, revoked_reason, access_count, max_accesses`).
 		WithArgs(testShareID).
 		WillReturnError(sql.ErrNoRows)
@@ -145,17 +126,37 @@ func TestIssueShareDownloadTicket_ShareNotFound(t *testing.T) {
 
 func TestIssueShareDownloadTicket_MissingToken(t *testing.T) {
 	reqBody, _ := json.Marshal(map[string]string{"download_token": ""})
-	c, _, mock, _ := setupTestEnv(t, http.MethodPost, "/api/public/shares/"+testShareID+"/ticket", bytes.NewReader(reqBody))
+	c, _, _, _ := setupTestEnv(t, http.MethodPost, "/api/public/shares/"+testShareID+"/ticket", bytes.NewReader(reqBody))
 	c.SetParamNames("id")
 	c.SetParamValues(testShareID)
-
-	// checkRateLimit runs before the body/token check; mock it so the handler
-	// reaches the "Download token is required" 400 path.
-	expectRateLimitCheck(mock, testShareID)
 
 	err := IssueShareDownloadTicket(c)
 	require.Error(t, err)
 	httpErr, ok := err.(*echo.HTTPError)
 	require.True(t, ok)
 	assert.Equal(t, http.StatusBadRequest, httpErr.Code)
+}
+
+func TestIssueShareDownloadTicket_LeaseRefreshesAfterCap(t *testing.T) {
+	tokenB64, hashB64 := ticketTokenAndHash(t)
+	reqBody, _ := json.Marshal(map[string]string{"download_token": tokenB64})
+	c, rec, mock, _ := setupTestEnv(t, http.MethodPost, "/api/public/shares/"+testShareID+"/ticket", bytes.NewReader(reqBody))
+	c.SetParamNames("id")
+	c.SetParamValues(testShareID)
+
+	shareRows := sqlmock.NewRows([]string{
+		"download_token_hash", "expires_at", "revoked_at", "revoked_reason", "access_count", "max_accesses",
+	}).AddRow(hashB64, nil, nil, nil, float64(1), float64(1))
+	mock.ExpectQuery(`SELECT download_token_hash, expires_at, revoked_at, revoked_reason, access_count, max_accesses`).
+		WithArgs(testShareID).
+		WillReturnRows(shareRows)
+	expires := time.Now().UTC().Add(time.Hour)
+	mock.ExpectQuery(`SELECT expires_at FROM share_download_leases`).
+		WithArgs(testShareID, sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"expires_at"}).AddRow(expires))
+
+	err := IssueShareDownloadTicket(c)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.NoError(t, mock.ExpectationsWereMet())
 }

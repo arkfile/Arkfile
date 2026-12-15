@@ -59,7 +59,7 @@ func SessionLifetimeMiddleware(db *sql.DB) echo.MiddlewareFunc {
 			if err != nil {
 				if code := models.SessionErrorCode(err); code != "" {
 					if family != nil && family.EndedNow {
-						logging.InfoLogger.Printf("SECURITY: Session ended for user %s: %s", family.Username, family.EndedReason)
+						logging.InfoLogger.Printf("SECURITY: Session ended: %s", family.EndedReason)
 					}
 					if family == nil || family.EndedAt != nil {
 						clearSessionCookies(c)

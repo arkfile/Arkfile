@@ -12,8 +12,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,12 +28,50 @@ import (
 	"github.com/arkfile/Arkfile/utils"
 )
 
-// Global streaming hash state management
-var (
-	streamingHashStates  = make(map[string]*StreamingHashState) // hashes encrypted data only (pre-padding)
-	storedBlobHashStates = make(map[string]*StreamingHashState) // hashes all bytes sent to S3 (including padding)
-	hashStateMutex       sync.RWMutex
-)
+// normalizeUploadChunkSize accepts an omitted chunk size and the configured
+// plaintext chunk size. Any other positive value is rejected so a client
+// cannot declare a 1-byte chunk size and create millions of chunk indexes.
+func normalizeUploadChunkSize(requested int) (int, error) {
+	canonical := int(crypto.PlaintextChunkSize())
+	if requested <= 0 {
+		return canonical, nil
+	}
+	if requested != canonical {
+		return 0, fmt.Errorf("chunk_size must be %d", canonical)
+	}
+	return canonical, nil
+}
+
+// expectedEncryptedChunkLength is the exact body size for one chunk. Non-final
+// chunks are one full encrypted chunk. The final chunk is the remainder of
+// the declared encrypted stream.
+func expectedEncryptedChunkLength(chunkNumber, totalChunks int, totalSize int64) (int64, error) {
+	if totalChunks < 1 || chunkNumber < 0 || chunkNumber >= totalChunks || totalSize < 1 {
+		return 0, fmt.Errorf("invalid chunk layout")
+	}
+	enc := crypto.PlaintextChunkSize() + int64(crypto.AesGcmOverhead())
+	var expected int64
+	if chunkNumber < totalChunks-1 {
+		expected = enc
+	} else {
+		expected = totalSize - int64(totalChunks-1)*enc
+	}
+	if expected <= int64(crypto.AesGcmOverhead()) || expected > enc {
+		return 0, fmt.Errorf("chunk length out of range")
+	}
+	return expected, nil
+}
+
+func sessionInt64(raw interface{}) (int64, error) {
+	switch v := raw.(type) {
+	case int64:
+		return v, nil
+	case float64:
+		return int64(v), nil
+	default:
+		return 0, fmt.Errorf("unexpected numeric type %T", raw)
+	}
+}
 
 // Per-user cap on concurrent in-progress upload sessions. A buggy or hostile
 // client can otherwise open arbitrary numbers of init'd-but-never-completed
@@ -149,6 +185,11 @@ func CreateUploadSession(c echo.Context) error {
 		return JSONErrorCode(c, http.StatusBadRequest, "invalid_total_size",
 			"total_size must be the encrypted stream length")
 	}
+	chunkSize, chunkErr := normalizeUploadChunkSize(request.ChunkSize)
+	if chunkErr != nil {
+		return JSONErrorCode(c, http.StatusBadRequest, "invalid_chunk_size", chunkErr.Error())
+	}
+	request.ChunkSize = chunkSize
 
 	// Validate password type
 	if request.PasswordType != "account" && request.PasswordType != "custom" {
@@ -260,12 +301,6 @@ func CreateUploadSession(c echo.Context) error {
 	sessionID := uuid.New().String()
 	_ = parsedFileID // parsedFileID was used purely for validation above
 
-	// Validate and set default chunk size to prevent divide by zero
-	if request.ChunkSize <= 0 {
-		logging.InfoLogger.Printf("Invalid chunk_size %d received, defaulting to configured plaintext chunk size", request.ChunkSize)
-		request.ChunkSize = int(crypto.PlaintextChunkSize())
-	}
-
 	// Canonical chunk count from encrypted stream length and plaintext chunk size.
 	// Each stored chunk is [nonce][ciphertext][tag] with span chunk_size + AesGcmOverhead().
 	// request.TotalSize is the client-declared encrypted-stream length before
@@ -307,8 +342,8 @@ func CreateUploadSession(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to verify upload session capacity")
 	}
 	if inProgressCount >= maxInProgressUploadSessionsPerUser {
-		logging.InfoLogger.Printf("User %s blocked at upload session cap (%d in-progress, max %d)",
-			username, inProgressCount, maxInProgressUploadSessionsPerUser)
+		logging.InfoLogger.Printf("Upload session cap reached (%d in-progress, max %d)",
+			inProgressCount, maxInProgressUploadSessionsPerUser)
 		// Stable error code 'too_many_in_progress_uploads' lets clients switch
 		// on a code rather than parsing English.
 		return JSONErrorCodeData(c, http.StatusTooManyRequests,
@@ -495,11 +530,7 @@ func CancelUpload(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to commit transaction")
 	}
 
-	// Clean up any in-progress hash states for this session
-	hashStateMutex.Lock()
-	delete(streamingHashStates, sessionID)
-	delete(storedBlobHashStates, sessionID)
-	hashStateMutex.Unlock()
+	discardUploadHashes(sessionID)
 
 	logging.InfoLogger.Printf("Upload canceled: %s, file_id: %s", sessionID, fileID)
 
@@ -640,12 +671,13 @@ func UploadChunk(c echo.Context) error {
 		totalChunks     int
 		totalSizeRaw    interface{}
 		paddedSizeRaw   interface{}
+		chunkSizeRaw    interface{}
 	)
 
 	err = database.DB.QueryRow(
-		"SELECT owner_username, file_id, storage_id, storage_upload_id, status, total_chunks, total_size, padded_size FROM upload_sessions WHERE id = ?",
+		"SELECT owner_username, file_id, storage_id, storage_upload_id, status, total_chunks, total_size, padded_size, chunk_size FROM upload_sessions WHERE id = ?",
 		sessionID,
-	).Scan(&ownerUsername, &fileID, &storageID, &storageUploadID, &status, &totalChunks, &totalSizeRaw, &paddedSizeRaw)
+	).Scan(&ownerUsername, &fileID, &storageID, &storageUploadID, &status, &totalChunks, &totalSizeRaw, &paddedSizeRaw, &chunkSizeRaw)
 
 	if err == sql.ErrNoRows {
 		return echo.NewHTTPError(http.StatusNotFound, "Upload session not found")
@@ -676,6 +708,10 @@ func UploadChunk(c echo.Context) error {
 	default:
 		logging.ErrorLogger.Printf("UploadChunk: unexpected type %T for padded_size in session %s", paddedSizeRaw, sessionID)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to read session padded_size")
+	}
+	sessionChunkSize, chunkConvErr := sessionInt64(chunkSizeRaw)
+	if chunkConvErr != nil || sessionChunkSize != crypto.PlaintextChunkSize() {
+		return JSONErrorCode(c, http.StatusBadRequest, "invalid_chunk_size", "Upload session chunk size is not the configured plaintext chunk size")
 	}
 
 	// Reject early if padding size exceeds utils.MaxPaddingBytes
@@ -739,38 +775,31 @@ func UploadChunk(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to check existing chunk")
 	}
 
-	// Validate chunk size. every chunk is uniform
-	// [nonce (12)][ciphertext][tag (16)]; the FEK
-	// envelope's version/key-type bytes are not part of the chunk
-	// stream. So the same min/max applies to every chunk index.
+	// Every non-final chunk is exactly one encrypted chunk. The final chunk is
+	// the remainder of total_size. Padding is added by the server and is not
+	// part of the body the client sends.
+	expectedLen, lenErr := expectedEncryptedChunkLength(chunkNumber, totalChunks, totalSize)
+	if lenErr != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "Chunk size does not match the declared upload")
+	}
 	contentLength := c.Request().ContentLength
-	gcmOverhead := int64(crypto.AesGcmOverhead()) // nonce + tag
-	if contentLength != -1 {
-		minChunkSize := gcmOverhead + 1 // nonce + at least 1 byte ciphertext + tag
-		if contentLength < minChunkSize {
-			return echo.NewHTTPError(http.StatusBadRequest,
-				fmt.Sprintf("Chunk %d too small: minimum %d bytes required", chunkNumber, minChunkSize))
-		}
-		maxChunkSize := crypto.PlaintextChunkSize() + gcmOverhead
-		if contentLength > maxChunkSize {
-			return echo.NewHTTPError(http.StatusBadRequest,
-				fmt.Sprintf("Chunk %d too large: maximum %d bytes allowed", chunkNumber, maxChunkSize))
-		}
+	if contentLength != -1 && contentLength != expectedLen {
+		return echo.NewHTTPError(http.StatusBadRequest, "Chunk size does not match the declared upload")
 	}
 
 	// Part numbers are 1-based (consistent with S3 API)
 	partNumber := chunkNumber + 1
 
 	// Read the chunk data to calculate hash while streaming to storage
-	maxChunkSize := crypto.PlaintextChunkSize() + gcmOverhead
+	maxChunkSize := crypto.PlaintextChunkSize() + int64(crypto.AesGcmOverhead())
 	c.Request().Body = http.MaxBytesReader(c.Response().Writer, c.Request().Body, maxChunkSize)
 	chunkData, err := io.ReadAll(c.Request().Body)
 	if err != nil {
 		logging.ErrorLogger.Printf("Failed to read chunk data for hash calculation: %v", err)
 		return echo.NewHTTPError(http.StatusBadRequest, "Failed to read chunk data")
 	}
-	if int64(len(chunkData)) < gcmOverhead+1 || int64(len(chunkData)) > maxChunkSize {
-		return echo.NewHTTPError(http.StatusBadRequest, "Chunk size is outside the allowed range")
+	if int64(len(chunkData)) != expectedLen {
+		return echo.NewHTTPError(http.StatusBadRequest, "Chunk size does not match the declared upload")
 	}
 
 	// Verify the client-supplied X-Chunk-Hash against the SHA-256 of the
@@ -783,23 +812,6 @@ func UploadChunk(c echo.Context) error {
 		logging.ErrorLogger.Printf("Chunk hash mismatch for session %s, chunk %d", sessionID, chunkNumber)
 		return JSONErrorCode(c, http.StatusBadRequest, "chunk_hash_mismatch",
 			"Chunk hash does not match uploaded chunk bytes")
-	}
-
-	// Get or create streaming hash state for this session
-	hashStateMutex.Lock()
-	hashState, exists := streamingHashStates[sessionID]
-	if !exists {
-		hashState = NewStreamingHashState(sessionID)
-		streamingHashStates[sessionID] = hashState
-		logging.InfoLogger.Printf("Initialized streaming hash state for session %s", sessionID)
-	}
-	hashStateMutex.Unlock()
-
-	// Add this chunk to the running hash calculation (hash only real encrypted data, not padding)
-	_, err = hashState.WriteChunk(chunkData)
-	if err != nil {
-		logging.ErrorLogger.Printf("Failed to update streaming hash for session %s, chunk %d: %v", sessionID, chunkNumber, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to calculate streaming hash")
 	}
 
 	// For the last chunk, append crypto-random padding bytes to obscure file size
@@ -821,22 +833,6 @@ func UploadChunk(c echo.Context) error {
 		uploadData = append(chunkData, paddingBytes...)
 		logging.InfoLogger.Printf("Last chunk %d: appended %d bytes of padding (encrypted: %d, padded total: %d)",
 			chunkNumber, paddingSize, totalSize, paddedSize)
-	}
-
-	// Update stored blob hash with ALL data sent to S3 (including padding on last chunk).
-	// For non-last chunks uploadData == chunkData, so both hashes see the same bytes.
-	// For the last chunk, this hash additionally includes the padding bytes.
-	hashStateMutex.Lock()
-	blobHashState, blobExists := storedBlobHashStates[sessionID]
-	if !blobExists {
-		blobHashState = NewStreamingHashState(sessionID)
-		storedBlobHashStates[sessionID] = blobHashState
-	}
-	hashStateMutex.Unlock()
-
-	if _, err := blobHashState.WriteChunk(uploadData); err != nil {
-		logging.ErrorLogger.Printf("Failed to update stored blob hash for session %s, chunk %d: %v", sessionID, chunkNumber, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to calculate stored blob hash")
 	}
 
 	// Create a seekable reader from the upload data for S3
@@ -874,6 +870,11 @@ func UploadChunk(c echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to record chunk metadata")
 	}
+
+	// Hash only after the chunk row is stored, and only in chunk order. A gap
+	// invalidates the in-memory hashes; completion then recomputes them from
+	// the assembled object.
+	noteUploadChunkHashed(sessionID, chunkNumber, chunkData, uploadData)
 
 	logging.InfoLogger.Printf("Chunk uploaded: %s, file_id: %s, chunk: %d/%d",
 		sessionID, fileID, chunkNumber+1, totalChunks)
@@ -1049,37 +1050,28 @@ func CompleteUpload(c echo.Context) error {
 		}
 	}()
 
-	// Step 4: Get the streaming hashes calculated during chunk uploads
-	hashStateMutex.RLock()
-	hashState, hashExists := streamingHashStates[sessionID]
-	blobHashState, blobHashExists := storedBlobHashStates[sessionID]
-	hashStateMutex.RUnlock()
+	// In-order uploads keep the running hashes. A restart or a gap falls
+	// through to a stream of the assembled object after the multipart
+	// upload is completed.
+	serverCalculatedHash, storedBlobHash, hashOK := usableUploadHashes(sessionID, totalChunks, declaredSize, paddedSize)
 
-	var serverCalculatedHash string
-	if hashExists {
-		serverCalculatedHash = hashState.FinalizeHash()
-		logging.InfoLogger.Printf("Encrypted data hash for session %s: %s", sessionID, serverCalculatedHash)
-	} else {
-		logging.ErrorLogger.Printf("No streaming hash state found for session %s", sessionID)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Hash calculation failed - no streaming state found")
+	completeErr := storage.Registry.Primary().CompleteMultipartUpload(c.Request().Context(), storageID.String, storageUploadID.String, parts)
+	if completeErr != nil && hashOK {
+		logging.ErrorLogger.Printf("Failed to complete storage upload via storage provider: %v", completeErr)
+		return echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("Failed to complete storage upload: %v", completeErr))
 	}
-
-	var storedBlobHash string
-	if blobHashExists {
-		storedBlobHash = blobHashState.FinalizeHash()
-		logging.InfoLogger.Printf("Stored blob hash for session %s: %s", sessionID, storedBlobHash)
-	} else {
-		logging.ErrorLogger.Printf("No stored blob hash state found for session %s", sessionID)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Blob hash calculation failed - no streaming state found")
-	}
-
-	// Step 5: Complete the multipart upload in storage.
-	// Padding was already appended to the last chunk during UploadChunk,
-	// so no separate padding part is needed here.
-	err = storage.Registry.Primary().CompleteMultipartUpload(c.Request().Context(), storageID.String, storageUploadID.String, parts)
-	if err != nil {
-		logging.ErrorLogger.Printf("Failed to complete storage upload via storage provider: %v", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("Failed to complete storage upload: %v", err))
+	if !hashOK {
+		var hashErr error
+		serverCalculatedHash, storedBlobHash, hashErr = recomputeStoredUploadHashes(c.Request().Context(), storageID.String, declaredSize, paddedSize)
+		if hashErr != nil {
+			if completeErr != nil {
+				logging.ErrorLogger.Printf("Failed to complete storage upload via storage provider: %v", completeErr)
+				return echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("Failed to complete storage upload: %v", completeErr))
+			}
+			logging.ErrorLogger.Printf("Failed to recompute upload hashes for session %s: %v", sessionID, hashErr)
+			return echo.NewHTTPError(http.StatusInternalServerError, "Hash calculation failed")
+		}
+		logging.InfoLogger.Printf("Recomputed upload hashes from stored object for session %s", sessionID)
 	}
 	storageCompleted = true
 
@@ -1193,10 +1185,7 @@ func CompleteUpload(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to commit transaction")
 	}
 
-	hashStateMutex.Lock()
-	delete(streamingHashStates, sessionID)
-	delete(storedBlobHashStates, sessionID)
-	hashStateMutex.Unlock()
+	discardUploadHashes(sessionID)
 
 	logging.InfoLogger.Printf("Upload completed: %s, file_id: %s (size: %d bytes)", sessionID, fileID.String, actualStoredSize)
 	database.LogUserAction(username, "uploaded", fileID.String)

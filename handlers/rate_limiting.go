@@ -23,15 +23,6 @@ var (
 	lastShareAccessAttemptCleanupAt = time.Now()
 )
 
-// ShareRateLimitEntry represents a rate limiting entry for share access
-type ShareRateLimitEntry struct {
-	ShareID            string
-	EntityID           string
-	FailedCount        int
-	LastFailedAttempt  *time.Time
-	NextAllowedAttempt *time.Time
-}
-
 func pruneShareAccessAttempts(cutoff time.Time) (int64, error) {
 	result, err := database.DB.Exec(`
 		DELETE FROM share_access_attempts
@@ -88,48 +79,6 @@ func calculateSharePenalty(failureCount int) time.Duration {
 	return 30 * time.Minute // Cap at 30 minutes for 10+ attempts
 }
 
-// getOrCreateRateLimitEntry retrieves or creates a rate limiting entry
-func getOrCreateRateLimitEntry(shareID, entityID string) (*ShareRateLimitEntry, error) {
-	maybePruneShareAccessAttempts(time.Now())
-
-	// First, ignore duplicates and ensure the row exists.
-	_, err := database.DB.Exec(`
-		INSERT OR IGNORE INTO share_access_attempts (share_id, entity_id, failed_count, created_at)
-		VALUES (?, ?, 0, CURRENT_TIMESTAMP)
-	`, shareID, entityID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to ensure rate limit entry: %w", err)
-	}
-
-	var entry ShareRateLimitEntry
-	var lastFailedAttempt, nextAllowedAttempt sql.NullTime
-
-	err = database.DB.QueryRow(`
-		SELECT share_id, entity_id, failed_count, last_failed_attempt, next_allowed_attempt
-		FROM share_access_attempts 
-		WHERE share_id = ? AND entity_id = ?
-	`, shareID, entityID).Scan(
-		&entry.ShareID,
-		&entry.EntityID,
-		&entry.FailedCount,
-		&lastFailedAttempt,
-		&nextAllowedAttempt,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query rate limit entry: %w", err)
-	}
-
-	// Convert nullable times
-	if lastFailedAttempt.Valid {
-		entry.LastFailedAttempt = &lastFailedAttempt.Time
-	}
-	if nextAllowedAttempt.Valid {
-		entry.NextAllowedAttempt = &nextAllowedAttempt.Time
-	}
-
-	return &entry, nil
-}
-
 // recordFailedAttempt records a failed share access attempt
 func recordFailedAttempt(shareID, entityID string) error {
 	// Ensure the row exists to avoid race/TOCTOU on checking first
@@ -176,31 +125,9 @@ func recordFailedAttempt(shareID, entityID string) error {
 	}
 
 	logging.InfoLogger.Printf("Rate limit updated for share %s, entity %s: %d failures, next allowed: %v",
-		shareID, entityID, newFailureCount, nextAllowed)
+		shareLogRef(shareID), entityID, newFailureCount, nextAllowed)
 
 	return nil
-}
-
-// checkRateLimit checks if an access attempt is allowed
-func checkRateLimit(shareID, entityID string) (bool, time.Duration, error) {
-	entry, err := getOrCreateRateLimitEntry(shareID, entityID)
-	if err != nil {
-		return false, 0, err
-	}
-
-	// If no failures recorded, allow access
-	if entry.FailedCount == 0 || entry.NextAllowedAttempt == nil {
-		return true, 0, nil
-	}
-
-	// Check if enough time has passed
-	now := time.Now()
-	if now.Before(*entry.NextAllowedAttempt) {
-		remainingDelay := entry.NextAllowedAttempt.Sub(now)
-		return false, remainingDelay, nil
-	}
-
-	return true, 0, nil
 }
 
 // isEntityRateLimited checks if an entity is currently rate limited for a share
@@ -249,11 +176,17 @@ func ShareRateLimitMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 		// Get Entity ID for this request
 		entityID := logging.GetOrCreateEntityID(c)
 
-		// Check if currently rate limited
+		// A database error must not disable share throttling. Return 503 and let
+		// the surrounding timing floor keep the response from being a fast oracle.
 		isRateLimited, nextAllowed, err := isEntityRateLimited(shareID, entityID)
 		if err != nil {
-			logging.ErrorLogger.Printf("Rate limit check failed for share %s: %v", shareID, err)
-			return next(c) // Continue on error to avoid blocking legitimate requests
+			logging.ErrorLogger.Printf("Rate limit check failed for share %s: %v", shareLogRef(shareID), err)
+			c.Response().Header().Set("Retry-After", "1")
+			return c.JSON(http.StatusServiceUnavailable, APIResponse{
+				Success: false,
+				Error:   "rate_limiter_unavailable",
+				Message: "Rate limiter unavailable",
+			})
 		}
 
 		if isRateLimited {

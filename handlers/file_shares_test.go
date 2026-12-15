@@ -238,13 +238,6 @@ func TestGetShareEnvelope_Expired(t *testing.T) {
 	c.SetParamNames("id")
 	c.SetParamValues("expired-share")
 
-	// Mock rate limiting check - INSERT OR IGNORE run first, then query check
-	rateLimitIgnoreInsertSQL := `INSERT OR IGNORE INTO share_access_attempts`
-	mock.ExpectExec(rateLimitIgnoreInsertSQL).WithArgs("expired-share", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
-
-	rateLimitSQL := `SELECT share_id, entity_id, failed_count, last_failed_attempt, next_allowed_attempt FROM share_access_attempts WHERE share_id = \? AND entity_id = \?`
-	mock.ExpectQuery(rateLimitSQL).WithArgs("expired-share", sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
-
 	// Mock share lookup - returns expired share (expires_at in the past)
 	expiredTime := time.Now().Add(-24 * time.Hour)
 	shareSQL := `SELECT file_id, owner_username, salt, encrypted_fek, expires_at, revoked_at, revoked_reason, access_count, max_accesses FROM file_share_keys WHERE share_id = \?`
@@ -267,13 +260,6 @@ func TestGetShareEnvelope_Revoked(t *testing.T) {
 	c.SetParamNames("id")
 	c.SetParamValues("revoked-share")
 
-	// Mock rate limiting - INSERT OR IGNORE run first, then query check
-	rateLimitIgnoreInsertSQL := `INSERT OR IGNORE INTO share_access_attempts`
-	mock.ExpectExec(rateLimitIgnoreInsertSQL).WithArgs("revoked-share", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
-
-	rateLimitSQL := `SELECT share_id, entity_id, failed_count, last_failed_attempt, next_allowed_attempt FROM share_access_attempts WHERE share_id = \? AND entity_id = \?`
-	mock.ExpectQuery(rateLimitSQL).WithArgs("revoked-share", sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
-
 	// Mock share lookup - returns revoked share (revoked_at set)
 	revokedTime := time.Now().Add(-1 * time.Hour)
 	shareSQL := `SELECT file_id, owner_username, salt, encrypted_fek, expires_at, revoked_at, revoked_reason, access_count, max_accesses FROM file_share_keys WHERE share_id = \?`
@@ -295,12 +281,6 @@ func TestGetShareEnvelope_RevokedFreeformReasonRedacted(t *testing.T) {
 	c.SetParamNames("id")
 	c.SetParamValues("revoked-share")
 
-	rateLimitIgnoreInsertSQL := `INSERT OR IGNORE INTO share_access_attempts`
-	mock.ExpectExec(rateLimitIgnoreInsertSQL).WithArgs("revoked-share", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
-
-	rateLimitSQL := `SELECT share_id, entity_id, failed_count, last_failed_attempt, next_allowed_attempt FROM share_access_attempts WHERE share_id = \? AND entity_id = \?`
-	mock.ExpectQuery(rateLimitSQL).WithArgs("revoked-share", sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
-
 	revokedTime := time.Now().Add(-1 * time.Hour)
 	ownerComment := "vacation-photos-for-jane-doe.pdf"
 	shareSQL := `SELECT file_id, owner_username, salt, encrypted_fek, expires_at, revoked_at, revoked_reason, access_count, max_accesses FROM file_share_keys WHERE share_id = \?`
@@ -321,12 +301,6 @@ func TestGetShareEnvelope_RevokedTimeReasonIncludesCategory(t *testing.T) {
 	c, _, mock, _ := setupTestEnv(t, http.MethodGet, "/api/share/revoked-share", nil)
 	c.SetParamNames("id")
 	c.SetParamValues("revoked-share")
-
-	rateLimitIgnoreInsertSQL := `INSERT OR IGNORE INTO share_access_attempts`
-	mock.ExpectExec(rateLimitIgnoreInsertSQL).WithArgs("revoked-share", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
-
-	rateLimitSQL := `SELECT share_id, entity_id, failed_count, last_failed_attempt, next_allowed_attempt FROM share_access_attempts WHERE share_id = \? AND entity_id = \?`
-	mock.ExpectQuery(rateLimitSQL).WithArgs("revoked-share", sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
 
 	revokedTime := time.Now().Add(-1 * time.Hour)
 	shareSQL := `SELECT file_id, owner_username, salt, encrypted_fek, expires_at, revoked_at, revoked_reason, access_count, max_accesses FROM file_share_keys WHERE share_id = \?`
@@ -352,12 +326,6 @@ func TestGetShareEnvelope_SuccessOmitsOwnerAndPlaintextMetadata(t *testing.T) {
 	c, rec, mock, _ := setupTestEnv(t, http.MethodGet, "/api/share/"+shareID, nil)
 	c.SetParamNames("id")
 	c.SetParamValues(shareID)
-
-	rateLimitIgnoreInsertSQL := `INSERT OR IGNORE INTO share_access_attempts`
-	mock.ExpectExec(rateLimitIgnoreInsertSQL).WithArgs(shareID, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
-
-	rateLimitSQL := `SELECT share_id, entity_id, failed_count, last_failed_attempt, next_allowed_attempt FROM share_access_attempts WHERE share_id = \? AND entity_id = \?`
-	mock.ExpectQuery(rateLimitSQL).WithArgs(shareID, sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
 
 	shareSQL := `SELECT file_id, owner_username, salt, encrypted_fek, expires_at, revoked_at, revoked_reason, access_count, max_accesses FROM file_share_keys WHERE share_id = \?`
 	shareRows := sqlmock.NewRows([]string{"file_id", "owner_username", "salt", "encrypted_fek", "expires_at", "revoked_at", "revoked_reason", "access_count", "max_accesses"}).
@@ -413,12 +381,6 @@ func TestGetShareDownloadMetadata_OmitsOwnerMetadataAndHints(t *testing.T) {
 	c.SetParamNames("id")
 	c.SetParamValues(shareID)
 
-	rateLimitIgnoreInsertSQL := `INSERT OR IGNORE INTO share_access_attempts`
-	mock.ExpectExec(rateLimitIgnoreInsertSQL).WithArgs(shareID, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
-
-	rateLimitSQL := `SELECT share_id, entity_id, failed_count, last_failed_attempt, next_allowed_attempt FROM share_access_attempts WHERE share_id = \? AND entity_id = \?`
-	mock.ExpectQuery(rateLimitSQL).WithArgs(shareID, sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
-
 	shareSQL := `SELECT file_id, expires_at, revoked_at, revoked_reason, access_count, max_accesses FROM file_share_keys WHERE share_id = \?`
 	mock.ExpectQuery(shareSQL).WithArgs(shareID).WillReturnRows(
 		sqlmock.NewRows([]string{"file_id", "expires_at", "revoked_at", "revoked_reason", "access_count", "max_accesses"}).
@@ -460,18 +422,14 @@ func TestGetShareEnvelope_MaxAccessesExceeded(t *testing.T) {
 	c.SetParamNames("id")
 	c.SetParamValues("exhausted-share")
 
-	// Mock rate limiting - INSERT OR IGNORE run first, then query check
-	rateLimitIgnoreInsertSQL := `INSERT OR IGNORE INTO share_access_attempts`
-	mock.ExpectExec(rateLimitIgnoreInsertSQL).WithArgs("exhausted-share", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
-
-	rateLimitSQL := `SELECT share_id, entity_id, failed_count, last_failed_attempt, next_allowed_attempt FROM share_access_attempts WHERE share_id = \? AND entity_id = \?`
-	mock.ExpectQuery(rateLimitSQL).WithArgs("exhausted-share", sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
-
 	// Mock share lookup - access_count has reached max_accesses (3 of 3)
 	shareSQL := `SELECT file_id, owner_username, salt, encrypted_fek, expires_at, revoked_at, revoked_reason, access_count, max_accesses FROM file_share_keys WHERE share_id = \?`
 	shareRows := sqlmock.NewRows([]string{"file_id", "owner_username", "salt", "encrypted_fek", "expires_at", "revoked_at", "revoked_reason", "access_count", "max_accesses"}).
 		AddRow("test-file-123", "owneruser", "test-salt", "ZW5jcnlwdGVkLWZlaw==", nil, nil, nil, float64(3), float64(3))
 	mock.ExpectQuery(shareSQL).WithArgs("exhausted-share").WillReturnRows(shareRows)
+	mock.ExpectQuery(`SELECT expires_at FROM share_download_leases WHERE share_id = \? AND entity_id = \?`).
+		WithArgs("exhausted-share", sqlmock.AnyArg()).
+		WillReturnError(sql.ErrNoRows)
 
 	err := GetShareEnvelope(c)
 	require.Error(t, err)
@@ -481,30 +439,50 @@ func TestGetShareEnvelope_MaxAccessesExceeded(t *testing.T) {
 	assert.Contains(t, httpErr.Message, "Download limit reached")
 }
 
-func TestGetShareEnvelope_RateLimited(t *testing.T) {
-	c, _, mock, _ := setupTestEnv(t, http.MethodPost, "/api/share/ratelimit-share", bytes.NewReader([]byte(`{
-		"password": "TestPassword2025!Secure"
-	}`)))
+func TestShareRateLimitMiddleware_BlocksAndFailsClosed(t *testing.T) {
+	c, rec, mock, _ := setupTestEnv(t, http.MethodGet, "/api/public/shares/ratelimit-share/envelope", nil)
 	c.SetParamNames("id")
 	c.SetParamValues("ratelimit-share")
 
-	// Mock rate limiting - INSERT OR IGNORE is always run first
-	rateLimitIgnoreInsertSQL := `INSERT OR IGNORE INTO share_access_attempts`
-	mock.ExpectExec(rateLimitIgnoreInsertSQL).WithArgs("ratelimit-share", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
-
-	// Mock rate limiting - entity is rate-limited (next_allowed_attempt in the future)
 	futureTime := time.Now().Add(5 * time.Minute)
-	rateLimitSQL := `SELECT share_id, entity_id, failed_count, last_failed_attempt, next_allowed_attempt FROM share_access_attempts WHERE share_id = \? AND entity_id = \?`
-	rateLimitRows := sqlmock.NewRows([]string{"share_id", "entity_id", "failed_count", "last_failed_attempt", "next_allowed_attempt"}).
-		AddRow("ratelimit-share", "test-entity", 5, time.Now().Add(-1*time.Minute), futureTime)
-	mock.ExpectQuery(rateLimitSQL).WithArgs("ratelimit-share", sqlmock.AnyArg()).WillReturnRows(rateLimitRows)
+	mock.ExpectQuery(`SELECT next_allowed_attempt`).
+		WithArgs("ratelimit-share", sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"next_allowed_attempt"}).AddRow(futureTime))
+	mock.ExpectExec(`INSERT OR IGNORE INTO share_access_attempts`).
+		WithArgs("ratelimit-share", sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT failed_count FROM share_access_attempts`).
+		WithArgs("ratelimit-share", sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"failed_count"}).AddRow(5))
+	mock.ExpectExec(`UPDATE share_access_attempts`).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
 
-	err := GetShareEnvelope(c)
-	require.Error(t, err)
-	httpErr, ok := err.(*echo.HTTPError)
-	require.True(t, ok)
-	assert.Equal(t, http.StatusTooManyRequests, httpErr.Code)
-	assert.Contains(t, httpErr.Message, "Too many requests")
+	called := false
+	err := ShareRateLimitMiddleware(func(echo.Context) error {
+		called = true
+		return nil
+	})(c)
+	require.NoError(t, err)
+	assert.False(t, called)
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+	assert.NoError(t, mock.ExpectationsWereMet())
+
+	c2, rec2, mock2, _ := setupTestEnv(t, http.MethodGet, "/api/public/shares/ratelimit-share/envelope", nil)
+	c2.SetParamNames("id")
+	c2.SetParamValues("ratelimit-share")
+	mock2.ExpectQuery(`SELECT next_allowed_attempt`).
+		WithArgs("ratelimit-share", sqlmock.AnyArg()).
+		WillReturnError(sql.ErrConnDone)
+	err = ShareRateLimitMiddleware(func(echo.Context) error {
+		t.Fatal("handler ran after a rate-limit database error")
+		return nil
+	})(c2)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusServiceUnavailable, rec2.Code)
+	assert.Equal(t, "1", rec2.Header().Get("Retry-After"))
+	assert.NoError(t, mock2.ExpectationsWereMet())
 }
 
 // ListShares Tests
@@ -657,8 +635,11 @@ func TestDownloadShareChunk_AtomicDoubleSpendBlocked(t *testing.T) {
 	shareRows := sqlmock.NewRows([]string{"file_id", "owner_username", "expires_at", "revoked_at", "revoked_reason", "download_token_hash", "access_count", "max_accesses"}).
 		AddRow("test-file-123", "owneruser", nil, nil, nil, expectedHash, float64(2), float64(2)) // access_count == max_accesses
 	mock.ExpectQuery(shareSQL).WithArgs("test-share-id").WillReturnRows(shareRows)
+	mock.ExpectQuery(`SELECT expires_at FROM share_download_leases`).
+		WithArgs("test-share-id", sqlmock.AnyArg()).
+		WillReturnError(sql.ErrNoRows)
 
-	// Since access_count >= max_accesses, the atomic UPDATE is never reached because chunkIndex == 0 check blocks early.
+	// Since access_count >= max_accesses and this address has no lease, chunk 0 is refused.
 	err = DownloadShareChunk(c)
 	require.Error(t, err)
 	httpErr, ok := err.(*echo.HTTPError)

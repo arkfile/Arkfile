@@ -1189,26 +1189,10 @@ func handleLoginCommand(client *HTTPClient, config *ClientConfig, args []string)
 	return nil
 }
 
-// populateDigestCache fetches the file list and populates the agent's digest cache
+// populateDigestCache fetches every page of the file list and populates the agent's digest cache
 func populateDigestCache(client *HTTPClient, session *AuthSession, accountKey []byte, agentClient *AgentClient) error {
-	req, err := http.NewRequest("GET", client.baseURL+"/api/files?limit=1000&offset=0", nil)
+	fileList, err := fetchAllOwnerFiles(client, session, 500)
 	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+session.AccessToken)
-
-	resp, err := client.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("server returned %d", resp.StatusCode)
-	}
-
-	var fileList ServerFileListResponse
-	if err := decodeJSONResponse(resp, &fileList); err != nil {
 		return err
 	}
 

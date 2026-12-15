@@ -155,6 +155,13 @@ func TestCreateUploadSession_RejectsNonOpaqueMetadata(t *testing.T) {
 			},
 			errorCode: "invalid_password_hint",
 		},
+		{
+			name: "non-canonical chunk size",
+			mutate: func(p map[string]interface{}) {
+				p["chunk_size"] = 1
+			},
+			errorCode: "invalid_chunk_size",
+		},
 	}
 
 	for _, tc := range cases {
@@ -363,12 +370,12 @@ func TestUploadChunk_EnforcesPaddingCeiling(t *testing.T) {
 
 		// Mock session query return with tampered padding: total_size = 100, padded_size = 20 MiB
 		rows := sqlmock.NewRows([]string{
-			"owner_username", "file_id", "storage_id", "storage_upload_id", "status", "total_chunks", "total_size", "padded_size",
+			"owner_username", "file_id", "storage_id", "storage_upload_id", "status", "total_chunks", "total_size", "padded_size", "chunk_size",
 		}).AddRow(
-			username, "file-id", "storage-id", "upload-id", "in_progress", 1, int64(100), int64(20*1024*1024),
+			username, "file-id", "storage-id", "upload-id", "in_progress", 1, int64(100), int64(20*1024*1024), int64(16777216),
 		)
 
-		mock.ExpectQuery(`SELECT owner_username, file_id, storage_id, storage_upload_id, status, total_chunks, total_size, padded_size FROM upload_sessions WHERE id = \?`).
+		mock.ExpectQuery(`SELECT owner_username, file_id, storage_id, storage_upload_id, status, total_chunks, total_size, padded_size, chunk_size FROM upload_sessions WHERE id = \?`).
 			WithArgs(sessionID).
 			WillReturnRows(rows)
 
@@ -415,18 +422,15 @@ func TestUploadChunk_EnforcesPaddingCeiling(t *testing.T) {
 		c.Set("user", jwt.NewWithClaims(jwt.SigningMethodHS256, &auth.Claims{Username: username}))
 
 		t.Cleanup(func() {
-			hashStateMutex.Lock()
-			delete(streamingHashStates, largeSessionID)
-			delete(storedBlobHashStates, largeSessionID)
-			hashStateMutex.Unlock()
+			discardUploadHashes(largeSessionID)
 		})
 
 		rows := sqlmock.NewRows([]string{
-			"owner_username", "file_id", "storage_id", "storage_upload_id", "status", "total_chunks", "total_size", "padded_size",
+			"owner_username", "file_id", "storage_id", "storage_upload_id", "status", "total_chunks", "total_size", "padded_size", "chunk_size",
 		}).AddRow(
-			username, validTestFileID, "storage-22gib", "upload-22gib", "in_progress", totalChunks, totalEncryptedSize, paddedSize,
+			username, validTestFileID, "storage-22gib", "upload-22gib", "in_progress", totalChunks, totalEncryptedSize, paddedSize, int64(16777216),
 		)
-		mock.ExpectQuery(`SELECT owner_username, file_id, storage_id, storage_upload_id, status, total_chunks, total_size, padded_size FROM upload_sessions WHERE id = \?`).
+		mock.ExpectQuery(`SELECT owner_username, file_id, storage_id, storage_upload_id, status, total_chunks, total_size, padded_size, chunk_size FROM upload_sessions WHERE id = \?`).
 			WithArgs(largeSessionID).
 			WillReturnRows(rows)
 
@@ -484,12 +488,12 @@ func TestUploadChunk_RejectsChunkHashMismatch(t *testing.T) {
 	// Session row with no padding (total_size == padded_size), in_progress,
 	// owned by the calling user, and a valid chunk index range.
 	rows := sqlmock.NewRows([]string{
-		"owner_username", "file_id", "storage_id", "storage_upload_id", "status", "total_chunks", "total_size", "padded_size",
+		"owner_username", "file_id", "storage_id", "storage_upload_id", "status", "total_chunks", "total_size", "padded_size", "chunk_size",
 	}).AddRow(
-		username, "file-id", "storage-id", "upload-id", "in_progress", 1, int64(len(chunkBody)), int64(len(chunkBody)),
+		username, "file-id", "storage-id", "upload-id", "in_progress", 1, int64(len(chunkBody)), int64(len(chunkBody)), int64(16777216),
 	)
 
-	mock.ExpectQuery(`SELECT owner_username, file_id, storage_id, storage_upload_id, status, total_chunks, total_size, padded_size FROM upload_sessions WHERE id = \?`).
+	mock.ExpectQuery(`SELECT owner_username, file_id, storage_id, storage_upload_id, status, total_chunks, total_size, padded_size, chunk_size FROM upload_sessions WHERE id = \?`).
 		WithArgs(sessionID).
 		WillReturnRows(rows)
 
@@ -529,11 +533,11 @@ func TestUploadChunk_IdempotentSameHash(t *testing.T) {
 	c.Set("user", token)
 
 	rows := sqlmock.NewRows([]string{
-		"owner_username", "file_id", "storage_id", "storage_upload_id", "status", "total_chunks", "total_size", "padded_size",
+		"owner_username", "file_id", "storage_id", "storage_upload_id", "status", "total_chunks", "total_size", "padded_size", "chunk_size",
 	}).AddRow(
-		username, "file-id", "storage-id", "upload-id", "in_progress", 1, int64(len(chunkBody)), int64(len(chunkBody)),
+		username, "file-id", "storage-id", "upload-id", "in_progress", 1, int64(len(chunkBody)), int64(len(chunkBody)), int64(16777216),
 	)
-	mock.ExpectQuery(`SELECT owner_username, file_id, storage_id, storage_upload_id, status, total_chunks, total_size, padded_size FROM upload_sessions WHERE id = \?`).
+	mock.ExpectQuery(`SELECT owner_username, file_id, storage_id, storage_upload_id, status, total_chunks, total_size, padded_size, chunk_size FROM upload_sessions WHERE id = \?`).
 		WithArgs(sessionID).
 		WillReturnRows(rows)
 
@@ -572,11 +576,11 @@ func TestUploadChunk_ConflictDifferentHash(t *testing.T) {
 	c.Set("user", token)
 
 	rows := sqlmock.NewRows([]string{
-		"owner_username", "file_id", "storage_id", "storage_upload_id", "status", "total_chunks", "total_size", "padded_size",
+		"owner_username", "file_id", "storage_id", "storage_upload_id", "status", "total_chunks", "total_size", "padded_size", "chunk_size",
 	}).AddRow(
-		username, "file-id", "storage-id", "upload-id", "in_progress", 1, int64(len(chunkBody)), int64(len(chunkBody)),
+		username, "file-id", "storage-id", "upload-id", "in_progress", 1, int64(len(chunkBody)), int64(len(chunkBody)), int64(16777216),
 	)
-	mock.ExpectQuery(`SELECT owner_username, file_id, storage_id, storage_upload_id, status, total_chunks, total_size, padded_size FROM upload_sessions WHERE id = \?`).
+	mock.ExpectQuery(`SELECT owner_username, file_id, storage_id, storage_upload_id, status, total_chunks, total_size, padded_size, chunk_size FROM upload_sessions WHERE id = \?`).
 		WithArgs(sessionID).
 		WillReturnRows(rows)
 

@@ -247,6 +247,18 @@ CREATE TABLE IF NOT EXISTS file_share_keys (
     FOREIGN KEY (file_id) REFERENCES file_metadata(file_id) ON DELETE CASCADE
 );
 
+-- A download lease lets the address that consumed a max_accesses slot refresh
+-- its short-lived chunk ticket and finish that download. entity_id is the
+-- anonymous HMAC, never a raw IP. Rows are created when chunk 0 consumes a
+-- slot and expire after 24 hours.
+CREATE TABLE IF NOT EXISTS share_download_leases (
+    share_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    expires_at DATETIME NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (share_id, entity_id)
+);
+
 
 -- =====================================================
 -- CHUNKED UPLOAD SYSTEM

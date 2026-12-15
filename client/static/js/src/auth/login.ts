@@ -501,15 +501,42 @@ export class LoginManager {
         }
       }
 
-      // Post-auth: Populate digest cache for deduplication
+      // Post-auth: Populate digest cache for deduplication.
+      // Walk every cursor page. The default page is 100 files, and accounts
+      // with more than that would otherwise miss older digests.
       if (cachedAccountKey) {
         try {
-          const filesResp = await authenticatedFetch('/api/files');
-          if (filesResp.ok) {
+          const pageLimit = 500;
+          let cursor = '';
+          const files: RawFileEntry[] = [];
+          const seen = new Set<string>();
+          for (;;) {
+            const params = new URLSearchParams({ limit: String(pageLimit) });
+            if (cursor) {
+              params.set('cursor', cursor);
+            }
+            const filesResp = await authenticatedFetch('/api/files?' + params.toString());
+            if (!filesResp.ok) {
+              break;
+            }
             const filesData = await filesResp.json();
-            const files: RawFileEntry[] = (filesData.files || []);
-            await populateDigestCache(cachedAccountKey, files);
+            const page: RawFileEntry[] = filesData.files || [];
+            let added = 0;
+            for (const file of page) {
+              if (!file.file_id || seen.has(file.file_id)) {
+                continue;
+              }
+              seen.add(file.file_id);
+              files.push(file);
+              added++;
+            }
+            const next = typeof filesData.next_cursor === 'string' ? filesData.next_cursor : '';
+            if (!filesData.has_more || !next || next === cursor || added === 0) {
+              break;
+            }
+            cursor = next;
           }
+          await populateDigestCache(cachedAccountKey, files);
         } catch (err) {
           console.warn('Failed to populate digest cache:', err);
         }

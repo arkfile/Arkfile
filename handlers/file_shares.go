@@ -185,18 +185,10 @@ func GetShareEnvelope(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Share ID is required")
 	}
 
-	// Get EntityID for rate limiting
+	// Get EntityID for rate limiting and download leases. The per-share
+	// limiter runs in ShareRateLimitMiddleware, which stays read-only until
+	// a failure is recorded.
 	entityID := logging.GetOrCreateEntityID(c)
-
-	// Check basic rate limiting for metadata requests
-	allowed, delay, rateLimitErr := checkRateLimit(shareID, entityID)
-	if rateLimitErr != nil {
-		logging.ErrorLogger.Printf("Rate limit check failed: %v", rateLimitErr)
-		// Continue on error to avoid blocking legitimate users
-	} else if !allowed {
-		c.Response().Header().Set("Retry-After", fmt.Sprintf("%d", int(delay.Seconds())))
-		return echo.NewHTTPError(http.StatusTooManyRequests, "Too many requests")
-	}
 
 	// Query share data from database
 	var share struct {
@@ -243,7 +235,7 @@ func GetShareEnvelope(c echo.Context) error {
 		NotifyShareNotFound(entityID, shareID)
 		return echo.NewHTTPError(http.StatusNotFound, "Share not found")
 	} else if err != nil {
-		logging.ErrorLogger.Printf("Database error accessing share %s: %v", shareID, err)
+		logging.ErrorLogger.Printf("Database error accessing share %s: %v", shareLogRef(shareID), err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to process request")
 	}
 
@@ -264,8 +256,10 @@ func GetShareEnvelope(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusForbidden, reason)
 	}
 
-	// Check if max accesses limit has been reached
-	if share.MaxAccesses.Valid && int64(share.AccessCount) >= int64(share.MaxAccesses.Float64) {
+	if blocked, blockErr := shareDownloadLimitBlocks(shareID, entityID, int64(share.AccessCount), share.MaxAccesses); blockErr != nil {
+		logging.ErrorLogger.Printf("Download lease check failed for share %s: %v", shareLogRef(shareID), blockErr)
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to process request")
+	} else if blocked {
 		return echo.NewHTTPError(http.StatusForbidden, "Download limit reached")
 	}
 
@@ -327,15 +321,6 @@ func IssueShareDownloadTicket(c echo.Context) error {
 
 	entityID := logging.GetOrCreateEntityID(c)
 
-	// Basic rate limiting (same per-share-ID limiter as the envelope path).
-	allowed, delay, rateLimitErr := checkRateLimit(shareID, entityID)
-	if rateLimitErr != nil {
-		logging.ErrorLogger.Printf("Rate limit check failed: %v", rateLimitErr)
-	} else if !allowed {
-		c.Response().Header().Set("Retry-After", fmt.Sprintf("%d", int(delay.Seconds())))
-		return echo.NewHTTPError(http.StatusTooManyRequests, "Too many requests")
-	}
-
 	var request struct {
 		DownloadToken string `json:"download_token"`
 	}
@@ -381,7 +366,7 @@ func IssueShareDownloadTicket(c echo.Context) error {
 		NotifyShareNotFound(entityID, shareID)
 		return echo.NewHTTPError(http.StatusNotFound, "Share not found")
 	} else if err != nil {
-		logging.ErrorLogger.Printf("Database error accessing share %s: %v", shareID, err)
+		logging.ErrorLogger.Printf("Database error accessing share %s: %v", shareLogRef(shareID), err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to process request")
 	}
 
@@ -395,7 +380,10 @@ func IssueShareDownloadTicket(c echo.Context) error {
 		}
 		return echo.NewHTTPError(http.StatusForbidden, reason)
 	}
-	if maxAccesses.Valid && int64(accessCount) >= int64(maxAccesses.Float64) {
+	if blocked, blockErr := shareDownloadLimitBlocks(shareID, entityID, int64(accessCount), maxAccesses); blockErr != nil {
+		logging.ErrorLogger.Printf("Download lease check failed for share %s: %v", shareLogRef(shareID), blockErr)
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to process request")
+	} else if blocked {
 		return echo.NewHTTPError(http.StatusForbidden, "Download limit reached")
 	}
 
@@ -530,7 +518,7 @@ func RevokeShare(c echo.Context) error {
 	}
 
 	database.LogUserAction(username, "revoked_share", shareID)
-	logging.InfoLogger.Printf("Share revoked: %s", shareID)
+	logging.InfoLogger.Printf("Share revoked: %s", shareLogRef(shareID))
 
 	return c.JSON(http.StatusOK, map[string]string{
 		"message": "Share revoked successfully",
@@ -575,7 +563,7 @@ func GetSharedFile(c echo.Context) error {
 		NotifyShareNotFound(entityID, shareID)
 		return c.HTML(http.StatusNotFound, read404Page())
 	} else if err != nil {
-		logging.ErrorLogger.Printf("Database error checking share %s: %v", shareID, err)
+		logging.ErrorLogger.Printf("Database error checking share %s: %v", shareLogRef(shareID), err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to process request")
 	}
 
@@ -761,17 +749,9 @@ func GetShareDownloadMetadata(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Share ID is required")
 	}
 
-	// Get EntityID for rate limiting
+	// Get EntityID for the download lease. Share rate limiting is the
+	// surrounding middleware and does not write a row on this read.
 	entityID := logging.GetOrCreateEntityID(c)
-
-	// Check basic rate limiting for metadata requests
-	allowed, delay, rateLimitErr := checkRateLimit(shareID, entityID)
-	if rateLimitErr != nil {
-		logging.ErrorLogger.Printf("Rate limit check failed: %v", rateLimitErr)
-	} else if !allowed {
-		c.Response().Header().Set("Retry-After", fmt.Sprintf("%d", int(delay.Seconds())))
-		return echo.NewHTTPError(http.StatusTooManyRequests, "Too many requests")
-	}
 
 	// Query share data from database
 	var share struct {
@@ -812,7 +792,7 @@ func GetShareDownloadMetadata(c echo.Context) error {
 		NotifyShareNotFound(entityID, shareID)
 		return echo.NewHTTPError(http.StatusNotFound, "Share not found")
 	} else if err != nil {
-		logging.ErrorLogger.Printf("Database error accessing share %s: %v", shareID, err)
+		logging.ErrorLogger.Printf("Database error accessing share %s: %v", shareLogRef(shareID), err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to process request")
 	}
 
@@ -833,8 +813,10 @@ func GetShareDownloadMetadata(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusForbidden, reason)
 	}
 
-	// Check if max accesses limit has been reached
-	if share.MaxAccesses.Valid && int64(share.AccessCount) >= int64(share.MaxAccesses.Float64) {
+	if blocked, blockErr := shareDownloadLimitBlocks(shareID, entityID, int64(share.AccessCount), share.MaxAccesses); blockErr != nil {
+		logging.ErrorLogger.Printf("Download lease check failed for share %s: %v", shareLogRef(shareID), blockErr)
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to process request")
+	} else if blocked {
 		return echo.NewHTTPError(http.StatusForbidden, "Download limit reached")
 	}
 
@@ -921,7 +903,7 @@ func DownloadShareChunk(c echo.Context) error {
 	if err == sql.ErrNoRows {
 		return echo.NewHTTPError(http.StatusNotFound, "Share not found")
 	} else if err != nil {
-		logging.ErrorLogger.Printf("Database error accessing share %s: %v", shareID, err)
+		logging.ErrorLogger.Printf("Database error accessing share %s: %v", shareLogRef(shareID), err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to process request")
 	}
 
@@ -951,11 +933,23 @@ func DownloadShareChunk(c echo.Context) error {
 		return err
 	}
 
-	// Check if max accesses limit has been reached (only block NEW downloads on chunk 0)
-	// This check is a second-layer defense; the primary increment and check happen atomically below.
-	if chunkIndex == 0 && share.MaxAccesses.Valid && int64(share.AccessCount) >= int64(share.MaxAccesses.Float64) {
-		logging.WarningLogger.Printf("Chunk download attempt on exhausted share: share_id=%s", shareID[:8])
-		return echo.NewHTTPError(http.StatusForbidden, "Download limit reached")
+	// A caller who already consumed a slot keeps a lease and may finish the
+	// download, including a retry of chunk 0, without consuming another slot.
+	// A new caller is refused once the cap is reached. Chunks after chunk 0
+	// do not consume a slot.
+	continuingDownload := false
+	if chunkIndex == 0 {
+		entityID := logging.GetOrCreateEntityID(c)
+		blocked, blockErr := shareDownloadLimitBlocks(shareID, entityID, int64(share.AccessCount), share.MaxAccesses)
+		if blockErr != nil {
+			logging.ErrorLogger.Printf("Download lease check failed for share %s: %v", shareLogRef(shareID), blockErr)
+			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to process request")
+		}
+		if blocked {
+			logging.WarningLogger.Printf("Chunk download attempt on exhausted share: share_id=%s", shareID[:8])
+			return echo.NewHTTPError(http.StatusForbidden, "Download limit reached")
+		}
+		continuingDownload = shareDownloadLimitReached(int64(share.AccessCount), share.MaxAccesses)
 	}
 
 	// Get file metadata
@@ -1019,7 +1013,7 @@ func DownloadShareChunk(c echo.Context) error {
 	// To prevent concurrent double-spend race conditions (TOCTOU), we execute an UPDATE
 	// statement with a conditional WHERE clause ensuring that the access_count is strictly less
 	// than max_accesses (if configured). We check RowsAffected to confirm the atomic update succeeded.
-	if chunkIndex == 0 {
+	if chunkIndex == 0 && !continuingDownload {
 		result, err := database.DB.Exec(`
 			UPDATE file_share_keys 
 			SET access_count = access_count + 1 
@@ -1041,6 +1035,10 @@ func DownloadShareChunk(c echo.Context) error {
 		if rowsAffected == 0 {
 			logging.WarningLogger.Printf("Atomic access increment rejected (limit reached or concurrently exhausted): share_id=%s", shareID[:8])
 			return echo.NewHTTPError(http.StatusForbidden, "Download limit reached")
+		}
+
+		if leaseErr := grantShareDownloadLease(shareID, logging.GetOrCreateEntityID(c), time.Now()); leaseErr != nil {
+			logging.ErrorLogger.Printf("Failed to record share download lease for %s: %v", shareLogRef(shareID), leaseErr)
 		}
 
 		// Log if this was the last allowed download

@@ -211,7 +211,7 @@ func PrivacyRequestLogger(next echo.HandlerFunc) echo.HandlerFunc {
 		logging.InfoLogger.Printf("Request: entity=%s method=%s uri=%s status=%d latency=%s bytes_out=%d error=%q",
 			entityID,
 			req.Method,
-			req.RequestURI,
+			redactLogPath(req.RequestURI),
 			res.Status,
 			latency.String(),
 			res.Size,
@@ -687,7 +687,7 @@ func TimingProtectionMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 			time.Sleep(remainingDelay)
 
 			logging.InfoLogger.Printf("Timing protection applied: %v delay added to %s",
-				remainingDelay, path)
+				remainingDelay, redactLogPath(path))
 		}
 
 		return err
@@ -746,7 +746,7 @@ func TLSVersionCheck(next echo.HandlerFunc) echo.HandlerFunc {
 			versionStr,
 			tls.CipherSuiteName(c.Request().TLS.CipherSuite),
 			entityID,
-			c.Request().URL.Path,
+			redactLogPath(c.Request().URL.Path),
 		)
 
 		return next(c)

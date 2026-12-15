@@ -61,7 +61,7 @@ func RefreshToken(c echo.Context) error {
 		}
 		if code := models.SessionErrorCode(err); code != "" {
 			if session != nil && session.SessionEndedNow {
-				logging.InfoLogger.Printf("SECURITY: Session ended for user %s: %s", session.Username, strings.TrimPrefix(code, "session_"))
+				logging.InfoLogger.Printf("SECURITY: Session ended: %s", strings.TrimPrefix(code, "session_"))
 			}
 			var ended *models.SessionFamily
 			if session != nil {
@@ -112,7 +112,7 @@ func RefreshToken(c echo.Context) error {
 	}
 
 	database.LogUserAction(session.Username, "refreshed token", "")
-	logging.InfoLogger.Printf("Token refreshed for user: %s", session.Username)
+	logging.InfoLogger.Printf("Token refreshed")
 
 	return JSONResponse(c, http.StatusOK, "Token refreshed successfully", map[string]interface{}{
 		"token":              token,
@@ -182,7 +182,7 @@ func Logout(c echo.Context) error {
 	// Log the logout
 	if username != "" {
 		database.LogUserAction(username, "logged out", "")
-		logging.InfoLogger.Printf("User logged out: %s", username)
+		logging.InfoLogger.Printf("User logged out")
 	}
 
 	return JSONResponse(c, http.StatusOK, "Logged out successfully.", nil)
@@ -235,7 +235,7 @@ func RevokeToken(c echo.Context) error {
 	}
 
 	database.LogUserAction(username, "revoked token", "")
-	logging.InfoLogger.Printf("Token revoked by user: %s", username)
+	logging.InfoLogger.Printf("Token revoked by the authenticated caller")
 
 	return JSONResponse(c, http.StatusOK, "Token revoked successfully", nil)
 }
@@ -354,6 +354,9 @@ func OpaqueRegisterResponse(c echo.Context) error {
 	if err := utils.ValidateUsername(request.Username); err != nil {
 		return JSONError(c, http.StatusBadRequest, "Invalid username: "+err.Error())
 	}
+	// The wait is the same for a free name and a taken name. It runs before
+	// the existence lookup so the added delay is not itself an oracle.
+	paceRegistrationUsernameCheck(c)
 
 	// Check if user already exists (using folded username search to prevent homograph / collision attacks)
 	folded := utils.FoldUsername(request.Username)
@@ -521,7 +524,7 @@ func OpaqueRegisterFinalize(c echo.Context) error {
 	issueTempCookie(c, tempToken)
 
 	database.LogUserAction(request.Username, "registered with OPAQUE (multi-step), MFA setup required", "")
-	logging.InfoLogger.Printf("OPAQUE user registered (multi-step), MFA setup required: %s", request.Username)
+	logging.InfoLogger.Printf("OPAQUE user registered (multi-step), MFA setup required")
 
 	challenge, err := auth.BuildMFAChallenge(database.DB, request.Username)
 	if err != nil {
@@ -724,12 +727,12 @@ func OpaqueAuthFinalize(c echo.Context) error {
 	auth.ApplyMFAChallenge(resp, challenge)
 
 	if challenge.RequiresSetup {
-		logging.InfoLogger.Printf("User %s authenticated via OPAQUE but MFA setup is incomplete; redirecting to setup", request.Username)
+		logging.InfoLogger.Printf("OPAQUE authentication succeeded but MFA setup is incomplete; redirecting to setup")
 		return JSONResponse(c, http.StatusOK, "Two-factor authentication setup is required to complete login.", resp)
 	}
 
 	database.LogUserAction(request.Username, "OPAQUE auth completed (multi-step), awaiting MFA", "")
-	logging.InfoLogger.Printf("OPAQUE user authenticated (multi-step), MFA required: %s", request.Username)
+	logging.InfoLogger.Printf("OPAQUE user authenticated (multi-step), MFA required")
 	return JSONResponse(c, http.StatusOK, "OPAQUE authentication successful. Second factor required.", resp)
 }
 
@@ -810,7 +813,7 @@ func MFASetup(c echo.Context) error {
 	}
 
 	if pendingSetup != nil {
-		logging.InfoLogger.Printf("Returning existing pending TOTP setup for user: %s", username)
+		logging.InfoLogger.Printf("Returning existing pending TOTP setup")
 		return JSONResponse(c, http.StatusOK, "TOTP setup resumed", MFASetupResponse{
 			Secret:      pendingSetup.Secret,
 			QRCodeURL:   pendingSetup.QRCodeURL,
@@ -843,7 +846,7 @@ func MFASetup(c echo.Context) error {
 
 	// Log TOTP setup initiation
 	database.LogUserAction(username, "initiated TOTP setup", "")
-	logging.InfoLogger.Printf("TOTP setup initiated for user: %s", username)
+	logging.InfoLogger.Printf("TOTP setup initiated")
 
 	return JSONResponse(c, http.StatusOK, "TOTP setup initiated", MFASetupResponse{
 		Secret:      setup.Secret,
@@ -899,7 +902,7 @@ func MFAVerify(c echo.Context) error {
 
 	// Log successful TOTP setup
 	database.LogUserAction(username, "completed TOTP setup", "")
-	logging.InfoLogger.Printf("TOTP setup completed for user: %s", username)
+	logging.InfoLogger.Printf("TOTP setup completed")
 
 	// If this is a temporary MFA token from registration, provide full access tokens
 	if isTemporaryToken {
@@ -949,6 +952,9 @@ func MFAAuth(c echo.Context) error {
 	// Validate TOTP code or backup code
 	if request.IsBackup {
 		if err := auth.ValidateBackupCode(database.DB, username, request.Code); err != nil {
+			if errors.Is(err, auth.ErrBackupCodeVerifierBusy) {
+				return JSONError(c, http.StatusServiceUnavailable, "Backup code verification is busy, try again")
+			}
 			// Enhanced debug logging for backup code failures (with specific failure causes)
 			if debugMode := strings.ToLower(os.Getenv("DEBUG_MODE")); debugMode == "true" || debugMode == "1" {
 				if strings.Contains(err.Error(), "decrypt") {
@@ -1046,6 +1052,9 @@ func RecoverWithBackupCode(c echo.Context) error {
 
 	// High security: Validate & burn the backup code.
 	if err := auth.ValidateBackupCode(database.DB, username, request.BackupCode); err != nil {
+		if errors.Is(err, auth.ErrBackupCodeVerifierBusy) {
+			return JSONError(c, http.StatusServiceUnavailable, "Backup code verification is busy, try again")
+		}
 		logging.ErrorLogger.Printf("Failed backup code recovery for %s: %v", username, err)
 		entityID := logging.GetOrCreateEntityID(c)
 		if recordErr := recordAuthFailedAttempt("mfa_reset", entityID); recordErr != nil {
@@ -1118,6 +1127,9 @@ func MFAReset(c echo.Context) error {
 
 	setup, err := auth.ResetMFAMethod(database.DB, username, methodType, request.BackupCode)
 	if err != nil {
+		if errors.Is(err, auth.ErrBackupCodeVerifierBusy) {
+			return JSONError(c, http.StatusServiceUnavailable, "Backup code verification is busy, try again")
+		}
 		logging.ErrorLogger.Printf("Failed to reset MFA for %s: %v", username, err)
 		entityID := logging.GetOrCreateEntityID(c)
 		if recordErr := recordAuthFailedAttempt("mfa_reset", entityID); recordErr != nil {

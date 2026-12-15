@@ -206,8 +206,8 @@ func RegisterRoutes() {
 	// Using /api/public/shares to avoid conflicts with authenticated /api/shares routes.
 	publicShareGroup := Echo.Group("/api/public/shares")
 	publicShareGroup.Use(ShareEnumerationMiddleware)                    // Entity-global enumeration protection FIRST
-	publicShareGroup.Use(ShareRateLimitMiddleware)                      // Then per-share-ID rate limiting (fail fast for abusers)
-	publicShareGroup.Use(TimingProtectionMiddleware)                    // Then timing protection (for valid requests)
+	publicShareGroup.Use(TimingProtectionMiddleware)                    // Timing floor wraps rate-limit and handler responses
+	publicShareGroup.Use(ShareRateLimitMiddleware)                      // Per-share-ID rate limiting
 	publicShareGroup.GET("/:id/envelope", GetShareEnvelope)             // Get share envelope for client-side decryption
 	publicShareGroup.POST("/:id/ticket", IssueShareDownloadTicket)      // Exchange static download token for short-lived ticket
 	publicShareGroup.GET("/:id/metadata", GetShareDownloadMetadata)     // Get metadata for shared file download
@@ -215,7 +215,7 @@ func RegisterRoutes() {
 
 	// Pretty share URL: serves shared.html for /shared/:id (no authentication).
 	// Same enumeration / rate-limit / timing middleware as the public share API.
-	Echo.GET("/shared/:id", ShareEnumerationMiddleware(ShareRateLimitMiddleware(TimingProtectionMiddleware(GetSharedFile))))
+	Echo.GET("/shared/:id", ShareEnumerationMiddleware(TimingProtectionMiddleware(ShareRateLimitMiddleware(GetSharedFile))))
 
 	// File export download - CLI Bearer session or browser session cookie
 	// (CookieTokenMiddleware copies the cookie into the Authorization header).

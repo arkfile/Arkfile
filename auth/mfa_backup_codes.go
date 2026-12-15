@@ -5,11 +5,40 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/arkfile/Arkfile/logging"
 )
+
+const backupCodeArgonConcurrency = 2
+
+// backupCodeArgonWait is how long a backup-code check waits for a free
+// Argon2id slot before returning ErrBackupCodeVerifierBusy.
+var backupCodeArgonWait = 30 * time.Second
+
+// ErrBackupCodeVerifierBusy means too many backup-code checks are already
+// running the Argon2id derivation. Callers should retry rather than treat
+// the code as wrong.
+var ErrBackupCodeVerifierBusy = errors.New("backup code verifier busy")
+
+var backupCodeArgonSlots = make(chan struct{}, backupCodeArgonConcurrency)
+
+func acquireBackupCodeSlot() error {
+	timer := time.NewTimer(backupCodeArgonWait)
+	defer timer.Stop()
+	select {
+	case backupCodeArgonSlots <- struct{}{}:
+		return nil
+	case <-timer.C:
+		return ErrBackupCodeVerifierBusy
+	}
+}
+
+func releaseBackupCodeSlot() {
+	<-backupCodeArgonSlots
+}
 
 // ValidateBackupCode validates and consumes a hashed backup code (method-agnostic).
 func ValidateBackupCode(db *sql.DB, username, code string) error {
@@ -25,6 +54,11 @@ func ValidateBackupCode(db *sql.DB, username, code string) error {
 	if len(code) != BackupCodeLength {
 		return fmt.Errorf("invalid backup code length")
 	}
+
+	if err := acquireBackupCodeSlot(); err != nil {
+		return err
+	}
+	defer releaseBackupCodeSlot()
 
 	perm := make([]int, BackupCodeCount)
 	for i := range perm {
