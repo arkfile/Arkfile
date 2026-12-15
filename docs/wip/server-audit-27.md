@@ -2,9 +2,28 @@
 
 ## Status
 
-This is a code-verified audit of the live server, the website, and `arkfile-client` on 2026-12-14, conducted while freezing and hardening the server contract ahead of additional clients (`docs/wip/kotlin-app.md`). The highest-priority items and the medium-priority items below are implemented in this tree. Re-registration requires a successful OPAQUE login before a handoff is issued and no longer deletes `opaque_user_data`. `POST /api/mfa/verify` accepts a full session token. Anonymous entity IDs are IP-only and authenticated entity IDs use the username set by JWT middleware. Request bodies are capped. Upload `total_size` must be a positive encrypted length, and `chunk_size` must be omitted or the configured plaintext chunk size, with each uploaded chunk required to be the exact encrypted length for its index. In-order upload hashes stay in memory under a per-session lock; a gap or a restart recomputes both hashes from the assembled object. Repeated "username already registered" answers, MFA reset attempts, and failed admin logins are rate limited. `POST /api/opaque/register/response` also paces username checks per address: 10 checks in 10 minutes have no added wait, checks 11 through 20 wait half a second each, and later checks wait one second, with the same wait whether the name is free or taken. Backup-code Argon2id checks are limited to two at a time. Share rate limiting fails closed, and ordinary share reads no longer insert a rate-limit row. A download lease lets the address that consumed a `max_accesses` slot refresh its chunk ticket and finish that download. The lease ends when the last chunk is delivered, or after 24 hours, so a completed download cannot be started again on the same slot. Journal lines redact share IDs in request paths, timing logs, TLS logs, share errors, and share revocation, and routine success lines no longer repeat usernames. The website and `arkfile-client` login dedup caches walk `next_cursor`. `/api/revoke-token` only revokes the caller's own token. `GET /api/public/shares/:id/metadata` requires `X-Share-Ticket`. The website can rename a security key. `arkfile-client verify-file --file PATH --sha256 HEX` checks a local file with no server call. Production at `arkfile.net` serves roughly sixty real accounts. All fixes must be non-destructive: no wipe of users, MFA credentials, files, shares, or billing records, and no change that breaks current website sessions or shipped `arkfile-client` binaries against an updated server. The download-lease table is created with `CREATE TABLE IF NOT EXISTS` on startup. Rollout remains `test-update.sh` followed by `prod-update.sh`.
+Local `sudo bash fdre2e.sh` passed on 2026-12-15. Every finding in this audit is done in this tree except the deferred OPAQUE dual-key storage and lost-record MFA recovery, which stay out until a real key rotation is tested. Production at `arkfile.net` still serves the previous build and roughly sixty real accounts. Rollout of this tree is `test-update.sh` followed by `prod-update.sh`. Do not run `flag-user-reregistration` or `rotate-opaque-keys` there until this build is what is deployed. No account has been flagged. Login of an existing record does not need the current server private key.
 
-No account has been flagged for re-registration. Do not run `flag-user-reregistration` or `rotate-opaque-keys` on production until this build is what is deployed there. Login of an existing record does not need the current server private key. A lost-record MFA recovery path and explicit previous-key storage are not in this tree; they are unnecessary while every account still has its OPAQUE record.
+Done:
+
+- [OK] Re-registration keeps `opaque_user_data` and issues the handoff only after a successful OPAQUE login. Website, `arkfile-client`, and `arkfile-admin` continue the ceremony from that response.
+- [OK] `POST /api/mfa/verify` accepts a full session token as well as a temporary MFA token.
+- [OK] Anonymous entity IDs are an HMAC of the IP only. Authenticated entity IDs use the username set by JWT middleware.
+- [OK] Request bodies are capped. Upload `total_size` must be a positive encrypted length.
+- [OK] `chunk_size` must be omitted or the configured plaintext chunk size, and each chunk body must be the exact encrypted length for its index. In-order hashes stay in memory under a per-session lock. A gap or a restart recomputes both hashes from the stored object.
+- [OK] Repeated "username already registered" answers, MFA reset attempts, and failed admin logins are rate limited. `POST /api/opaque/register/response` also paces username checks: 10 in 10 minutes with no added wait, then 0.5 seconds for checks 11 through 20, then 1 second, with the same wait whether the name is free or taken.
+- [OK] Backup-code Argon2id checks run at most two at a time.
+- [OK] Share rate limiting fails closed. Ordinary share reads do not insert a rate-limit row.
+- [OK] A download lease lets the address that consumed a `max_accesses` slot refresh its chunk ticket and finish that download. The lease ends when the last chunk is delivered, or after 24 hours. The table is created with `CREATE TABLE IF NOT EXISTS` on startup.
+- [OK] Journal lines redact share IDs in request, timing, TLS, share-error, and revoke logs. Routine success lines no longer repeat usernames.
+- [OK] Website and `arkfile-client` login dedup caches walk `next_cursor`.
+- [OK] `/api/revoke-token` revokes only the caller's own token, and the reason is length-capped.
+- [OK] `GET /api/public/shares/:id/metadata` requires `X-Share-Ticket`. `docs/api.md` states that contract and the post-decrypt share KDF floor.
+- [OK] The website can rename a security key. `arkfile-client verify-file --file PATH --sha256 HEX` checks a local file with no server call.
+
+Still open, on purpose:
+
+- Dual-key `previous` and `current` OPAQUE server keys, and an MFA-gated rewrite when an account's OPAQUE record is actually missing. Neither is required while every account still has its record. Test this when key rotation is exercised. A browser folder-level backup manifest was also left out; it is not needed for parity.
 
 ## Already in good shape
 
@@ -12,7 +31,9 @@ These controls were re-verified in the live code and are not re-opened. Admin en
 
 ## 1. Authentication, MFA, and recovery
 
-### Highest: flagged re-registration replaces the password with no proof and leaks an offline Account Key oracle
+### [OK] Highest: flagged re-registration replaces the password with no proof and leaks an offline Account Key oracle
+
+Done for the takeover hole. Flagging keeps `opaque_user_data`. The 409 handoff is issued only after a successful OPAQUE login, and the three clients continue from that response. Dual-key previous/current server-key storage and MFA recovery for a missing record are not built. The paragraphs below describe the bug as it was found.
 
 `AdminFlagUserReregistration` and `AdminRotateOpaqueKeys` immediately delete the account's `opaque_user_data` row and set `requires_reregistration = true` (`handlers/admin_reregistration.go`, `flagUserForReregistration`). When anyone subsequently posts that username to `POST /api/opaque/login/response`, `OpaqueAuthResponse` (`handlers/auth.go`) routes to `respondAccountRequiresReregistration` (`handlers/reregistration.go`). That endpoint returns HTTP 409 `account_requires_reregistration` with a signed handoff token (`aud=arkfile-reregistration`), `file_count`, `account_kdf_salt`, `account_kdf_profile`, and -- when the account owns files -- a `verifier` object containing `file_id`, `encrypted_filename`, and `filename_nonce`. No password is verified, no login failure is recorded, and the flood guard ignores HTTP 409, so this response is unthrottled.
 
@@ -20,19 +41,25 @@ These controls were re-verified in the live code and are not re-opened. Admin en
 
 Remediation: stop deleting `opaque_user_data` at flag time. Support dual-key OPAQUE verification (`previous` and `current` server key pairs in `system_keys`, with a key-version marker on `opaque_user_data`) so a flagged user completes a normal OPAQUE login against their existing record under the previous key, and only after server-verified OPAQUE authentication (never on an unauthenticated 409) does the ceremony store the new record under the current key and clear the flag. This works for both scheduled rotation and post-compromise rotation, because an attacker who leaked the old server key still cannot forge a live OPAQUE proof without knowing the user's password, and it eliminates both the unauthenticated takeover and the unauthenticated Account Key ciphertext leak. For any rare emergency recovery case where an account's old OPAQUE record is genuinely lost or corrupted, require server-verified MFA (TOTP, WebAuthn, or a backup code, since MFA is mandatory on all active accounts) before allowing `opaque_user_data` to be rewritten. Because changing the ceremony is a coordinated server-and-client update, ship the dual-key server, website, and updated `arkfile-client` while zero production accounts are flagged so none of the current ~60 users are disrupted.
 
-### Highest: adding TOTP as a second factor fails with HTTP 401 on both the website and `arkfile-client`
+### [OK] Highest: adding TOTP as a second factor fails with HTTP 401 on both the website and `arkfile-client`
+
+Done. `POST /api/mfa/verify` accepts a full session token or a temporary MFA token. A separate `/api/mfa/credentials/totp/verify` route and an e2e case that enrolls TOTP on a WebAuthn-only account were not added. The paragraphs below describe the bug as it was found.
 
 When a signed-in user who has only a WebAuthn security key enrolled adds TOTP as a second factor, `POST /api/mfa/credentials/totp/add` is registered under `mfaProtectedGroup` (`handlers/route_config.go`), which requires a full access JWT (`aud=arkfile-api`). Both the website (`client/static/js/src/auth/totp-setup.ts`) and `arkfile-client` (`cli/mfa/setup.go`) then submit the 6-digit verification code to `POST /api/mfa/verify` carrying that full access token, and `docs/api.md` documents `POST /api/mfa/verify` as accepting an access or MFA token. However, `handlers/route_config.go` wires `POST /api/mfa/verify` exclusively with `auth.MFAJWTMiddleware()`, which strictly rejects full-tier tokens on both signing key and audience. Automated e2e missed this because `scripts/testing/e2e-test.sh` only checks that `/api/mfa/credentials/totp/add` returns 409 when TOTP is already enrolled, rather than completing a WebAuthn-only-to-dual-factor enrollment. By contrast, WebAuthn already has a dedicated full-JWT finish route (`mfaProtectedGroup.POST("/api/mfa/credentials/webauthn/register/finish", ...)`). This bug also directly blocks `docs/wip/kotlin-app.md`, which instructs WebAuthn-only users to add TOTP via the website or `arkfile-client`.
 
 Remediation: accept either a temp MFA token (`aud=arkfile-mfa`) or a valid full session token (`aud=arkfile-api`, enforcing `FullTokenRevocationMiddleware`, `SessionLifetimeMiddleware`, `MarkedSessionMiddleware`, and `RequireApproved` on the full-token branch, mirroring `MFAResetJWTMiddleware`) on `POST /api/mfa/verify`, so existing website sessions and already-shipped `arkfile-client` binaries start working immediately without changing URLs. Optionally also expose `mfaProtectedGroup.POST("/api/mfa/credentials/totp/verify", MFARateLimitMiddleware("mfa_verify")(MFAVerify))` for symmetry with WebAuthn, and add a handler unit test plus e2e coverage verifying second-factor TOTP completion under a full JWT.
 
-### Medium: registration exposes a username-existence oracle with a dead rate-limit middleware
+### [OK] Medium: registration exposes a username-existence oracle with a dead rate-limit middleware
+
+Done. `POST /api/opaque/register/response` paces every well-formed username check for an address: 10 free in 10 minutes, then 0.5 seconds, then 1 second. The wait does not depend on whether the name exists. Repeated "already registered" answers still use the existing register lockout. The paragraphs below describe the bug as it was found.
 
 `OpaqueRegisterResponse` (`handlers/auth.go`) returns HTTP 409 `Username already registered` when the folded username already exists in `users`. Both clients rely on that 409 to prompt a real person to pick another username, so the conflict status should stay. However, `RegisterRateLimitMiddleware` (`handlers/rate_limiting.go`) checks `checkAuthRateLimit("register", entityID)`, while nothing in `OpaqueRegisterResponse` or `OpaqueRegisterFinalize` ever calls `recordAuthFailedAttempt("register", entityID)`. Meanwhile, `CheckRegistrationThrottle` (`handlers/registration_throttle.go`) only runs on successful account creation in `OpaqueRegisterFinalize`. As a result, `RegisterRateLimitMiddleware` is currently a permanent no-op, and probing `POST /api/opaque/register/response` for existing usernames is completely unthrottled even independent of the `Accept-Language` bypass below.
 
 Remediation: keep the 409 conflict response, and attach a real per-IP request-rate throttle to `POST /api/opaque/register/response` before the database existence check that counts both conflicts and new registration attempts. Do not add differential timing delays that depend on whether the username exists.
 
-### Medium: `POST /api/revoke-token` lacks an ownership check and appears unused
+### [OK] Medium: `POST /api/revoke-token` lacks an ownership check and appears unused
+
+Done. The handler revokes only the caller's own token and rejects a reason longer than 200 characters. The paragraphs below describe the bug as it was found.
 
 `RevokeToken` (`handlers/auth.go`, calling `auth.RevokeToken` in `auth/token_revocation.go`) parses any valid full-tier or temp-tier JWT passed in `request.Token` and inserts it into `revoked_tokens` with the caller-supplied `request.Reason`, without checking that `claims.Username` matches the authenticated caller (`auth.GetUsernameFromToken(c)`) and without capping `request.Reason`. Neither the website nor `arkfile-client` calls `/api/revoke-token` anymore (both use `/api/logout` and `/api/auth/revoke-all`).
 
@@ -40,7 +67,9 @@ Remediation: enforce `claims.Username == username` inside `RevokeToken` and rest
 
 ## 2. Anonymous and auth abuse limits
 
-### Highest: `Accept-Language` mints unlimited rate-limit identities, and authenticated EntityID extraction always fails
+### [OK] Highest: `Accept-Language` mints unlimited rate-limit identities, and authenticated EntityID extraction always fails
+
+Done. Anonymous entity IDs are `HMAC(dailyKey, "anon:" + IP)`. Authenticated entity IDs use the username JWT middleware stores on the request. A valid session token skips the anonymous flood-guard pre-check. The paragraphs below describe the bug as it was found.
 
 Anonymous EntityIDs are computed in `logging/entity_id.go` as `HMAC(dailyKey, "anon:" + IP + "|" + userAgentBucket + "|" + acceptLanguageBucket)`. While `userAgentBucket` collapses to five coarse browser families, `acceptLanguageBucket` accepts any primary tag of 1 to 8 characters verbatim. Sending `Accept-Language: a`, `Accept-Language: b`, or arbitrary 8-character strings mints virtually unlimited distinct EntityIDs from a single IP address. That bypasses `LoginRateLimitMiddleware`, `CheckRegistrationThrottle` (7 accounts per 24 hours), `ShareRateLimitMiddleware`, `ShareEnumerationMiddleware`, and `FloodGuardMiddleware`. Share IDs are 256-bit random values, so this does not make share links guessable, but it removes online brute-force throttling on OPAQUE login, account-creation spam limits, and scanner flood blocks. Additionally, because share tickets bind to EntityID, any future client whose `Accept-Language` header varies between ticket issuance and chunk download will hit opaque 403 errors.
 
@@ -48,19 +77,25 @@ A second bug in the same helper is completely broken in production, not merely f
 
 Remediation: stop string-scraping `*jwt.Token`; have the JWT and MFA middlewares set a plain string username context key (or pass `auth.GetUsernameFromToken(c)` directly into rate limiters) so authenticated EntityIDs actually key on `"user:" + username`. For anonymous security throttles (login, registration, flood guard, share enumeration, and share failure penalties), remove arbitrary `Accept-Language` values from the key and enforce an IP-only `HMAC(dailyKey, "ip:" + IP)` bucket (or a strict IP-only ceiling alongside any coarse NAT bucket, since even a 5-UA x 15-language grid multiplies an attacker's per-IP budget by 75x). Keep the daily HMAC rotation so no raw IPs are persisted. This change is non-breaking for active anonymous share downloads because tickets expire in 10 minutes and both existing clients refresh tickets transparently on 403.
 
-### Medium: three auth rate-limit buckets are dead-wired (`mfa_reset`, `register`, `admin_login`)
+### [OK] Medium: three auth rate-limit buckets are dead-wired (`mfa_reset`, `register`, `admin_login`)
+
+Done. `mfa_reset` middleware is on the backup-code recovery and reset routes. Admin login failures are recorded as `login`, which is the bucket `LoginRateLimitMiddleware` reads. Registration conflicts increment the register bucket, and username checks use the separate pace described above. Backup-code Argon2id checks are capped at two concurrent derivations. The paragraphs below describe the bug as it was found.
 
 Auditing every `recordAuthFailedAttempt` writer against every `checkAuthRateLimit` reader reveals three mismatched or missing wires across `handlers/route_config.go`, `handlers/auth.go`, and `handlers/admin_auth.go`. First, both `POST /api/mfa/recover-with-backup-code` and `POST /api/mfa/reset` call `recordAuthFailedAttempt("mfa_reset", entityID)`, but neither route in `handlers/route_config.go` attaches `MFARateLimitMiddleware("mfa_reset")`, so `"mfa_reset"` failures are written to `share_access_attempts` and never enforced. Because `auth.ValidateBackupCode` (`auth/mfa_backup_codes.go`) runs Argon2id (64 MiB, t=3) against up to 10 backup-code hashes per call, concurrent requests with any temp MFA token (even from a freshly registered throwaway account) can trigger heavy CPU and RAM exhaustion before the per-username DB lockout kicks in. Second, as noted in Section 1, `RegisterRateLimitMiddleware` reads `"register"` while no handler writes `"register"` failures. Third, `AdminOpaqueAuthFinalize` (`handlers/admin_auth.go`) writes failures under `"admin_login"`, while `handlers/route_config.go` wraps `/api/admin/login/*` with `LoginRateLimitMiddleware`, which reads `"login"` (mitigated by direct-local-only admin access, but still mismatched).
 
 Remediation: attach `MFARateLimitMiddleware("mfa_reset")` to `/api/mfa/recover-with-backup-code` and `/api/mfa/reset` (and consider bounding concurrent server-side Argon2id backup-code verifications with a small semaphore so a burst of parallel requests cannot spike RAM); wire a real request limiter onto `/api/opaque/register/response`; and align the admin login middleware and failure recorder on the same `"admin_login"` key. Add unit tests that verify a recorded failure actually causes the corresponding middleware to return HTTP 429.
 
-### Medium: share rate limits fail open and amplify rqlite writes on normal reads
+### [OK] Medium: share rate limits fail open and amplify rqlite writes on normal reads
+
+Done. `ShareRateLimitMiddleware` returns HTTP 503 when the rate-limit read fails, and the one-second timing floor wraps that response. Envelope, ticket, and metadata handlers no longer insert a rate-limit row on a normal read. The paragraphs below describe the bug as it was found.
 
 `ShareRateLimitMiddleware` (`handlers/rate_limiting.go`) and the handler-level `checkRateLimit` calls inside `GetShareEnvelope`, `IssueShareDownloadTicket`, and `GetShareDownloadMetadata` (`handlers/file_shares.go`) log database errors and continue processing requests. A rate-limit table outage or induced DB error disables share throttling while envelopes and tickets keep serving. Login, registration, and MFA limiters already fail closed with HTTP 503. Furthermore, `ShareRateLimitMiddleware` already checks `isEntityRateLimited` (read-only) on the entire `/api/public/shares` group, yet those three handlers call `checkRateLimit` a second time, which calls `getOrCreateRateLimitEntry` and executes `INSERT OR IGNORE INTO share_access_attempts` on every legitimate anonymous read even when `failed_count == 0` -- creating unnecessary rqlite Raft writes and row churn on every share access.
 
 Remediation: make `ShareRateLimitMiddleware` fail closed with HTTP 503 and a `Retry-After` header while preserving the 1-second timing floor so DB failures cannot become a fast timing oracle. Remove the redundant handler-level `checkRateLimit` calls in `GetShareEnvelope`, `IssueShareDownloadTicket`, and `GetShareDownloadMetadata` so normal reads stay read-only and rows are written only when a failure actually occurs.
 
-### Medium: `max_accesses` accounting breaks slow multi-chunk downloads and leaves chunks > 0 uncapped within a live ticket
+### [OK] Medium: `max_accesses` accounting breaks slow multi-chunk downloads and leaves chunks > 0 uncapped within a live ticket
+
+Done. Consuming a slot on chunk 0 grants that address a download lease. The same address can refresh its 10-minute ticket and finish the file, including a retry of chunk 0, without spending another slot. The lease is deleted when the last chunk is delivered, and it also expires after 24 hours, so a later visit is a new download. `fdre2e.sh` confirmed a third download past `max_accesses` is refused. The paragraphs below describe the bug as it was found.
 
 `DownloadShareChunk` (`handlers/file_shares.go`) checks and atomically increments `access_count` only when `chunkIndex == 0`. Within a single live 10-minute `X-Share-Ticket`, chunks after chunk 0 can be re-fetched even after `access_count` reaches `max_accesses`. More importantly for real users, `IssueShareDownloadTicket` (`handlers/file_shares.go`) refuses to issue a new ticket whenever `access_count >= max_accesses`. Because `ShareTicketTTL` is 10 minutes (`crypto/share_ticket.go`), a recipient downloading a 6 GB file on a mobile connection (the core `AGENTS.md` constrained-device persona) from a `max_accesses = 1` share consumes slot 1 on chunk 0 at minute 0; when the client tries to refresh its expired ticket at minute 10, `IssueShareDownloadTicket` returns HTTP 403 `Download limit reached` and aborts the download mid-transfer. Note that naively applying `access_count >= max_accesses` to `chunkIndex > 0` would make this even worse by breaking every multi-chunk `max_accesses = 1` download immediately at chunk 1.
 
@@ -68,13 +103,17 @@ Remediation: decouple "starting a new download" from "refreshing a ticket for an
 
 ## 3. Uploads, integrity, and availability
 
-### Highest: request bodies are not capped and upload init accepts non-positive `total_size`
+### [OK] Highest: request bodies are not capped and upload init accepts non-positive `total_size`
+
+Done. JSON bodies are capped at 1 MiB. Chunk uploads are capped at one encrypted chunk. `total_size` must be at least one encrypted byte past the GCM overhead. The paragraphs below describe the bug as it was found.
 
 `main.go` installs no global request body limit. Only `PutContactInfo`, `BitcartWebhookHandler`, and `SubscriptionBridgeWebhookHandler` wrap `c.Request().Body` with `io.LimitReader`. Every other JSON route calls `c.Bind` on an unbounded body, including unauthenticated endpoints such as `/api/opaque/*`, `/api/refresh`, and `/api/public/shares/:id/ticket`. In `UploadChunk` (`handlers/uploads.go`), the chunk size check runs only when `c.Request().ContentLength != -1`, and the handler then calls `io.ReadAll(c.Request().Body)`. Sending `Transfer-Encoding: chunked` sets `ContentLength` to `-1`, allowing an attacker to stream gigabytes into process RAM until the OOM killer restarts the server (which also drops in-memory upload hashes, flood-guard state, and share-enumeration state). Additionally, `CreateUploadSession` never rejects `request.TotalSize <= 0`: `total_size = 0` creates a doomed session (since `UploadChunk` requires at least `AesGcmOverhead() + 1` bytes), and negative `total_size` falls through `billing.CheckStorageAvailable` and fails later with HTTP 500 inside `utils.CalculatePaddedSize`.
 
 Remediation: install a global middleware using `http.MaxBytesReader` (for example 1 MiB for standard/JSON routes, which easily covers OPAQUE messages, envelopes, tags, and batch metadata requests) with a route-specific cap of `crypto.PlaintextChunkSize() + crypto.AesGcmOverhead()` (16 MiB + 28 bytes) for `POST /api/uploads/:sessionId/chunks/:chunkNumber`. Check `len(chunkData)` against `minChunkSize` and `maxChunkSize` after reading the body, not only via the `Content-Length` header. In `CreateUploadSession`, explicitly reject `request.TotalSize < int64(crypto.AesGcmOverhead()) + 1` with HTTP 400. Existing web and CLI clients send 16 MiB + 28 byte chunks and small JSON payloads, so these caps are non-breaking.
 
-### Medium: non-canonical `chunk_size`, unsynchronized stream-hash writes, and in-memory-only hash state
+### [OK] Medium: non-canonical `chunk_size`, unsynchronized stream-hash writes, and in-memory-only hash state
+
+Done. Only an omitted `chunk_size` or the configured plaintext chunk size is accepted, and each chunk body must be the exact encrypted length for its index. In-order chunks update a per-session hash under its own lock. A gap or a restart recomputes both hashes from the assembled object. The paragraphs below describe the bug as it was found.
 
 `CreateUploadSession` (`handlers/uploads.go`) defaults `request.ChunkSize` only when `<= 0` and stores any positive integer verbatim, computing `total_chunks` via `CalculateChunkCount(request.TotalSize, int64(request.ChunkSize))`. `UploadChunk`, however, validates incoming chunk sizes against `crypto.PlaintextChunkSize()` (16 MiB), not the session's `chunk_size`. A signed-in user can declare `chunk_size = 1` with a large `total_size` to create millions of allowed chunk indices, bloat `upload_chunks`, and inflate multipart part counts before the 30-minute abandoned-upload sweep cleans them up. Furthermore, `UploadChunk` does not validate that non-final chunks match the canonical encrypted chunk size or that the final chunk matches the remainder implied by `total_size`, which would allow a buggy client to upload misaligned chunks whose sum equals `padded_size` but whose byte ranges in `DownloadFileChunk` cannot decrypt.
 
@@ -84,13 +123,17 @@ Remediation: reject any `chunk_size` in `CreateUploadSession` other than `0` (de
 
 ## 4. Logging and privacy
 
-### Medium: access, TLS, timing, and revoke logs leak full share URLs and routine usernames
+### [OK] Medium: access, TLS, timing, and revoke logs leak full share URLs and routine usernames
+
+Done. Request, timing, TLS, share-error, and revoke journal lines keep an 8-character share-id prefix. Routine success lines for login, logout, token refresh, registration, TOTP setup, and the upload-session cap no longer include the username. `security_events` and `user_activity` still record the operator trail. The paragraphs below describe the bug as it was found.
 
 Multiple logging paths write full share IDs to `journalctl` even though share handlers carefully truncate them to 8-character prefixes: `PrivacyRequestLogger` (`handlers/middleware.go`) logs raw `req.RequestURI`, `TimingProtectionMiddleware` (`handlers/middleware.go`) logs raw `path`, `TLSVersionCheck` (`handlers/middleware.go`) logs raw `c.Request().URL.Path` on every HTTPS request, `RevokeShare` (`handlers/file_shares.go`) logs the full `shareID` at `INFO`, and several database error logs in `handlers/file_shares.go` print the full `shareID`. Because a share ID is the unauthenticated capability to fetch the salt and encrypted share envelope, logging it turns the systemd journal into a second store of active share capabilities correlated with EntityIDs and timestamps. Routine `INFO` lines also repeat plaintext usernames (`Token refreshed for user`, `User logged out`, `Session ended for user`, upload-session cap messages) beyond what operational debugging requires. Raw IP addresses are not logged by these paths.
 
 Remediation: add a single log-path redaction helper (or log the matched Echo route template `c.Path()`, or truncate `/shared/:id` and `/api/public/shares/:id/...` IDs to their 8-character prefix) and apply it uniformly in `PrivacyRequestLogger`, `TimingProtectionMiddleware`, `TLSVersionCheck`, `RevokeShare`, and share error logs. Remove plaintext usernames from routine `INFO` lines while retaining `security_events` and `user_activity` where operator audit trails are intended. This requires no client changes.
 
-### Lower: `/api/public/shares/:id/metadata` does not require `X-Share-Ticket`, and share KDF floor is client-enforced
+### [OK] Lower: `/api/public/shares/:id/metadata` does not require `X-Share-Ticket`, and share KDF floor is client-enforced
+
+Done. Metadata calls `validateShareDownloadCredential`. The envelope stays unauthenticated. `docs/api.md` requires the ticket on metadata and chunks, and requires every client to reject decrypted `kdf_params` below the compile-time Argon2id floors. `fdre2e.sh` expects a metadata call without a ticket to return 403. The paragraphs below describe the bug as it was found.
 
 `GetShareEnvelope` must remain unauthenticated so a recipient can retrieve `salt`, `encrypted_envelope`, and `file_id` before deriving the share key and decrypting the envelope. However, `GetShareDownloadMetadata` (`GET /api/public/shares/:id/metadata`) does not need to be unauthenticated: both the website (`client/static/js/src/files/streaming-download.ts`) and `arkfile-client` (`cmd/arkfile-client/commands.go`) already obtain and send `X-Share-Ticket` before calling `/metadata`, yet `GetShareDownloadMetadata` (`handlers/file_shares.go`) never calls `validateShareDownloadCredential`. Separately, because share Argon2id KDF parameters live inside the encrypted share envelope, the server cannot inspect them; every client must validate decrypted `kdf_params` against compile-time floors (already done in the website and `arkfile-client`, and required in `docs/wip/kotlin-app.md`).
 
@@ -98,21 +141,27 @@ Remediation: enforce `validateShareDownloadCredential` inside `GetShareDownloadM
 
 ## 5. Website and `arkfile-client` parity
 
-Core vault operations otherwise align across the website and `arkfile-client` (register, login, re-registration, TOTP and WebAuthn, backup-code recovery, streaming upload/download, owner tags, share create/list/revoke, anonymous receive, `.arkbackup` export, contact info, credits, manual OOB top-up, Bitcart, and subscriptions), with the CLI agent and browser Account Key cache playing parallel roles. Beyond the broken second-factor TOTP verify path in Section 1, three parity gaps remain.
+Core vault operations align across the website and `arkfile-client` (register, login, re-registration, TOTP and WebAuthn, backup-code recovery, streaming upload/download, owner tags, share create/list/revoke, anonymous receive, `.arkbackup` export, contact info, credits, manual OOB top-up, Bitcart, and subscriptions), with the CLI agent and browser Account Key cache playing parallel roles. The three parity gaps below are done. A browser folder-level backup manifest was not added.
 
-### Medium: login dedup caches only load the first file-list page
+### [OK] Medium: login dedup caches only load the first file-list page
+
+Done. Website login and `arkfile-client` `populateDigestCache` walk `next_cursor` until the file list is exhausted. The server still ignores `offset` so older clients keep working. The paragraphs below describe the bug as it was found.
 
 `GET /api/files` is cursor-paginated with a default limit of 100 and a hard maximum of 500 (`handlers/files.go`). While `list-files`, `download`, and `export` in `arkfile-client` walk `next_cursor` until exhausted, neither client's login dedup cache does. The website (`client/static/js/src/auth/login.ts`) makes one `GET /api/files` call with no cursor, covering only the newest 100 files. `populateDigestCache` in `cmd/arkfile-client/main.go` calls `GET /api/files?limit=1000&offset=0`; the server ignores `offset` and clamps `limit` to 500, and the function never follows `next_cursor`. Accounts with more than 100 files (website) or 500 files (CLI) can silently re-upload duplicates of older files without triggering the dedup warning. Plaintext digests remain strictly client-side in both cases.
 
 Remediation: update both clients to walk `next_cursor` across all pages when populating the dedup digest cache (reusing `fetchAllOwnerFiles` in `arkfile-client` and dropping the obsolete `offset=0` query parameter). Keep the server ignoring `offset` so older CLI binaries remain compatible.
 
-### Lower: website lacks security-key label editing (`PATCH /api/mfa/credentials/:credential_id/label`)
+### [OK] Lower: website lacks security-key label editing (`PATCH /api/mfa/credentials/:credential_id/label`)
+
+Done. Security Settings shows a Rename control on each security key and saves it with `PATCH /api/mfa/credentials/:credential_id/label`. An empty label clears it. The limit remains 64 printable ASCII characters. The paragraphs below describe the bug as it was found.
 
 `arkfile-client` supports renaming a WebAuthn security key's private label via `PATCH /api/mfa/credentials/:credential_id/label` (`cli/mfa/manage.go`), whereas the website (`client/static/js/src/auth/mfa-settings.ts`) renders the label read-only and has no UI or `PATCH` call to update it.
 
 Remediation: add an inline rename control for WebAuthn credentials in `client/static/js/src/auth/mfa-settings.ts` calling `PATCH /api/mfa/credentials/:credential_id/label` so the website, `arkfile-client`, and future clients share full MFA management parity.
 
-### Lower: local integrity tools are not the same set (`backup-manifest` vs `verify-file`)
+### [OK] Lower: local integrity tools are not the same set (`backup-manifest` vs `verify-file`)
+
+Done. `arkfile-client verify-file --file PATH --sha256 HEX` streams SHA-256 locally, with no password and no server call. `fdre2e.sh` checks a matching digest and a wrong digest. A browser backup-manifest tool was not added. The paragraphs below describe the bug as it was found.
 
 `arkfile-client backup-manifest` creates and verifies `arkbackup-manifest.json` across a folder of `.arkbackup` bundles, which the website does not expose. Conversely, the website provides a standalone local **Verify File** streaming SHA-256 tool (`client/static/js/src/files/verify-file.ts`), while `arkfile-client` checks SHA-256 automatically during download and offline decrypt but has no standalone local `verify-file` subcommand.
 
@@ -120,7 +169,7 @@ Remediation: add a small offline `arkfile-client verify-file --file PATH --sha25
 
 ## Order of work
 
-1. **Before any key rotation on production:** redesign flagged OPAQUE re-registration to use dual-key verification (plus MFA fallback for lost-record recovery), and keep `rotate-opaque-keys` / `flag-user-reregistration` off-limits on `arkfile.net` until the updated ceremony is shipped.
-2. **Immediate non-breaking server hardening (`prod-update.sh` safe):** add global `http.MaxBytesReader` body caps and `total_size` validation; fix `extractUsernameReflect` and harden anonymous `Accept-Language` / IP EntityID rate-limit keys; wire the three dead auth rate-limit buckets (`mfa_reset`, `register`, `admin_login`); fix full-JWT verification for `/api/mfa/credentials/totp/add` -> `/api/mfa/verify`; and fix `RevokeToken` ownership or remove it.
-3. **Upload and share robustness:** enforce canonical `chunk_size` and exact per-chunk sizes, fix the `StreamingHashState` data race and add restart-recovery hash recomputation, fail closed on `ShareRateLimitMiddleware` while removing redundant read-path writes, gate `/api/public/shares/:id/metadata` with `X-Share-Ticket`, and move `max_accesses` to a download lease so slow 6 GB mobile downloads on `max_accesses = 1` shares can refresh tickets past 10 minutes.
-4. **Logging privacy and client parity:** redact share IDs across `PrivacyRequestLogger`, `TimingProtectionMiddleware`, `TLSVersionCheck`, and `RevokeShare`; walk `next_cursor` in both login dedup caches; and close the WebAuthn label-edit and `verify-file` parity items.
+1. [OK] Re-registration no longer deletes the OPAQUE record and no longer hands out a token before the password is proven. Dual-key previous/current storage and lost-record MFA recovery remain deferred until key rotation is tested. Keep `rotate-opaque-keys` and `flag-user-reregistration` off `arkfile.net` until this build is deployed.
+2. [OK] Body caps, entity IDs, auth rate-limit buckets, full-session TOTP verify, and revoke-token ownership. `fdre2e.sh` passed locally.
+3. [OK] Canonical chunk size, upload hashes, fail-closed share rate limits, metadata tickets, and the download lease.
+4. [OK] Journal redaction, dedup pagination, security-key rename, and `verify-file`.
