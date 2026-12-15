@@ -51,7 +51,9 @@ func shareDownloadLeaseActive(shareID, entityID string, now time.Time) (bool, er
 }
 
 // grantShareDownloadLease records that this address consumed a download slot
-// and may refresh its chunk ticket until the lease expires.
+// and may refresh its chunk ticket until the last chunk is delivered or the
+// lease expires. A completed download does not keep the lease, so the next
+// visit is a new download and counts against max_accesses.
 func grantShareDownloadLease(shareID, entityID string, now time.Time) error {
 	if shareID == "" || entityID == "" {
 		return nil
@@ -65,6 +67,22 @@ func grantShareDownloadLease(shareID, entityID string, now time.Time) error {
 	`, shareID, entityID, expires, created)
 	if err != nil {
 		return fmt.Errorf("share download lease: grant: %w", err)
+	}
+	return nil
+}
+
+// clearShareDownloadLease ends the in-progress download for this address.
+// Call it after the last chunk has been delivered.
+func clearShareDownloadLease(shareID, entityID string) error {
+	if shareID == "" || entityID == "" {
+		return nil
+	}
+	_, err := database.DB.Exec(
+		`DELETE FROM share_download_leases WHERE share_id = ? AND entity_id = ?`,
+		shareID, entityID,
+	)
+	if err != nil {
+		return fmt.Errorf("share download lease: clear: %w", err)
 	}
 	return nil
 }

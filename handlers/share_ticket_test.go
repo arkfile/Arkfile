@@ -160,3 +160,13 @@ func TestIssueShareDownloadTicket_LeaseRefreshesAfterCap(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestClearShareDownloadLease(t *testing.T) {
+	_, _, mock, _ := setupTestEnv(t, http.MethodGet, "/api/public/shares/"+testShareID+"/chunks/0", nil)
+	mock.ExpectExec(`DELETE FROM share_download_leases WHERE share_id = \? AND entity_id = \?`).
+		WithArgs(testShareID, "entity-1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, clearShareDownloadLease(testShareID, "entity-1"))
+	require.NoError(t, clearShareDownloadLease("", "entity-1"))
+	assert.NoError(t, mock.ExpectationsWereMet())
+}

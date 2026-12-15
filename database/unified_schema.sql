@@ -248,9 +248,9 @@ CREATE TABLE IF NOT EXISTS file_share_keys (
 );
 
 -- A download lease lets the address that consumed a max_accesses slot refresh
--- its short-lived chunk ticket and finish that download. entity_id is the
--- anonymous HMAC, never a raw IP. Rows are created when chunk 0 consumes a
--- slot and expire after 24 hours.
+-- its short-lived chunk ticket and finish that download. The row is removed
+-- when the last chunk is delivered, so a later visit counts as a new download.
+-- entity_id is the anonymous HMAC, never a raw IP. Rows also expire after 24 hours.
 CREATE TABLE IF NOT EXISTS share_download_leases (
     share_id TEXT NOT NULL,
     entity_id TEXT NOT NULL,

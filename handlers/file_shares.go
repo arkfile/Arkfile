@@ -1065,13 +1065,21 @@ func DownloadShareChunk(c echo.Context) error {
 	c.Response().Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", startByte, endByte, sizeBytes))
 
 	// Log chunk download (only first and last to reduce noise)
+	entityID := logging.GetOrCreateEntityID(c)
 	if chunkIndex == 0 || chunkIndex == chunkCount-1 {
-		entityID := logging.GetOrCreateEntityID(c)
 		logging.InfoLogger.Printf("Share chunk download: share_id=%s..., chunk=%d/%d, entity_id=%s", shareID[:8], chunkIndex, chunkCount, entityID)
 	}
 
-	// Stream the chunk
-	return c.Stream(http.StatusOK, "application/octet-stream", reader)
+	// Stream the chunk. The lease ends only after the last chunk is delivered,
+	// so a ticket refresh during a long download still works, and a later
+	// visit is a new download.
+	streamErr := c.Stream(http.StatusOK, "application/octet-stream", reader)
+	if streamErr == nil && chunkIndex == chunkCount-1 {
+		if clearErr := clearShareDownloadLease(shareID, entityID); clearErr != nil {
+			logging.ErrorLogger.Printf("Failed to clear share download lease for %s: %v", shareLogRef(shareID), clearErr)
+		}
+	}
+	return streamErr
 }
 
 // generateShareID creates a cryptographically secure 256-bit share ID using Base64 URL-safe encoding
