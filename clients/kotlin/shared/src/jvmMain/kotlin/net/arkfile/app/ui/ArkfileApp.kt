@@ -5,10 +5,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -38,13 +40,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.io.ByteArrayInputStream
@@ -92,6 +99,15 @@ class AppModel {
     var error by mutableStateOf<String?>(null)
     var screen by mutableStateOf(Screen.Home)
     var registering by mutableStateOf(false)
+    var documentPath by mutableStateOf("faq.html")
+    var documentReturn by mutableStateOf(Screen.Home)
+    var browserPrompt by mutableStateOf<String?>(null)
+
+    fun openDocument(path: String) {
+        documentReturn = if (screen == Screen.Document) documentReturn else screen
+        documentPath = path
+        screen = Screen.Document
+    }
     var session by mutableStateOf<SignedIn?>(null)
     var pending by mutableStateOf<LoginResult.NeedTotp?>(null)
     var setup by mutableStateOf<TotpSetup?>(null)
@@ -627,7 +643,7 @@ class AppModel {
     }
 }
 
-enum class Screen { Home, Login, Totp, SetupPrompt, Setup, SecurityKey, Vault, Locked, Receive }
+enum class Screen { Home, Login, Totp, SetupPrompt, Setup, SecurityKey, Vault, Locked, Receive, Document }
 
 @Composable
 fun ArkfileApp(model: AppModel) {
@@ -652,13 +668,37 @@ fun ArkfileApp(model: AppModel) {
         ConfirmDeleteDialog(model, scope)
         ShareResultDialog(model)
         HostWarningDialog(model, scope)
+        val prompt = model.browserPrompt
+        if (prompt != null) {
+            AlertDialog(
+                onDismissRequest = { model.browserPrompt = null },
+                title = { Text("Open in web browser") },
+                text = { Text("This link leaves Arkfile and opens in your web browser:\n$prompt") },
+                confirmButton = {
+                    Button(onClick = {
+                        openExternal(prompt)
+                        model.browserPrompt = null
+                    }) { Text("Open") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { model.browserPrompt = null }) { Text("Cancel") }
+                },
+            )
+        }
         if (model.screen == Screen.Home) {
             HomePane(model, scope)
+        } else if (model.screen == Screen.Document) {
+            DocumentPane(
+                serverUrl = model.serverUrl,
+                path = model.documentPath,
+                onBack = { model.screen = model.documentReturn },
+                onOpenPage = { model.openDocument(it) },
+            )
         } else {
+            Column(Modifier.fillMaxSize().background(Depth1)) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(Depth1)
+                    .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -679,7 +719,10 @@ fun ArkfileApp(model: AppModel) {
                     Screen.Vault -> VaultPane(model, scope)
                     Screen.Locked -> LockedPane(model, scope)
                     Screen.Receive -> ReceivePane(model, scope)
+                    Screen.Document -> Unit
                 }
+            }
+            SiteFooter(model.serverUrl, poster = false, onOpenPage = { model.openDocument(it) }, onExternal = { model.browserPrompt = it })
             }
         }
     }
@@ -748,7 +791,10 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
         }
         model.error?.let { Text(it, color = Coral, modifier = Modifier.padding(bottom = 8.dp)) }
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+            modifier = Modifier
+                .widthIn(max = 1080.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -762,25 +808,24 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
             )
             Spacer(Modifier.weight(1f).height(1.dp).background(Depth4))
         }
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 32.dp)) {
+        BoxWithConstraints(
+            Modifier
+                .widthIn(max = 1080.dp)
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
+        ) {
             val columns = when {
-                maxWidth < 640.dp -> 1
-                maxWidth < 960.dp -> 2
+                maxWidth < 560.dp -> 1
+                maxWidth < 860.dp -> 2
                 else -> 3
             }
             Column(verticalArrangement = Arrangement.spacedBy(22.dp)) {
                 homeFeatures.chunked(columns).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(22.dp), modifier = Modifier.fillMaxWidth()) {
-                        row.forEach { feature ->
-                            FeatureCard(feature, Modifier.weight(1f))
-                        }
-                        repeat(columns - row.size) {
-                            Spacer(Modifier.weight(1f))
-                        }
-                    }
+                    FeatureRow(row, Modifier.fillMaxWidth())
                 }
             }
         }
+        SiteFooter(model.serverUrl, poster = true, onOpenPage = { model.openDocument(it) }, onExternal = { model.browserPrompt = it })
     }
 }
 
@@ -807,14 +852,45 @@ private fun Waterline() {
 }
 
 @Composable
+private fun FeatureRow(features: List<HomeFeature>, modifier: Modifier = Modifier) {
+    SubcomposeLayout(modifier) { constraints ->
+        val gap = 22.dp.roundToPx()
+        val count = features.size.coerceAtLeast(1)
+        val cardWidth = ((constraints.maxWidth - gap * (count - 1)) / count).coerceAtLeast(0)
+        val loose = Constraints(
+            minWidth = cardWidth,
+            maxWidth = cardWidth,
+            minHeight = 0,
+            maxHeight = Constraints.Infinity,
+        )
+        val tallest = features.indices.maxOf { index ->
+            subcompose("measure-$index") {
+                FeatureCard(features[index], Modifier.fillMaxWidth())
+            }.first().measure(loose).height
+        }
+        val placed = features.mapIndexed { index, feature ->
+            subcompose("place-$index") {
+                FeatureCard(feature, Modifier.fillMaxSize())
+            }.first().measure(Constraints.fixed(cardWidth, tallest))
+        }
+        layout(constraints.maxWidth, tallest) {
+            var x = 0
+            placed.forEach { item ->
+                item.placeRelative(x, 0)
+                x += cardWidth + gap
+            }
+        }
+    }
+}
+
+@Composable
 private fun FeatureCard(feature: HomeFeature, modifier: Modifier) {
     val accent = if (feature.phosphor) Phosphor else Current2
     Row(
         modifier = modifier
-            .height(IntrinsicSize.Min)
             .background(Depth2, RoundedCornerShape(12.dp))
             .border(2.dp, accent, RoundedCornerShape(12.dp))
-            .padding(18.dp),
+            .padding(16.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Spacer(
@@ -823,11 +899,163 @@ private fun FeatureCard(feature: HomeFeature, modifier: Modifier) {
                 .fillMaxHeight()
                 .background(accent, RoundedCornerShape(2.dp)),
         )
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(feature.title, color = Salt, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 23.sp)
             Text(feature.body, color = Foam1.copy(alpha = 0.86f), fontSize = 14.sp, lineHeight = 21.sp)
         }
     }
+}
+
+@Composable
+private fun SiteFooter(
+    serverUrl: String,
+    poster: Boolean,
+    onOpenPage: (String) -> Unit,
+    onExternal: (String) -> Unit,
+) {
+    var contact by remember(serverUrl) { mutableStateOf("…") }
+    var commit by remember(serverUrl) { mutableStateOf("") }
+    var copied by remember { mutableStateOf(false) }
+    val host = remember(serverUrl) {
+        runCatching { java.net.URI(serverUrl.trim()).host }.getOrNull().orEmpty()
+    }
+    androidx.compose.runtime.LaunchedEffect(serverUrl) {
+        val http = runCatching { ArkfileHttp(serverUrl.trim()) }.getOrNull()
+        if (http == null) {
+            contact = "not configured"
+            commit = ""
+            return@LaunchedEffect
+        }
+        contact = try {
+            val body = withContext(Dispatchers.IO) { http.get("/api/admin-contacts") }
+            val configured = (body["configured"] as? JsonPrimitive)?.booleanOrNull == true
+            val value = body.string("admin_contact").orEmpty().trim()
+            if (configured && value.isNotEmpty()) value else "not configured"
+        } catch (_: Exception) {
+            "not configured"
+        }
+        commit = try {
+            val body = withContext(Dispatchers.IO) { http.get("/api/version") }
+            val raw = body.string("commit").orEmpty().trim()
+            if (raw.isEmpty() || raw == "unknown") "" else raw
+        } catch (_: Exception) {
+            ""
+        }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 28.dp)
+            .background(Depth2),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.fillMaxWidth().height(1.dp).background(Depth4))
+        Column(
+            modifier = Modifier
+                .widthIn(max = 1080.dp)
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (poster) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(host.ifEmpty { "localhost" }, color = Biolum, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                    Text(
+                        "Client-Side Encrypted  |  Web & CLI  |  Tor-Friendly  |  Bitcoin & Monero Accepted",
+                        color = Foam1,
+                        fontSize = 13.sp,
+                    )
+                    Text("Make yourself an ark of cypress wood.", color = Foam2, fontSize = 14.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                }
+                Spacer(Modifier.fillMaxWidth().height(1.dp).background(Depth4))
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                FooterLink("FAQ") { onOpenPage("faq.html") }
+                Text("·", color = Foam2, fontSize = 13.sp)
+                FooterLink("Terms") { onOpenPage("terms.html") }
+                Text("·", color = Foam2, fontSize = 13.sp)
+                FooterLink("Privacy") { onOpenPage("privacy.html") }
+                Text("·", color = Foam2, fontSize = 13.sp)
+                Text("Contact Admin: $contact", color = Foam1, fontSize = 13.sp)
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("AGPLv3 Open Source:", color = Foam2, fontSize = 13.sp)
+                FooterLink("View Code") { onExternal("https://github.com/arkfile/Arkfile") }
+            }
+            if (host.isNotEmpty() || commit.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (host.isNotEmpty()) {
+                        Text("Arkfile Server:", color = Foam2, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                        Text(host, color = Biolum, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                    }
+                    if (commit.isNotEmpty()) {
+                        val short = if (commit.length > 12) commit.take(12) else commit
+                        Text(if (host.isNotEmpty()) "-- Commit:" else "Commit:", color = Foam2, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                        Text(
+                            short,
+                            color = Foam1,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.clickable {
+                                copyText(short)
+                                copied = true
+                            },
+                        )
+                    }
+                }
+                if (copied) {
+                    Text("Copied to clipboard", color = Phosphor, fontSize = 11.sp)
+                    androidx.compose.runtime.LaunchedEffect(commit) {
+                        delay(2000)
+                        copied = false
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FooterLink(label: String, onClick: () -> Unit) {
+    Text(
+        label,
+        color = Foam1,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Medium,
+        textDecoration = TextDecoration.Underline,
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+private fun openExternal(url: String) {
+    Thread {
+        val commands = listOf(
+            listOf("xdg-open", url),
+            listOf("gio", "open", url),
+        )
+        for (command in commands) {
+            val started = runCatching {
+                ProcessBuilder(command)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+            }.isSuccess
+            if (started) {
+                return@Thread
+            }
+        }
+        runCatching {
+            java.awt.Desktop.getDesktop().browse(java.net.URI(url))
+        }
+    }.start()
 }
 
 private data class HomeFeature(val title: String, val body: String, val phosphor: Boolean)

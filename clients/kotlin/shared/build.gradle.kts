@@ -18,6 +18,7 @@ kotlin {
                 implementation(libs.compose.material3)
                 implementation(libs.compose.ui)
                 implementation(libs.coroutines.core)
+                implementation(libs.coroutines.swing)
                 implementation(libs.serialization.json)
                 implementation(libs.ktor.client.core)
                 implementation(libs.ktor.client.java)

@@ -17,6 +17,7 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
     implementation(project(":shared"))
+    implementation(libs.coroutines.swing)
 }
 
 compose.desktop {
