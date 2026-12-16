@@ -1,0 +1,83 @@
+import java.time.Duration
+
+plugins {
+    id("org.jetbrains.kotlin.multiplatform")
+    id("org.jetbrains.kotlin.plugin.serialization")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.compose")
+}
+
+kotlin {
+    jvmToolchain(21)
+    jvm()
+    sourceSets {
+        val jvmMain by getting {
+            dependencies {
+                implementation(libs.compose.runtime)
+                implementation(libs.compose.foundation)
+                implementation(libs.compose.material3)
+                implementation(libs.compose.ui)
+                implementation(libs.coroutines.core)
+                implementation(libs.serialization.json)
+                implementation(libs.ktor.client.core)
+                implementation(libs.ktor.client.java)
+            }
+        }
+        val jvmTest by getting {
+            dependencies {
+                implementation(libs.kotlin.test.junit5)
+            }
+        }
+    }
+}
+
+val repoRoot = rootProject.extra["repoRoot"] as File
+val linuxNativeSo = rootProject.extra["linuxNativeSo"] as File
+val sanitizeNativeSo = rootProject.extra["sanitizeNativeSo"] as File
+val cryptoParams = layout.buildDirectory.dir("generated/cryptoParams")
+
+val syncCryptoParams = tasks.register<Copy>("syncCryptoParams") {
+    from(repoRoot.resolve("crypto")) {
+        include(
+            "argon2id-params.json",
+            "chunking-params.json",
+            "password-requirements.json",
+            "file-tags-params.json",
+        )
+    }
+    into(cryptoParams)
+}
+
+kotlin.sourceSets.getByName("jvmMain").resources.srcDir(syncCryptoParams)
+
+tasks.named<Test>("jvmTest") {
+    dependsOn(rootProject.tasks.named("buildLinuxNative"))
+    useJUnitPlatform()
+    systemProperty("arkfile.repo", repoRoot.absolutePath)
+    systemProperty("arkfile.native.path", linuxNativeSo.absolutePath)
+    timeout.set(Duration.ofMinutes(20))
+}
+
+tasks.register<Test>("jvmSanitizerTest") {
+    group = "verification"
+    description = "JNI boundary tests under ASan and UBSan"
+    testClassesDirs = tasks.named<Test>("jvmTest").get().testClassesDirs
+    classpath = tasks.named<Test>("jvmTest").get().classpath
+    dependsOn(rootProject.tasks.named("buildLinuxNativeSanitize"), tasks.named("jvmTestClasses"))
+    useJUnitPlatform()
+    filter {
+        includeTestsMatching("*NativeBoundary*")
+        includeTestsMatching("*NativeConstants*")
+    }
+    systemProperty("arkfile.repo", repoRoot.absolutePath)
+    systemProperty("arkfile.native.path", sanitizeNativeSo.absolutePath)
+    environment("ASAN_OPTIONS", "detect_leaks=0:abort_on_error=1:halt_on_error=1:handle_segv=0:allow_user_segv_handler=1")
+    environment("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
+    doFirst {
+        val proc = ProcessBuilder("gcc", "-print-file-name=libasan.so").start()
+        val asan = proc.inputStream.bufferedReader().readText().trim()
+        proc.waitFor()
+        environment("LD_PRELOAD", asan)
+    }
+    timeout.set(Duration.ofMinutes(20))
+}

@@ -1,0 +1,289 @@
+package net.arkfile.app.http
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.java.Java
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.header
+import io.ktor.client.request.request
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpMethod
+import io.ktor.http.contentType
+import java.net.InetAddress
+import java.net.URI
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.time.Duration
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLParameters
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+class ApiException(
+    val status: Int,
+    val errorCode: String?,
+    message: String,
+) : Exception(message)
+
+class ArkfileHttp(rawOrigin: String) {
+    val origin: String = rawOrigin.trim().trimEnd('/')
+    private val host: String
+    private val loopback: Boolean
+    private val client: HttpClient
+    private val refreshMutex = Mutex()
+    private var generation = 0
+
+    var accessToken: String? = null
+    var refreshToken: String? = null
+
+    init {
+        val uri = try {
+            URI(origin)
+        } catch (err: Exception) {
+            throw IllegalArgumentException("Server URL is not valid")
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true)) {
+            throw IllegalArgumentException("The server URL must use https")
+        }
+        val parsedHost = uri.host?.trim().orEmpty()
+        if (parsedHost.isEmpty()) {
+            throw IllegalArgumentException("The server URL is missing a host")
+        }
+        host = parsedHost
+        loopback = isLoopback(parsedHost)
+        client = buildClient()
+    }
+
+    fun clearSession() {
+        accessToken = null
+        refreshToken = null
+    }
+
+    suspend fun get(path: String, authenticated: Boolean = false): JsonObject {
+        return exchange(HttpMethod.Get, path, null, authenticated)
+    }
+
+    suspend fun post(path: String, body: JsonObject, bearer: String? = null, authenticated: Boolean = false): JsonObject {
+        return exchange(HttpMethod.Post, path, body, authenticated, bearer)
+    }
+
+    suspend fun logout() {
+        val refresh = refreshToken
+        val access = accessToken
+        clearSession()
+        if (access.isNullOrEmpty() || refresh.isNullOrEmpty()) {
+            return
+        }
+        try {
+            post(
+                "/api/logout",
+                buildJsonObject { put("refresh_token", JsonPrimitive(refresh)) },
+                bearer = access,
+            )
+        } catch (_: Exception) {
+            // Local session is already gone. A failed logout must not keep the token.
+        }
+    }
+
+    private suspend fun exchange(
+        method: HttpMethod,
+        path: String,
+        body: JsonObject?,
+        authenticated: Boolean,
+        bearer: String? = null,
+    ): JsonObject {
+        val seen = generation
+        val first = send(method, path, body, bearer ?: if (authenticated) accessToken else null)
+        if (authenticated && first.status.value == 401) {
+            val failure = parse(first)
+            if (isSessionEnded(failure.errorCode)) {
+                clearSession()
+                throw failure
+            }
+            val refreshed = refreshMutex.withLock {
+                if (generation != seen) {
+                    true
+                } else if (doRefresh()) {
+                    generation += 1
+                    true
+                } else {
+                    false
+                }
+            }
+            if (refreshed && !accessToken.isNullOrEmpty()) {
+                val second = send(method, path, body, accessToken)
+                if (second.status.value in 200..299) {
+                    return parseOk(second)
+                }
+                val secondFailure = parse(second)
+                if (second.status.value == 401) {
+                    clearSession()
+                }
+                throw secondFailure
+            }
+            clearSession()
+            throw failure
+        }
+        if (first.status.value !in 200..299) {
+            throw parse(first)
+        }
+        return parseOk(first)
+    }
+
+    private suspend fun doRefresh(): Boolean {
+        val refresh = refreshToken ?: return false
+        val response = send(
+            HttpMethod.Post,
+            "/api/refresh",
+            buildJsonObject { put("refresh_token", JsonPrimitive(refresh)) },
+            bearer = null,
+        )
+        if (response.status.value !in 200..299) {
+            return false
+        }
+        val data = unwrap(parseOk(response))
+        val nextAccess = data.string("token")
+        val nextRefresh = data.string("refresh_token")
+        if (nextAccess.isNullOrEmpty() || nextRefresh.isNullOrEmpty()) {
+            return false
+        }
+        accessToken = nextAccess
+        refreshToken = nextRefresh
+        return true
+    }
+
+    private suspend fun send(method: HttpMethod, path: String, body: JsonObject?, bearer: String?): HttpResponse {
+        return client.request("$origin$path") {
+            this.method = method
+            if (bearer != null) {
+                header("Authorization", "Bearer $bearer")
+            }
+            if (body != null) {
+                contentType(ContentType.Application.Json)
+                setBody(body.toString())
+            }
+        }
+    }
+
+    private suspend fun parseOk(response: HttpResponse): JsonObject {
+        val text = response.bodyAsText()
+        if (text.isBlank()) {
+            return JsonObject(emptyMap())
+        }
+        return json.parseToJsonElement(text).jsonObject
+    }
+
+    private suspend fun parse(response: HttpResponse): ApiException {
+        val text = try {
+            response.bodyAsText()
+        } catch (_: Exception) {
+            ""
+        }
+        var code: String? = null
+        var message = text.ifBlank { "Request failed (${response.status.value})" }
+        try {
+            val root = json.parseToJsonElement(text).jsonObject
+            code = root.string("error")
+            message = root.string("message") ?: message
+        } catch (_: Exception) {
+            // Non-JSON bodies stay as text.
+        }
+        return ApiException(response.status.value, code, message)
+    }
+
+    private fun buildClient(): HttpClient {
+        val ssl = SSLContext.getInstance("TLSv1.3")
+        if (loopback) {
+            ssl.init(null, arrayOf<TrustManager>(LoopbackTrust), SecureRandom())
+        } else {
+            ssl.init(null, null, SecureRandom())
+        }
+        val params = SSLParameters().apply {
+            protocols = arrayOf("TLSv1.3")
+            cipherSuites = arrayOf(
+                "TLS_AES_128_GCM_SHA256",
+                "TLS_AES_256_GCM_SHA384",
+                "TLS_CHACHA20_POLY1305_SHA256",
+            )
+            endpointIdentificationAlgorithm = if (loopback) "" else "HTTPS"
+        }
+        applyNamedGroups(params)
+        return HttpClient(Java) {
+            expectSuccess = false
+            install(HttpTimeout) {
+                connectTimeoutMillis = 15_000
+                requestTimeoutMillis = 30_000
+                socketTimeoutMillis = 60_000
+            }
+            engine {
+                protocolVersion = java.net.http.HttpClient.Version.HTTP_1_1
+                config {
+                    sslContext(ssl)
+                    sslParameters(params)
+                    connectTimeout(Duration.ofSeconds(15))
+                    followRedirects(java.net.http.HttpClient.Redirect.NEVER)
+                }
+            }
+        }
+    }
+
+    companion object {
+        private val json = Json { ignoreUnknownKeys = true }
+        private val sessionEnded = setOf("session_idle", "session_absolute", "session_logged_out")
+
+        fun isSessionEnded(code: String?): Boolean = code != null && code in sessionEnded
+
+        fun unwrap(root: JsonObject): JsonObject = root["data"]?.jsonObject ?: root
+
+        fun isLoopback(host: String): Boolean {
+            if (host.equals("localhost", ignoreCase = true) || host.equals("::1", ignoreCase = true)) {
+                return true
+            }
+            return try {
+                val address = InetAddress.getByName(host)
+                address.isLoopbackAddress && host == address.hostAddress
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun applyNamedGroups(params: SSLParameters) {
+            val method = try {
+                SSLParameters::class.java.getMethod("setNamedGroups", Array<String>::class.java)
+            } catch (_: NoSuchMethodException) {
+                return
+            }
+            try {
+                method.invoke(params, arrayOf("X25519MLKEM768", "secp384r1"))
+            } catch (_: Exception) {
+                try {
+                    method.invoke(params, arrayOf("secp384r1"))
+                } catch (_: Exception) {
+                    // The JVM keeps its default TLS 1.3 groups.
+                }
+            }
+        }
+    }
+}
+
+fun JsonObject.string(key: String): String? {
+    val value = this[key] ?: return null
+    val primitive = value as? JsonPrimitive ?: return null
+    return primitive.content
+}
+
+private object LoopbackTrust : X509TrustManager {
+    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+}
