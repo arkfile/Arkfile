@@ -280,7 +280,7 @@ class LoginService {
             }
             val approved = true
             val files = try {
-                listFiles(http, key, username)
+                listOwnedFiles(http, key, username)
             } catch (err: ApiException) {
                 if (err.status == 403) {
                     return SignedIn(http, username, approved = false, accountKey = key, files = emptyList())
@@ -294,7 +294,7 @@ class LoginService {
         }
     }
 
-    private suspend fun listFiles(http: ArkfileHttp, key: ByteArray, username: String): List<VaultFile> {
+    suspend fun listOwnedFiles(http: ArkfileHttp, key: ByteArray, username: String): List<VaultFile> {
         val files = mutableListOf<VaultFile>()
         var cursor: String? = null
         var pages = 0

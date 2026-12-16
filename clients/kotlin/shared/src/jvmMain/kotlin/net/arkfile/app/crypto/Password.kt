@@ -48,6 +48,28 @@ fun validatePassword(password: String, minLength: Int, maxLength: Int, minClasse
     return PasswordCheck(reasons.isEmpty(), reasons)
 }
 
+fun validateCustomPassword(password: String): PasswordCheck {
+    val rules = CryptoFloors.passwords
+    return validatePassword(
+        password,
+        rules.minCustomPasswordLength,
+        rules.maxPasswordLength,
+        rules.minCharacterClassesRequired,
+        rules.specialCharacters,
+    )
+}
+
+fun validateSharePassword(password: String): PasswordCheck {
+    val rules = CryptoFloors.passwords
+    return validatePassword(
+        password,
+        rules.minSharePasswordLength,
+        rules.maxPasswordLength,
+        rules.minCharacterClassesRequired,
+        rules.specialCharacters,
+    )
+}
+
 fun validateAccountPassword(password: String): PasswordCheck {
     val rules = CryptoFloors.passwords
     return validatePassword(

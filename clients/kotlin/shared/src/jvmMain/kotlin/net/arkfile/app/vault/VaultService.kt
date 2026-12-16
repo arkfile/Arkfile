@@ -1,0 +1,632 @@
+package net.arkfile.app.vault
+
+import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.long
+import net.arkfile.app.crypto.CryptoFloors
+import net.arkfile.app.crypto.base64ToBytes
+import net.arkfile.app.crypto.chunkCountFor
+import net.arkfile.app.crypto.decryptChunk
+import net.arkfile.app.crypto.decryptMetadataField
+import net.arkfile.app.crypto.deriveCustomKey
+import net.arkfile.app.crypto.deriveShareKey
+import net.arkfile.app.crypto.encryptChunk
+import net.arkfile.app.crypto.encryptMetadataField
+import net.arkfile.app.crypto.hashDownloadToken
+import net.arkfile.app.crypto.newFileId
+import net.arkfile.app.crypto.newShareId
+import net.arkfile.app.crypto.parseShareEnvelope
+import net.arkfile.app.crypto.passwordTypeOfHeader
+import net.arkfile.app.crypto.randomBytes
+import net.arkfile.app.crypto.reserveDownloadName
+import net.arkfile.app.crypto.saltOfHeader
+import net.arkfile.app.crypto.scrub
+import net.arkfile.app.crypto.sha256Hex
+import net.arkfile.app.crypto.shareEnvelopeAad
+import net.arkfile.app.crypto.toBase64
+import net.arkfile.app.crypto.toHex
+import net.arkfile.app.crypto.totalEncryptedSize
+import net.arkfile.app.crypto.utf8
+import net.arkfile.app.crypto.validateShareKdf
+import net.arkfile.app.crypto.wrapFek
+import net.arkfile.app.crypto.AAD_FIELD_FILENAME
+import net.arkfile.app.crypto.AAD_FIELD_PASSWORD_HINT
+import net.arkfile.app.crypto.AAD_FIELD_SHA256
+import net.arkfile.app.crypto.AesGcm
+import net.arkfile.app.http.ApiException
+import net.arkfile.app.http.ArkfileHttp
+import net.arkfile.app.http.string
+
+data class ShareRow(
+    val shareId: String,
+    val fileId: String,
+    val url: String,
+    val created: String,
+    val expires: String,
+    val active: Boolean,
+    val downloads: String,
+)
+
+data class CreatedShare(
+    val url: String,
+    val password: String,
+)
+
+class VaultService(
+    private val http: ArkfileHttp,
+    private val username: String,
+) {
+    suspend fun upload(
+        file: File,
+        accountKey: ByteArray,
+        customPassword: ByteArray?,
+        hint: String?,
+        onStatus: suspend (String) -> Unit,
+    ) {
+        val length = file.length()
+        if (length <= 0L) {
+            throw IllegalArgumentException("Empty files are not uploaded")
+        }
+        val chunkSize = CryptoFloors.chunking.plaintextChunkSizeBytes.toLong()
+        onStatus("Hashing the file...")
+        val (digest, counted) = hashFile(file, chunkSize)
+        if (counted != length) {
+            throw IllegalStateException("The file changed while it was being read")
+        }
+        var attempt = 0
+        var lastConflict: ApiException? = null
+        while (attempt < 3) {
+            val fileId = newFileId()
+            val fek = randomBytes(32)
+            val passwordType = if (customPassword == null) "account" else "custom"
+            val salt = if (customPassword == null) {
+                accountSalt(http)
+            } else {
+                randomBytes(32)
+            }
+            val kek = if (customPassword == null) {
+                accountKey.copyOf()
+            } else {
+                deriveCustomKey(customPassword, salt)
+            }
+            try {
+                val filename = encryptMetadataField(file.name, accountKey, fileId, AAD_FIELD_FILENAME, username)
+                val sha = encryptMetadataField(digest, accountKey, fileId, AAD_FIELD_SHA256, username)
+                val hintPair = if (passwordType == "custom" && !hint.isNullOrBlank()) {
+                    encryptMetadataField(hint, accountKey, fileId, AAD_FIELD_PASSWORD_HINT, username)
+                } else {
+                    null
+                }
+                val envelope = wrapFek(fek, kek, salt, passwordType, fileId)
+                val body = buildJsonObject {
+                    put("file_id", JsonPrimitive(fileId))
+                    put("encrypted_filename", JsonPrimitive(filename.first))
+                    put("filename_nonce", JsonPrimitive(filename.second))
+                    put("encrypted_sha256sum", JsonPrimitive(sha.first))
+                    put("sha256sum_nonce", JsonPrimitive(sha.second))
+                    put("encrypted_fek", JsonPrimitive(envelope))
+                    put("total_size", JsonPrimitive(totalEncryptedSize(length, chunkSize)))
+                    put("chunk_size", JsonPrimitive(chunkSize))
+                    put("password_type", JsonPrimitive(passwordType))
+                    if (hintPair != null) {
+                        put("encrypted_password_hint", JsonPrimitive(hintPair.first))
+                        put("password_hint_nonce", JsonPrimitive(hintPair.second))
+                    }
+                }
+                try {
+                    val init = ArkfileHttp.unwrap(http.post("/api/uploads/init", body, authenticated = true))
+                    val sessionId = init.string("session_id")
+                        ?: throw IllegalStateException("Upload did not return a session")
+                    try {
+                        streamUpload(file, chunkSize, length, fek, fileId, sessionId, onStatus)
+                    } catch (err: Exception) {
+                        try {
+                            http.delete("/api/uploads/$sessionId")
+                        } catch (_: Exception) {
+                            // The server expires an abandoned upload session on its own.
+                        }
+                        throw err
+                    }
+                    return
+                } catch (err: ApiException) {
+                    if (err.status == 409 && err.errorCode == "file_id_conflict") {
+                        lastConflict = err
+                        attempt += 1
+                        continue
+                    }
+                    throw err
+                }
+            } finally {
+                fek.scrub()
+                kek.scrub()
+                salt.scrub()
+            }
+        }
+        throw lastConflict ?: IllegalStateException("Could not choose a file id")
+    }
+
+    suspend fun download(
+        fileId: String,
+        directory: File,
+        accountKey: ByteArray,
+        customPassword: ByteArray?,
+        onStatus: suspend (String) -> Unit,
+    ) {
+        val meta = fileMeta(fileId)
+        val header = base64ToBytes(meta.string("encrypted_fek").orEmpty())
+        val headerBytes = header.copyOfRange(0, CryptoFloors.chunking.headerSizeBytes)
+        val passwordType = meta.string("password_type") ?: passwordTypeOfHeader(headerBytes)
+        val kek = if (passwordType == "custom") {
+            val password = customPassword ?: throw IllegalArgumentException("This file needs its custom password")
+            deriveCustomKey(password, saltOfHeader(headerBytes))
+        } else {
+            accountKey.copyOf()
+        }
+        val fek = try {
+            net.arkfile.app.crypto.decryptOwnerFek(kek, header, fileId)
+        } finally {
+            kek.scrub()
+            header.scrub()
+        }
+        try {
+            val name = decryptField(meta, "encrypted_filename", "filename_nonce", AAD_FIELD_FILENAME, accountKey, fileId)
+                ?: fileId
+            val expected = decryptField(meta, "encrypted_sha256sum", "sha256sum_nonce", AAD_FIELD_SHA256, accountKey, fileId)
+            val chunks = meta.longValue("chunk_count") ?: meta.longValue("total_chunks") ?: 1L
+            val dest = reserveDownloadName(directory, name)
+            val digest = MessageDigest.getInstance("SHA-256")
+            dest.outputStream().use { out ->
+                for (index in 0 until chunks) {
+                    onStatus("Downloading chunk ${index + 1} of $chunks...")
+                    http.refreshIfExpiring()
+                    val encrypted = retryTransfer("chunk $index") {
+                        http.getOctet("/api/files/$fileId/chunks/$index")
+                    }
+                    val plain = decryptChunk(encrypted, fek, fileId, index, chunks)
+                    encrypted.fill(0)
+                    out.write(plain)
+                    digest.update(plain)
+                    plain.scrub()
+                }
+            }
+            val actual = digest.digest().toHex()
+            if (expected != null && !actual.equals(expected, ignoreCase = true)) {
+                dest.delete()
+                throw IllegalStateException("The downloaded file does not match its stored SHA-256")
+            }
+        } finally {
+            fek.scrub()
+        }
+    }
+
+    suspend fun delete(fileId: String) {
+        http.delete("/api/files/$fileId")
+    }
+
+    suspend fun revokeAll() {
+        http.post("/api/auth/revoke-all", buildJsonObject {}, authenticated = true)
+        http.clearSession()
+    }
+
+    suspend fun hint(fileId: String, accountKey: ByteArray): String? {
+        val meta = fileMeta(fileId)
+        return decryptField(meta, "encrypted_password_hint", "password_hint_nonce", AAD_FIELD_PASSWORD_HINT, accountKey, fileId)
+    }
+
+    suspend fun passwordType(fileId: String): String {
+        return fileMeta(fileId).string("password_type") ?: "account"
+    }
+
+    suspend fun createShare(
+        fileId: String,
+        sharePassword: String,
+        accountKey: ByteArray,
+        customPassword: ByteArray?,
+        expiresAfterMinutes: Int?,
+        maxAccesses: Int?,
+        onStatus: suspend (String) -> Unit,
+    ): CreatedShare {
+        onStatus("Deriving the share key...")
+        val meta = fileMeta(fileId)
+        val header = base64ToBytes(meta.string("encrypted_fek").orEmpty())
+        val type = meta.string("password_type") ?: "account"
+        val kek = if (type == "custom") {
+            val password = customPassword ?: throw IllegalArgumentException("Enter the custom password for this file")
+            deriveCustomKey(password, saltOfHeader(header))
+        } else {
+            accountKey.copyOf()
+        }
+        val fek = try {
+            net.arkfile.app.crypto.decryptOwnerFek(kek, header, fileId)
+        } finally {
+            kek.scrub()
+            header.scrub()
+        }
+        val sharePasswordBytes = sharePassword.utf8()
+        val salt = randomBytes(32)
+        val shareKey = try {
+            deriveShareKey(sharePasswordBytes, salt)
+        } finally {
+            sharePasswordBytes.scrub()
+        }
+        val token = randomBytes(32)
+        try {
+            val filename = decryptField(meta, "encrypted_filename", "filename_nonce", AAD_FIELD_FILENAME, accountKey, fileId) ?: "download"
+            val sha = decryptField(meta, "encrypted_sha256sum", "sha256sum_nonce", AAD_FIELD_SHA256, accountKey, fileId).orEmpty()
+            val size = meta.longValue("size_bytes") ?: 0L
+            val shareId = newShareId()
+            val plain = buildJsonObject {
+                put("fek", JsonPrimitive(fek.toBase64()))
+                put("download_token", JsonPrimitive(token.toBase64()))
+                put("filename", JsonPrimitive(filename))
+                put("size_bytes", JsonPrimitive(size))
+                put("sha256", JsonPrimitive(sha))
+                put("kdf_params", buildJsonObject {
+                    put("algorithm", JsonPrimitive("argon2id"))
+                    put("m_kib", JsonPrimitive(CryptoFloors.argon2.memoryCostKiB))
+                    put("t", JsonPrimitive(CryptoFloors.argon2.timeCost))
+                    put("p", JsonPrimitive(CryptoFloors.argon2.parallelism))
+                    put("dk", JsonPrimitive(CryptoFloors.argon2.keyLength))
+                })
+            }.toString().utf8()
+            validateShareKdf(
+                net.arkfile.app.crypto.ShareKdfParams(
+                    "argon2id",
+                    CryptoFloors.argon2.memoryCostKiB,
+                    CryptoFloors.argon2.timeCost,
+                    CryptoFloors.argon2.parallelism,
+                    CryptoFloors.argon2.keyLength,
+                ),
+            )
+            val encrypted = AesGcm.encryptPrefixed(shareKey, plain, shareEnvelopeAad(shareId, fileId))
+            plain.scrub()
+            val tokenB64 = token.toBase64()
+            val payload = buildJsonObject {
+                put("share_id", JsonPrimitive(shareId))
+                put("file_id", JsonPrimitive(fileId))
+                put("salt", JsonPrimitive(salt.toBase64()))
+                put("encrypted_envelope", JsonPrimitive(encrypted.toBase64()))
+                put("download_token_hash", JsonPrimitive(hashDownloadToken(tokenB64)))
+                if (expiresAfterMinutes != null && expiresAfterMinutes > 0) {
+                    put("expires_after_minutes", JsonPrimitive(expiresAfterMinutes))
+                }
+                if (maxAccesses != null && maxAccesses > 0) {
+                    put("max_accesses", JsonPrimitive(maxAccesses))
+                }
+            }
+            val created = ArkfileHttp.unwrap(http.post("/api/shares", payload, authenticated = true))
+            val url = created.string("share_url") ?: "${http.origin}/shared/$shareId"
+            return CreatedShare(url, sharePassword)
+        } finally {
+            fek.scrub()
+            shareKey.scrub()
+            salt.scrub()
+            token.scrub()
+        }
+    }
+
+    suspend fun listShares(): List<ShareRow> {
+        val rows = mutableListOf<ShareRow>()
+        var offset = 0
+        while (offset < 10_000) {
+            val page = http.get("/api/shares?limit=100&offset=$offset", authenticated = true)
+            val shares = page["shares"]?.jsonArray ?: break
+            for (item in shares) {
+                val obj = item.jsonObject
+                val expires = obj["expires_at"]?.let { element ->
+                    if (element is JsonPrimitive && element.content != "null") element.content else "Never expires"
+                } ?: "Never expires"
+                val count = obj.string("access_count") ?: "0"
+                val max = obj.string("max_accesses")
+                rows += ShareRow(
+                    shareId = obj.string("share_id").orEmpty(),
+                    fileId = obj.string("file_id").orEmpty(),
+                    url = obj.string("share_url").orEmpty(),
+                    created = obj.string("created_at").orEmpty(),
+                    expires = expires,
+                    active = obj["is_active"]?.toString() == "true",
+                    downloads = if (max.isNullOrEmpty() || max == "null") count else "$count / $max",
+                )
+            }
+            if (page["has_more"]?.toString() != "true" || shares.isEmpty()) {
+                break
+            }
+            offset += shares.size
+        }
+        return rows
+    }
+
+    suspend fun revokeShare(shareId: String) {
+        http.post("/api/shares/$shareId/revoke", buildJsonObject {}, authenticated = true)
+    }
+
+    suspend fun receiveShare(
+        rawInput: String,
+        password: String,
+        directory: File,
+        allowOtherHost: Boolean,
+        onStatus: suspend (String) -> Unit,
+    ): File {
+        val parsed = parseShareTarget(rawInput, http.origin)
+        if (parsed.hostDiffers && !allowOtherHost) {
+            throw HostMismatch(parsed.host ?: "another server")
+        }
+        onStatus("Reading the share...")
+        val envelope = http.get("/api/public/shares/${parsed.id}/envelope")
+        val fileId = envelope.string("file_id") ?: throw IllegalStateException("Share is missing a file")
+        val salt = base64ToBytes(envelope.string("salt").orEmpty())
+        val passwordBytes = password.utf8()
+        val shareKey = try {
+            deriveShareKey(passwordBytes, salt)
+        } finally {
+            passwordBytes.scrub()
+            salt.scrub()
+        }
+        val opened = try {
+            val blob = base64ToBytes(envelope.string("encrypted_envelope").orEmpty())
+            AesGcm.decryptPrefixed(shareKey, blob, shareEnvelopeAad(parsed.id, fileId))
+        } finally {
+            shareKey.scrub()
+        }
+        val contents = parseShareEnvelope(opened)
+        opened.scrub()
+        val fek = base64ToBytes(contents.fek)
+        try {
+            var ticket = issueTicket(parsed.id, contents.downloadToken)
+            val meta = retryShare {
+                http.getOctetJson("/api/public/shares/${parsed.id}/metadata", mapOf("X-Share-Ticket" to ticket))
+            }
+            val chunks = meta.longValue("chunk_count") ?: 1L
+            val dest = reserveDownloadName(directory, contents.filename.ifBlank { "download" })
+            val digest = MessageDigest.getInstance("SHA-256")
+            var started = false
+            dest.outputStream().use { out ->
+                for (index in 0 until chunks) {
+                    onStatus("Downloading shared chunk ${index + 1} of $chunks...")
+                    val encrypted = readShareChunk(parsed.id, index, ticket, started, contents.downloadToken) { refreshed ->
+                        ticket = refreshed
+                    }
+                    started = true
+                    val plain = decryptChunk(encrypted, fek, fileId, index, chunks)
+                    encrypted.fill(0)
+                    out.write(plain)
+                    digest.update(plain)
+                    plain.scrub()
+                }
+            }
+            val actual = digest.digest().toHex()
+            if (contents.sha256.isNotEmpty() && !actual.equals(contents.sha256, ignoreCase = true)) {
+                dest.delete()
+                throw IllegalStateException("The shared file does not match its stored SHA-256")
+            }
+            return dest
+        } finally {
+            fek.scrub()
+        }
+    }
+
+    private suspend fun issueTicket(shareId: String, downloadToken: String): String {
+        val body = retryShare {
+            http.post(
+                "/api/public/shares/$shareId/ticket",
+                buildJsonObject { put("download_token", JsonPrimitive(downloadToken)) },
+            )
+        }
+        return ArkfileHttp.unwrap(body).string("ticket")
+            ?: throw IllegalStateException("Share ticket was not issued")
+    }
+
+    private suspend fun readShareChunk(
+        shareId: String,
+        index: Long,
+        ticket: String,
+        started: Boolean,
+        downloadToken: String,
+        onTicket: (String) -> Unit,
+    ): ByteArray {
+        return retryShare {
+            try {
+                http.getOctet("/api/public/shares/$shareId/chunks/$index", mapOf("X-Share-Ticket" to ticket), authenticated = false)
+            } catch (err: ApiException) {
+                if (err.status == 403 && (started || index > 0L)) {
+                    val refreshed = issueTicket(shareId, downloadToken)
+                    onTicket(refreshed)
+                    http.getOctet(
+                        "/api/public/shares/$shareId/chunks/$index",
+                        mapOf("X-Share-Ticket" to refreshed),
+                        authenticated = false,
+                    )
+                } else {
+                    throw err
+                }
+            }
+        }
+    }
+
+    private suspend fun streamUpload(
+        file: File,
+        chunkSize: Long,
+        length: Long,
+        fek: ByteArray,
+        fileId: String,
+        sessionId: String,
+        onStatus: suspend (String) -> Unit,
+    ) {
+        val total = chunkCountFor(length, chunkSize)
+        var seen = 0L
+        var index = 0L
+        file.inputStream().use { input ->
+            while (seen < length) {
+                val want = minOf(chunkSize, length - seen).toInt()
+                val plain = readExact(input, want)
+                seen += plain.size
+                onStatus("Uploading chunk ${index + 1} of $total...")
+                http.refreshIfExpiring()
+                val encrypted = encryptChunk(plain, fek, fileId, index, total)
+                plain.scrub()
+                val hash = sha256Hex(encrypted)
+                try {
+                    retryTransfer("chunk $index") {
+                        http.postOctet(
+                            "/api/uploads/$sessionId/chunks/$index",
+                            encrypted,
+                            mapOf("X-Chunk-Hash" to hash),
+                        )
+                    }
+                } finally {
+                    encrypted.fill(0)
+                }
+                index += 1
+            }
+        }
+        if (seen != length || index != total) {
+            throw IllegalStateException("The file changed while it was being uploaded")
+        }
+        http.post(
+            "/api/uploads/$sessionId/complete",
+            buildJsonObject {
+                put("upload_id", JsonPrimitive(sessionId))
+                put("total_chunks", JsonPrimitive(index))
+            },
+            authenticated = true,
+        )
+    }
+
+    private suspend fun fileMeta(fileId: String): JsonObject {
+        return http.get("/api/files/$fileId/meta", authenticated = true).let { ArkfileHttp.unwrap(it) }
+    }
+
+    private fun decryptField(meta: JsonObject, cipherKey: String, nonceKey: String, field: String, key: ByteArray, fileId: String): String? {
+        val cipher = meta.string(cipherKey)
+        val nonce = meta.string(nonceKey)
+        if (cipher.isNullOrEmpty() || nonce.isNullOrEmpty()) {
+            return null
+        }
+        return decryptMetadataField(key, base64ToBytes(nonce), base64ToBytes(cipher), buildFieldAad(fileId, field)).toString(Charsets.UTF_8)
+    }
+
+    private fun buildFieldAad(fileId: String, field: String) =
+        net.arkfile.app.crypto.buildMetadataFieldAad(fileId, field, username)
+}
+
+private suspend fun hashFile(file: File, chunkSize: Long): Pair<String, Long> {
+    val digest = MessageDigest.getInstance("SHA-256")
+    var counted = 0L
+    file.inputStream().use { input ->
+        val buf = ByteArray(minOf(chunkSize, Int.MAX_VALUE.toLong()).toInt())
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) {
+                break
+            }
+            digest.update(buf, 0, n)
+            counted += n
+            buf.fill(0, 0, n)
+        }
+    }
+    return digest.digest().toHex() to counted
+}
+
+private suspend fun accountSalt(http: ArkfileHttp): ByteArray {
+    val meta = ArkfileHttp.unwrap(http.get("/api/auth/crypto-metadata", authenticated = true))
+    return base64ToBytes(meta.string("account_kdf_salt").orEmpty())
+}
+
+private fun readExact(input: InputStream, size: Int): ByteArray {
+    val buf = ByteArray(size)
+    var off = 0
+    while (off < size) {
+        val n = input.read(buf, off, size - off)
+        if (n < 0) {
+            throw IllegalStateException("The file ended early")
+        }
+        off += n
+    }
+    return buf
+}
+
+private fun JsonObject.longValue(key: String): Long? {
+    val value = this[key] ?: return null
+    val primitive = value as? JsonPrimitive ?: return null
+    return primitive.content.toLongOrNull() ?: primitive.long
+}
+
+private suspend fun <T> retryTransfer(label: String, block: suspend () -> T): T {
+    var delayMs = 400L
+    var last: Exception? = null
+    repeat(4) { attempt ->
+        try {
+            return block()
+        } catch (err: ApiException) {
+            last = err
+            val retry = err.status == 408 || err.status == 429 || err.status >= 500
+            val fatal = err.status == 401 || err.status == 409
+            if (fatal || !retry || attempt == 3) {
+                throw err
+            }
+        } catch (err: java.io.IOException) {
+            last = err
+            if (attempt == 3) {
+                throw err
+            }
+        }
+        delay(delayMs)
+        delayMs *= 2
+    }
+    throw last ?: IllegalStateException("Transfer failed at $label")
+}
+
+private suspend fun <T> retryShare(block: suspend () -> T): T {
+    var delayMs = 400L
+    var last: Exception? = null
+    repeat(4) { attempt ->
+        try {
+            return block()
+        } catch (err: ApiException) {
+            if (err.status != 503 || attempt == 3) {
+                throw err
+            }
+            last = err
+        }
+        delay(delayMs)
+        delayMs *= 2
+    }
+    throw last ?: IllegalStateException("Share request failed")
+}
+
+data class ShareTarget(val id: String, val host: String?, val hostDiffers: Boolean)
+
+class HostMismatch(val host: String) : IllegalArgumentException("This share link is for $host")
+
+fun parseShareTarget(raw: String, origin: String): ShareTarget {
+    val text = raw.trim()
+    val id = if (text.contains("/shared/")) {
+        text.substringAfter("/shared/").substringBefore('?').substringBefore('#').trim('/')
+    } else {
+        text.substringBefore('?').substringBefore('#').trim()
+    }
+    if (id.isEmpty() || id.contains('/')) {
+        throw IllegalArgumentException("Enter a share link or a share id")
+    }
+    val linkHost = if (text.startsWith("http://") || text.startsWith("https://")) {
+        java.net.URI(text).host
+    } else {
+        null
+    }
+    val ourHost = java.net.URI(origin).host
+    val differs = linkHost != null && !linkHost.equals(ourHost, ignoreCase = true)
+    return ShareTarget(id, linkHost ?: ourHost.orEmpty(), differs)
+}
+
+private suspend fun ArkfileHttp.getOctetJson(path: String, headers: Map<String, String>): JsonObject {
+    val bytes = getOctet(path, headers, authenticated = false)
+    val text = bytes.toString(Charsets.UTF_8)
+    return ArkfileHttp.unwrap(kotlinx.serialization.json.Json.parseToJsonElement(text).jsonObject)
+}

@@ -1,11 +1,19 @@
 package net.arkfile.app.crypto
 
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 object AesGcm {
     private const val TAG_BITS = 128
+
+    fun encryptPrefixed(key: ByteArray, plaintext: ByteArray, aad: ByteArray?): ByteArray {
+        val nonce = ByteArray(12)
+        SecureRandom().nextBytes(nonce)
+        val body = encrypt(key, nonce, plaintext, aad)
+        return nonce + body
+    }
 
     fun encrypt(key: ByteArray, nonce: ByteArray, plaintext: ByteArray, aad: ByteArray?): ByteArray {
         val cipher = cipher(Cipher.ENCRYPT_MODE, key, nonce, aad)

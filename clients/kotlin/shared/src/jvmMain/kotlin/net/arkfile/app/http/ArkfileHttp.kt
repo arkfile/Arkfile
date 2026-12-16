@@ -3,10 +3,12 @@ package net.arkfile.app.http
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
@@ -75,6 +77,45 @@ class ArkfileHttp(rawOrigin: String) {
 
     suspend fun post(path: String, body: JsonObject, bearer: String? = null, authenticated: Boolean = false): JsonObject {
         return exchange(HttpMethod.Post, path, body, authenticated, bearer)
+    }
+
+    suspend fun delete(path: String) {
+        exchange(HttpMethod.Delete, path, null, authenticated = true)
+    }
+
+    suspend fun refreshIfExpiring(thresholdMs: Long = 5L * 60L * 1000L) {
+        val token = accessToken ?: return
+        val exp = jwtExpiryMillis(token) ?: return
+        if (exp - System.currentTimeMillis() > thresholdMs) {
+            return
+        }
+        refreshMutex.withLock {
+            val current = accessToken ?: return@withLock
+            val still = jwtExpiryMillis(current) ?: return@withLock
+            if (still - System.currentTimeMillis() <= thresholdMs) {
+                if (!doRefresh()) {
+                    clearSession()
+                    throw ApiException(401, "session_logged_out", "The session could not be refreshed")
+                }
+                generation += 1
+            }
+        }
+    }
+
+    suspend fun postOctet(path: String, bytes: ByteArray, extraHeaders: Map<String, String> = emptyMap()): JsonObject {
+        val response = sendRaw(HttpMethod.Post, path, bytes, extraHeaders, authenticated = true, longTransfer = true)
+        if (response.status.value !in 200..299) {
+            throw parse(response)
+        }
+        return parseOk(response)
+    }
+
+    suspend fun getOctet(path: String, extraHeaders: Map<String, String> = emptyMap(), authenticated: Boolean = true): ByteArray {
+        val response = sendRaw(HttpMethod.Get, path, null, extraHeaders, authenticated, longTransfer = true)
+        if (response.status.value !in 200..299) {
+            throw parse(response)
+        }
+        return response.bodyAsBytes()
     }
 
     suspend fun logout() {
@@ -162,6 +203,75 @@ class ArkfileHttp(rawOrigin: String) {
         return true
     }
 
+    private suspend fun sendRaw(
+        method: HttpMethod,
+        path: String,
+        bytes: ByteArray?,
+        extraHeaders: Map<String, String>,
+        authenticated: Boolean,
+        longTransfer: Boolean,
+    ): HttpResponse {
+        val seen = generation
+        var bearer = if (authenticated) accessToken else null
+        var response = sendBytes(method, path, bytes, extraHeaders, bearer, longTransfer)
+        if (authenticated && response.status.value == 401) {
+            val failure = parse(response)
+            if (isSessionEnded(failure.errorCode)) {
+                clearSession()
+                throw failure
+            }
+            val refreshed = refreshMutex.withLock {
+                if (generation != seen) {
+                    true
+                } else if (doRefresh()) {
+                    generation += 1
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!refreshed || accessToken.isNullOrEmpty()) {
+                clearSession()
+                throw failure
+            }
+            bearer = accessToken
+            response = sendBytes(method, path, bytes, extraHeaders, bearer, longTransfer)
+            if (response.status.value == 401) {
+                val again = parse(response)
+                clearSession()
+                throw again
+            }
+        }
+        return response
+    }
+
+    private suspend fun sendBytes(
+        method: HttpMethod,
+        path: String,
+        bytes: ByteArray?,
+        extraHeaders: Map<String, String>,
+        bearer: String?,
+        longTransfer: Boolean,
+    ): HttpResponse {
+        return client.request("$origin$path") {
+            this.method = method
+            if (bearer != null) {
+                header("Authorization", "Bearer $bearer")
+            }
+            extraHeaders.forEach { (name, value) -> header(name, value) }
+            if (bytes != null) {
+                contentType(ContentType.Application.OctetStream)
+                setBody(bytes)
+            }
+            if (longTransfer) {
+                timeout {
+                    requestTimeoutMillis = 300_000
+                    socketTimeoutMillis = 300_000
+                }
+            }
+        }
+    }
+
     private suspend fun send(method: HttpMethod, path: String, body: JsonObject?, bearer: String?): HttpResponse {
         return client.request("$origin$path") {
             this.method = method
@@ -244,6 +354,23 @@ class ArkfileHttp(rawOrigin: String) {
         fun isSessionEnded(code: String?): Boolean = code != null && code in sessionEnded
 
         fun unwrap(root: JsonObject): JsonObject = root["data"]?.jsonObject ?: root
+
+        fun jwtExpiryMillis(token: String): Long? {
+            val part = token.split('.').getOrNull(1) ?: return null
+            val padded = part + "=".repeat((4 - part.length % 4) % 4)
+            val payload = try {
+                java.util.Base64.getUrlDecoder().decode(padded)
+            } catch (_: Exception) {
+                return null
+            }
+            val root = try {
+                json.parseToJsonElement(payload.toString(Charsets.UTF_8)).jsonObject
+            } catch (_: Exception) {
+                return null
+            }
+            val exp = root["exp"]?.jsonPrimitive?.content?.toLongOrNull() ?: return null
+            return exp * 1000L
+        }
 
         fun isLoopback(host: String): Boolean {
             if (host.equals("localhost", ignoreCase = true) || host.equals("::1", ignoreCase = true)) {

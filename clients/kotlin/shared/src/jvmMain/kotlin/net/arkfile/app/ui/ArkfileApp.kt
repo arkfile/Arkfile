@@ -13,12 +13,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,8 +33,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
 import java.io.File
+import javax.swing.JFileChooser
+import javax.swing.SwingUtilities
+import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -39,8 +48,15 @@ import net.arkfile.app.auth.LoginResult
 import net.arkfile.app.auth.LoginService
 import net.arkfile.app.auth.SignedIn
 import net.arkfile.app.auth.TotpSetup
+import net.arkfile.app.auth.VaultFile
 import net.arkfile.app.crypto.scrub
 import net.arkfile.app.crypto.utf8
+import net.arkfile.app.crypto.validateCustomPassword
+import net.arkfile.app.crypto.validateSharePassword
+import net.arkfile.app.vault.CreatedShare
+import net.arkfile.app.vault.HostMismatch
+import net.arkfile.app.vault.ShareRow
+import net.arkfile.app.vault.VaultService
 import net.arkfile.app.http.ApiException
 import net.arkfile.app.http.ArkfileHttp
 import net.arkfile.app.http.string
@@ -60,6 +76,21 @@ class AppModel {
     var pending by mutableStateOf<LoginResult.NeedTotp?>(null)
     var setup by mutableStateOf<TotpSetup?>(null)
     var codesSaved by mutableStateOf(false)
+    var useCustom by mutableStateOf(false)
+    var customPassword by mutableStateOf("")
+    var hint by mutableStateOf("")
+    var shares by mutableStateOf<List<ShareRow>>(emptyList())
+    var shareTarget by mutableStateOf<VaultFile?>(null)
+    var sharePassword by mutableStateOf("")
+    var shareCustomPassword by mutableStateOf("")
+    var createdShare by mutableStateOf<CreatedShare?>(null)
+    var confirmDelete by mutableStateOf<VaultFile?>(null)
+    var customDownload by mutableStateOf<VaultFile?>(null)
+    var customDownloadPassword by mutableStateOf("")
+    var customDownloadHint by mutableStateOf("")
+    var receiveUrl by mutableStateOf("")
+    var receivePassword by mutableStateOf("")
+    var hostWarning by mutableStateOf<String?>(null)
     private var lastActivity = System.currentTimeMillis()
     private val service = LoginService()
 
@@ -254,6 +285,230 @@ class AppModel {
         }
     }
 
+    suspend fun uploadFile() {
+        val current = session ?: return
+        val key = current.accountKey ?: run {
+            error = "Unlock the account key before uploading."
+            return
+        }
+        if (busy) return
+        val chosen = chooseFile(directories = false) ?: return
+        val custom = if (useCustom) customPassword else ""
+        if (useCustom) {
+            val check = validateCustomPassword(custom)
+            if (!check.meetsRequirement) {
+                error = check.reasons.joinToString(" ")
+                return
+            }
+        }
+        busy = true
+        error = null
+        val customBytes = if (useCustom) custom.utf8() else null
+        customPassword = ""
+        val hintText = if (useCustom) hint else null
+        hint = ""
+        try {
+            withContext(Dispatchers.IO) {
+                VaultService(current.http, current.username).upload(chosen, key, customBytes, hintText) { report(it) }
+            }
+            reloadFiles()
+            status = "Upload finished."
+        } catch (err: Exception) {
+            error = err.userMessage()
+            status = ""
+        } finally {
+            customBytes?.scrub()
+            busy = false
+        }
+    }
+
+    suspend fun downloadFile(file: VaultFile) {
+        val current = session ?: return
+        val key = current.accountKey ?: run {
+            error = "Unlock the account key before downloading."
+            return
+        }
+        if (busy) return
+        if (file.passwordType == "custom") {
+            customDownload = file
+            customDownloadPassword = ""
+            customDownloadHint = ""
+            busy = true
+            try {
+                customDownloadHint = withContext(Dispatchers.IO) {
+                    VaultService(current.http, current.username).hint(file.fileId, key).orEmpty()
+                }
+            } catch (_: Exception) {
+                customDownloadHint = ""
+            } finally {
+                busy = false
+            }
+            return
+        }
+        val directory = chooseFile(directories = true) ?: return
+        busy = true
+        error = null
+        try {
+            withContext(Dispatchers.IO) {
+                VaultService(current.http, current.username).download(file.fileId, directory, key, null) { report(it) }
+            }
+            status = "Download finished."
+        } catch (err: Exception) {
+            error = err.userMessage()
+            status = ""
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun finishCustomDownload() {
+        val current = session ?: return
+        val file = customDownload ?: return
+        val key = current.accountKey ?: return
+        val directory = chooseFile(directories = true) ?: return
+        val secret = customDownloadPassword
+        customDownloadPassword = ""
+        val bytes = secret.utf8()
+        busy = true
+        error = null
+        try {
+            withContext(Dispatchers.IO) {
+                VaultService(current.http, current.username).download(file.fileId, directory, key, bytes) { report(it) }
+            }
+            customDownload = null
+            status = "Download finished."
+        } catch (err: Exception) {
+            error = err.userMessage()
+            status = ""
+        } finally {
+            bytes.scrub()
+            busy = false
+        }
+    }
+
+    suspend fun deleteFile(file: VaultFile) {
+        val current = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            withContext(Dispatchers.IO) {
+                VaultService(current.http, current.username).delete(file.fileId)
+            }
+            confirmDelete = null
+            reloadFiles()
+            status = "File deleted."
+        } catch (err: Exception) {
+            error = err.userMessage()
+            status = ""
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun createShare() {
+        val current = session ?: return
+        val file = shareTarget ?: return
+        val key = current.accountKey ?: return
+        val check = validateSharePassword(sharePassword)
+        if (!check.meetsRequirement) {
+            error = check.reasons.joinToString(" ")
+            return
+        }
+        if (busy) return
+        busy = true
+        error = null
+        val password = sharePassword
+        sharePassword = ""
+        val custom = if (file.passwordType == "custom") shareCustomPassword.utf8() else null
+        shareCustomPassword = ""
+        try {
+            val created = withContext(Dispatchers.IO) {
+                VaultService(current.http, current.username).createShare(
+                    file.fileId,
+                    password,
+                    key,
+                    custom,
+                    expiresAfterMinutes = 24 * 60,
+                    maxAccesses = null,
+                ) { report(it) }
+            }
+            createdShare = created
+            shareTarget = null
+            shares = withContext(Dispatchers.IO) { VaultService(current.http, current.username).listShares() }
+            status = ""
+        } catch (err: Exception) {
+            error = err.userMessage()
+            status = ""
+        } finally {
+            custom?.scrub()
+            busy = false
+        }
+    }
+
+    suspend fun revokeShare(row: ShareRow) {
+        val current = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            withContext(Dispatchers.IO) {
+                VaultService(current.http, current.username).revokeShare(row.shareId)
+                shares = VaultService(current.http, current.username).listShares()
+            }
+            status = "Share revoked."
+        } catch (err: Exception) {
+            error = err.userMessage()
+            status = ""
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun receiveShare(allowOtherHost: Boolean) {
+        val directory = chooseFile(directories = true) ?: return
+        val http = session?.http ?: ArkfileHttp(serverUrl.trim())
+        if (busy) return
+        busy = true
+        error = null
+        val password = receivePassword
+        receivePassword = ""
+        try {
+            val saved = withContext(Dispatchers.IO) {
+                VaultService(http, session?.username ?: "").receiveShare(
+                    receiveUrl,
+                    password,
+                    directory,
+                    allowOtherHost,
+                ) { report(it) }
+            }
+            hostWarning = null
+            screen = if (session == null) Screen.Login else Screen.Vault
+            status = "Saved ${saved.name}"
+        } catch (err: HostMismatch) {
+            hostWarning = err.host
+            status = ""
+        } catch (err: Exception) {
+            error = err.userMessage()
+            status = ""
+        } finally {
+            busy = false
+        }
+    }
+
+    private suspend fun report(text: String) {
+        withContext(Dispatchers.Main) { status = text }
+    }
+
+    suspend fun reloadFiles() {
+        val current = session ?: return
+        val key = current.accountKey ?: return
+        val files = withContext(Dispatchers.IO) {
+            LoginService().listOwnedFiles(current.http, key, current.username)
+        }
+        session = current.copy(files = files)
+    }
+
     private fun apply(result: LoginResult) {
         when (result) {
             is LoginResult.Ready -> {
@@ -270,13 +525,26 @@ class AppModel {
     }
 }
 
-enum class Screen { Login, Totp, SetupPrompt, Setup, Vault, Locked }
+enum class Screen { Login, Totp, SetupPrompt, Setup, Vault, Locked, Receive }
 
 @Composable
 fun ArkfileApp(model: AppModel) {
     val scope = rememberCoroutineScope()
     androidx.compose.runtime.LaunchedEffect(Unit) {
         model.watchIdle()
+    }
+    androidx.compose.runtime.LaunchedEffect(model.session?.username, model.session?.accountKey) {
+        val current = model.session ?: return@LaunchedEffect
+        if (current.accountKey == null) {
+            return@LaunchedEffect
+        }
+        try {
+            model.shares = withContext(Dispatchers.IO) {
+                VaultService(current.http, current.username).listShares()
+            }
+        } catch (_: Exception) {
+            // Share list stays as it was if the server is briefly unreachable.
+        }
     }
     MaterialTheme(colorScheme = arkfileColors(), typography = arkfileTypography()) {
         Column(
@@ -293,6 +561,9 @@ fun ArkfileApp(model: AppModel) {
                 Text(model.status, color = Phosphor)
             }
             model.error?.let { Text(it, color = Coral) }
+            ConfirmDeleteDialog(model, scope)
+            ShareResultDialog(model)
+            HostWarningDialog(model, scope)
             when (model.screen) {
                 Screen.Login -> LoginPane(model, scope)
                 Screen.Totp -> TotpPane(model, scope)
@@ -300,6 +571,7 @@ fun ArkfileApp(model: AppModel) {
                 Screen.Setup -> SetupPane(model, scope)
                 Screen.Vault -> VaultPane(model, scope)
                 Screen.Locked -> LockedPane(model, scope)
+                Screen.Receive -> ReceivePane(model, scope)
             }
         }
     }
@@ -343,6 +615,11 @@ private fun LoginPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
         enabled = !model.busy,
         modifier = Modifier.fillMaxWidth().height(36.dp),
     ) { Text("Create account", color = Foam1) }
+    OutlinedButton(
+        onClick = { model.screen = Screen.Receive },
+        enabled = !model.busy,
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+    ) { Text("Open a shared file", color = Foam1) }
 }
 
 @Composable
@@ -456,11 +733,39 @@ private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
         OutlinedButton(onClick = { scope.launch { model.logout() } }) {
             Text("Log out", color = Foam1)
         }
+        OutlinedButton(onClick = { model.screen = Screen.Receive }, enabled = !model.busy) {
+            Text("Open a share", color = Foam1)
+        }
     }
-    Text(
-        "Upload, download, and sharing are the next part of this desktop app. This window lists the files already in the vault.",
-        color = Foam2,
-    )
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Checkbox(checked = model.useCustom, onCheckedChange = { model.useCustom = it }, enabled = !model.busy)
+        Text("Use a custom file password", color = Foam1)
+    }
+    if (model.useCustom) {
+        OutlinedTextField(
+            value = model.customPassword,
+            onValueChange = { model.customPassword = it },
+            label = { Text("Custom file password") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            enabled = !model.busy,
+        )
+        OutlinedTextField(
+            value = model.hint,
+            onValueChange = { model.hint = it },
+            label = { Text("Password hint") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = !model.busy,
+        )
+    }
+    Button(
+        onClick = { scope.launch { model.uploadFile() } },
+        enabled = !model.busy && session.accountKey != null,
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
+    ) { Text("Upload") }
     if (session.files.isEmpty()) {
         Text("No files yet.", color = Foam2)
     }
@@ -470,6 +775,7 @@ private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
                 .fillMaxWidth()
                 .background(Depth3, RoundedCornerShape(8.dp))
                 .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(file.name, color = Salt)
             Text(
@@ -477,6 +783,84 @@ private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
                 color = Foam2,
                 fontSize = 13.sp,
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { scope.launch { model.downloadFile(file) } }, enabled = !model.busy) {
+                    Text("Download", color = Foam1)
+                }
+                OutlinedButton(onClick = { model.shareTarget = file }, enabled = !model.busy) {
+                    Text("Share", color = Foam1)
+                }
+                OutlinedButton(onClick = { model.confirmDelete = file }, enabled = !model.busy) {
+                    Text("Delete", color = Coral)
+                }
+            }
+            if (model.shareTarget?.fileId == file.fileId) {
+                OutlinedTextField(
+                    value = model.sharePassword,
+                    onValueChange = { model.sharePassword = it },
+                    label = { Text("Share password") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    enabled = !model.busy,
+                )
+                if (file.passwordType == "custom") {
+                    OutlinedTextField(
+                        value = model.shareCustomPassword,
+                        onValueChange = { model.shareCustomPassword = it },
+                        label = { Text("Custom file password") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        enabled = !model.busy,
+                    )
+                }
+                Button(
+                    onClick = { scope.launch { model.createShare() } },
+                    enabled = !model.busy,
+                    colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
+                ) { Text("Create share") }
+            }
+            if (model.customDownload?.fileId == file.fileId) {
+                if (model.customDownloadHint.isNotEmpty()) {
+                    Text("Hint: ${model.customDownloadHint}", color = Phosphor)
+                }
+                OutlinedTextField(
+                    value = model.customDownloadPassword,
+                    onValueChange = { model.customDownloadPassword = it },
+                    label = { Text("Custom file password") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    enabled = !model.busy,
+                )
+                Button(
+                    onClick = { scope.launch { model.finishCustomDownload() } },
+                    enabled = !model.busy,
+                    colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
+                ) { Text("Download") }
+            }
+        }
+    }
+    if (model.shares.isNotEmpty()) {
+        Text("Shares", color = Foam1)
+        model.shares.forEach { share ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Depth3, RoundedCornerShape(8.dp))
+                    .padding(12.dp),
+            ) {
+                Text(share.url, color = Salt, fontSize = 16.sp)
+                Text("Created: ${share.created}", color = Foam2, fontSize = 13.sp)
+                Text(if (share.expires.isBlank()) "Expiration: Never expires" else "Expiration: ${share.expires}", color = Foam2, fontSize = 13.sp)
+                Text("Downloads: ${share.downloads}", color = Foam2, fontSize = 13.sp)
+                if (share.active) {
+                    OutlinedButton(onClick = { scope.launch { model.revokeShare(share) } }, enabled = !model.busy) {
+                        Text("Revoke", color = Coral)
+                    }
+                }
+            }
         }
     }
 }
@@ -509,6 +893,118 @@ private fun LockedPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope
         enabled = !model.busy,
         modifier = Modifier.fillMaxWidth().height(36.dp),
     ) { Text("Log out", color = Foam1) }
+}
+
+@Composable
+private fun ReceivePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    Text("Paste a share link or a share id, then the share password.", color = Foam1)
+    OutlinedTextField(
+        value = model.receiveUrl,
+        onValueChange = { model.receiveUrl = it },
+        label = { Text("Share link") },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        enabled = !model.busy,
+    )
+    OutlinedTextField(
+        value = model.receivePassword,
+        onValueChange = { model.receivePassword = it },
+        label = { Text("Share password") },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        enabled = !model.busy,
+    )
+    Button(
+        onClick = { scope.launch { model.receiveShare(allowOtherHost = false) } },
+        enabled = !model.busy,
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
+    ) { Text("Download shared file") }
+    OutlinedButton(
+        onClick = { model.screen = if (model.session == null) Screen.Login else Screen.Vault },
+        enabled = !model.busy,
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+    ) { Text("Back", color = Foam1) }
+}
+
+@Composable
+private fun ConfirmDeleteDialog(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    val file = model.confirmDelete ?: return
+    AlertDialog(
+        onDismissRequest = { if (!model.busy) model.confirmDelete = null },
+        title = { Text("Delete file") },
+        text = { Text("Delete ${file.name}? Export a backup first if you still need this file. This cannot be undone.") },
+        confirmButton = {
+            Button(
+                onClick = { scope.launch { model.deleteFile(file) } },
+                enabled = !model.busy,
+                colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Salt),
+            ) { Text("Delete") }
+        },
+        dismissButton = {
+            TextButton(onClick = { model.confirmDelete = null }, enabled = !model.busy) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun ShareResultDialog(model: AppModel) {
+    val created = model.createdShare ?: return
+    AlertDialog(
+        onDismissRequest = { model.createdShare = null },
+        title = { Text("Share ready") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("The share password is shown once. Copy it before you close this dialog.", color = Foam1)
+                Text(created.url, color = Salt, fontFamily = FontFamily.Monospace, fontSize = 16.sp)
+                Text(created.password, color = Salt, fontFamily = FontFamily.Monospace, fontSize = 16.sp)
+            }
+        },
+        confirmButton = {
+            Button(onClick = { model.createdShare = null }) { Text("Close") }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                copyText(created.url + "\n" + created.password)
+            }) { Text("Copy") }
+        },
+    )
+}
+
+@Composable
+private fun HostWarningDialog(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    val host = model.hostWarning ?: return
+    AlertDialog(
+        onDismissRequest = { model.hostWarning = null },
+        title = { Text("Different server") },
+        text = { Text("This share link points at $host, which is not the server in the Server field. Download it anyway?") },
+        confirmButton = {
+            Button(onClick = {
+                model.hostWarning = null
+                scope.launch { model.receiveShare(allowOtherHost = true) }
+            }) { Text("Download") }
+        },
+        dismissButton = {
+            TextButton(onClick = { model.hostWarning = null }) { Text("Cancel") }
+        },
+    )
+}
+
+private fun copyText(value: String) {
+    Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(value), null)
+}
+
+private suspend fun chooseFile(directories: Boolean): File? = suspendCancellableCoroutine { cont ->
+    SwingUtilities.invokeLater {
+        val chooser = JFileChooser()
+        chooser.fileSelectionMode = if (directories) JFileChooser.DIRECTORIES_ONLY else JFileChooser.FILES_ONLY
+        val result = if (directories) chooser.showOpenDialog(null) else chooser.showOpenDialog(null)
+        val chosen = if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+        if (cont.isActive) {
+            cont.resume(chosen)
+        }
+    }
 }
 
 private fun passwordLabel(type: String): String = when (type) {
