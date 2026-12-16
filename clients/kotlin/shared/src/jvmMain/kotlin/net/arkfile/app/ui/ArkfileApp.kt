@@ -1,11 +1,18 @@
 package net.arkfile.app.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,7 +39,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,7 +90,8 @@ class AppModel {
     var busy by mutableStateOf(false)
     var status by mutableStateOf("")
     var error by mutableStateOf<String?>(null)
-    var screen by mutableStateOf(Screen.Login)
+    var screen by mutableStateOf(Screen.Home)
+    var registering by mutableStateOf(false)
     var session by mutableStateOf<SignedIn?>(null)
     var pending by mutableStateOf<LoginResult.NeedTotp?>(null)
     var setup by mutableStateOf<TotpSetup?>(null)
@@ -169,7 +179,7 @@ class AppModel {
         } catch (err: ApiException) {
             if (!service.rejectedMfaCode(err)) {
                 pending = null
-                screen = Screen.Login
+                screen = Screen.Home
             }
             error = err.userMessage()
             status = ""
@@ -304,7 +314,7 @@ class AppModel {
             if (!service.rejectedMfaCode(err)) {
                 pending = null
                 setup = null
-                screen = Screen.Login
+                screen = Screen.Home
             }
             error = err.userMessage()
             status = ""
@@ -366,7 +376,7 @@ class AppModel {
         pending = null
         setup = null
         keyEnrollment = null
-        screen = Screen.Login
+        screen = Screen.Home
         status = ""
         current?.accountKey?.scrub()
         pendingLogin?.password?.scrub()
@@ -575,7 +585,7 @@ class AppModel {
                 ) { report(it) }
             }
             hostWarning = null
-            screen = if (session == null) Screen.Login else Screen.Vault
+            screen = if (session == null) Screen.Home else Screen.Vault
             status = "Saved ${saved.name}"
         } catch (err: HostMismatch) {
             hostWarning = err.host
@@ -617,7 +627,7 @@ class AppModel {
     }
 }
 
-enum class Screen { Login, Totp, SetupPrompt, Setup, SecurityKey, Vault, Locked, Receive }
+enum class Screen { Home, Login, Totp, SetupPrompt, Setup, SecurityKey, Vault, Locked, Receive }
 
 @Composable
 fun ArkfileApp(model: AppModel) {
@@ -639,39 +649,225 @@ fun ArkfileApp(model: AppModel) {
         }
     }
     MaterialTheme(colorScheme = arkfileColors(), typography = arkfileTypography()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Depth1)
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Arkfile", color = Biolum, fontSize = 28.sp)
-            Text("Privacy-first file vault", color = Foam2)
-            if (model.status.isNotEmpty()) {
-                Text(model.status, color = Phosphor)
-            }
-            model.error?.let { Text(it, color = Coral) }
-            ConfirmDeleteDialog(model, scope)
-            ShareResultDialog(model)
-            HostWarningDialog(model, scope)
-            when (model.screen) {
-                Screen.Login -> LoginPane(model, scope)
-                Screen.Totp -> TotpPane(model, scope)
-                Screen.SetupPrompt -> SetupPromptPane(model, scope)
-                Screen.Setup -> SetupPane(model, scope)
-                Screen.SecurityKey -> SecurityKeyPane(model, scope)
-                Screen.Vault -> VaultPane(model, scope)
-                Screen.Locked -> LockedPane(model, scope)
-                Screen.Receive -> ReceivePane(model, scope)
+        ConfirmDeleteDialog(model, scope)
+        ShareResultDialog(model)
+        HostWarningDialog(model, scope)
+        if (model.screen == Screen.Home) {
+            HomePane(model, scope)
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Depth1)
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Arkfile", color = Biolum, fontSize = 28.sp)
+                Text("Privacy-first file vault", color = Foam2)
+                if (model.status.isNotEmpty()) {
+                    Text(model.status, color = Phosphor)
+                }
+                model.error?.let { Text(it, color = Coral) }
+                when (model.screen) {
+                    Screen.Home -> Unit
+                    Screen.Login -> LoginPane(model, scope)
+                    Screen.Totp -> TotpPane(model, scope)
+                    Screen.SetupPrompt -> SetupPromptPane(model, scope)
+                    Screen.Setup -> SetupPane(model, scope)
+                    Screen.SecurityKey -> SecurityKeyPane(model, scope)
+                    Screen.Vault -> VaultPane(model, scope)
+                    Screen.Locked -> LockedPane(model, scope)
+                    Screen.Receive -> ReceivePane(model, scope)
+                }
             }
         }
     }
 }
 
 @Composable
+private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Depth1)
+            .verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Waterline()
+        Text(
+            "ARKFILE",
+            color = Salt,
+            fontSize = 60.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 4.8.sp,
+            modifier = Modifier.padding(top = 28.dp),
+        )
+        Text(
+            "PRIVATE FILE VAULT",
+            color = Current2,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 2.2.sp,
+            modifier = Modifier.padding(top = 8.dp, bottom = 22.dp),
+        )
+        Row(
+            modifier = Modifier.width(400.dp),
+            horizontalArrangement = Arrangement.spacedBy(15.dp),
+        ) {
+            Button(
+                onClick = {
+                    model.registering = true
+                    model.error = null
+                    model.screen = Screen.Login
+                },
+                enabled = !model.busy,
+                modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(6.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
+            ) { Text("Register", fontWeight = FontWeight.Bold) }
+            OutlinedButton(
+                onClick = {
+                    model.registering = false
+                    model.error = null
+                    model.screen = Screen.Login
+                },
+                enabled = !model.busy,
+                modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(2.dp, Current2),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Foam1),
+            ) { Text("Login", fontWeight = FontWeight.SemiBold) }
+        }
+        TextButton(
+            onClick = { model.screen = Screen.Receive },
+            enabled = !model.busy,
+        ) { Text("Open a shared file", color = Foam2) }
+        if (model.status.isNotEmpty()) {
+            Text(model.status, color = Phosphor, modifier = Modifier.padding(bottom = 8.dp))
+        }
+        model.error?.let { Text(it, color = Coral, modifier = Modifier.padding(bottom = 8.dp)) }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Spacer(Modifier.weight(1f).height(1.dp).background(Depth4))
+            Text(
+                "WHY ARKFILE",
+                color = Foam2,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 2.sp,
+            )
+            Spacer(Modifier.weight(1f).height(1.dp).background(Depth4))
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 32.dp)) {
+            val columns = when {
+                maxWidth < 640.dp -> 1
+                maxWidth < 960.dp -> 2
+                else -> 3
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(22.dp)) {
+                homeFeatures.chunked(columns).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(22.dp), modifier = Modifier.fillMaxWidth()) {
+                        row.forEach { feature ->
+                            FeatureCard(feature, Modifier.weight(1f))
+                        }
+                        repeat(columns - row.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Waterline() {
+    Canvas(Modifier.fillMaxWidth().height(64.dp).background(Foam1)) {
+        val w = size.width
+        val h = size.height
+        fun wave(color: androidx.compose.ui.graphics.Color, crest: Float, dip: Float) {
+            val path = Path()
+            path.moveTo(0f, h)
+            path.lineTo(0f, crest)
+            path.quadraticBezierTo(w * 0.25f, crest - dip, w * 0.5f, crest)
+            path.quadraticBezierTo(w * 0.75f, crest + dip, w, crest)
+            path.lineTo(w, h)
+            path.close()
+            drawPath(path, color)
+        }
+        wave(Foam2, h * 0.34f, 12f)
+        wave(Current2, h * 0.52f, 14f)
+        wave(Current1, h * 0.70f, 12f)
+        wave(Depth1, h * 0.88f, 8f)
+    }
+}
+
+@Composable
+private fun FeatureCard(feature: HomeFeature, modifier: Modifier) {
+    val accent = if (feature.phosphor) Phosphor else Current2
+    Row(
+        modifier = modifier
+            .height(IntrinsicSize.Min)
+            .background(Depth2, RoundedCornerShape(12.dp))
+            .border(2.dp, accent, RoundedCornerShape(12.dp))
+            .padding(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Spacer(
+            Modifier
+                .width(5.dp)
+                .fillMaxHeight()
+                .background(accent, RoundedCornerShape(2.dp)),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(feature.title, color = Salt, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 23.sp)
+            Text(feature.body, color = Foam1.copy(alpha = 0.86f), fontSize = 14.sp, lineHeight = 21.sp)
+        }
+    }
+}
+
+private data class HomeFeature(val title: String, val body: String, val phosphor: Boolean)
+
+private val homeFeatures = listOf(
+    HomeFeature(
+        "Your files stay private",
+        "Files, filenames, tags, and other private details are encrypted on your device before upload. Arkfile stores them but cannot read them.",
+        phosphor = true,
+    ),
+    HomeFeature(
+        "Your password never leaves your device",
+        "Arkfile verifies your login without receiving or storing your password. Only you hold the secret that unlocks your vault.",
+        phosphor = false,
+    ),
+    HomeFeature(
+        "Share securely with anyone",
+        "Send an encrypted file using a private link and separate password. Recipients do not need an account, and you control download limits and access.",
+        phosphor = true,
+    ),
+    HomeFeature(
+        "Give sensitive files their own password",
+        "Add a separate custom password to individual files for extra compartmentalization beyond your main vault password.",
+        phosphor = false,
+    ),
+    HomeFeature(
+        "Built for files of any size",
+        "Arkfile encrypts, uploads, downloads, and decrypts files in a stream instead of loading the entire file into memory, making large backups practical even on mobile devices.",
+        phosphor = true,
+    ),
+    HomeFeature(
+        "No email required",
+        "Create an account with a username and password. Arkfile does not require an email address or unnecessary personal information to protect your files.",
+        phosphor = false,
+    ),
+)
+
+@Composable
 private fun LoginPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    Text(if (model.registering) "Register" else "Login", color = Salt, fontSize = 22.sp, fontWeight = FontWeight.Bold)
     OutlinedTextField(
         value = model.serverUrl,
         onValueChange = { model.noteActivity(); model.serverUrl = it },
@@ -698,21 +894,18 @@ private fun LoginPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
         enabled = !model.busy,
     )
     Button(
-        onClick = { scope.launch { model.login(registering = false) } },
+        onClick = { scope.launch { model.login(model.registering) } },
         enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp),
+        shape = RoundedCornerShape(6.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-    ) { Text("Log in") }
+    ) { Text(if (model.registering) "Register" else "Login", fontWeight = FontWeight.Bold) }
     OutlinedButton(
-        onClick = { scope.launch { model.login(registering = true) } },
+        onClick = { model.screen = Screen.Home },
         enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
-    ) { Text("Create account", color = Foam1) }
-    OutlinedButton(
-        onClick = { model.screen = Screen.Receive },
-        enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
-    ) { Text("Open a shared file", color = Foam1) }
+        modifier = Modifier.fillMaxWidth().height(44.dp),
+        shape = RoundedCornerShape(6.dp),
+    ) { Text("Back", color = Foam1) }
 }
 
 @Composable
@@ -797,36 +990,48 @@ private fun TotpPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
 
 @Composable
 private fun SetupPromptPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
-    Text("Choose Second Factor", color = Salt)
+    Text("Choose Second Factor", color = Salt, fontWeight = FontWeight.Bold, fontSize = 22.sp)
     Text(
         "Two-factor authentication is required. Pick your first method now.",
         color = Foam2,
     )
-    OutlinedButton(
+    ChoiceRow(
+        title = "Authenticator app (TOTP)",
+        subtitle = "A 6-digit code from an authenticator app.",
+        enabled = !model.busy,
         onClick = { scope.launch { model.startSetup() } },
+    )
+    ChoiceRow(
+        title = "Security key (WebAuthn)",
+        subtitle = "USB or NFC hardware key (YubiKey, Nitrokey, etc.).",
         enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(64.dp),
-    ) {
-        Column {
-            Text("Authenticator app (TOTP)", color = Salt)
-            Text("A 6-digit code from an authenticator app.", color = Foam2, fontSize = 13.sp)
-        }
-    }
-    OutlinedButton(
         onClick = { scope.launch { model.startSecurityKey() } },
+    )
+    ChoiceRow(
+        title = "Cancel",
+        subtitle = null,
         enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(64.dp),
+        onClick = { scope.launch { model.logout() } },
+    )
+}
+
+@Composable
+private fun ChoiceRow(title: String, subtitle: String?, enabled: Boolean, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().height(if (subtitle == null) 48.dp else 76.dp),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(2.dp, Depth4),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
     ) {
-        Column {
-            Text("Security key (WebAuthn)", color = Salt)
-            Text("USB or NFC hardware key (YubiKey, Nitrokey, etc.).", color = Foam2, fontSize = 13.sp)
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
+            Text(title, color = Salt, fontWeight = FontWeight.Bold)
+            if (subtitle != null) {
+                Text(subtitle, color = Foam2, fontSize = 13.sp)
+            }
         }
     }
-    OutlinedButton(
-        onClick = { scope.launch { model.logout() } },
-        enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
-    ) { Text("Cancel", color = Foam1) }
 }
 
 @Composable
@@ -1148,7 +1353,7 @@ private fun ReceivePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScop
         colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
     ) { Text("Download shared file") }
     OutlinedButton(
-        onClick = { model.screen = if (model.session == null) Screen.Login else Screen.Vault },
+        onClick = { model.screen = if (model.session == null) Screen.Home else Screen.Vault },
         enabled = !model.busy,
         modifier = Modifier.fillMaxWidth().height(36.dp),
     ) { Text("Back", color = Foam1) }
