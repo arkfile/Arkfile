@@ -9,10 +9,13 @@ import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsBytes
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
+import io.ktor.utils.io.readAvailable
 import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
 import io.ktor.http.contentType
+import java.io.File
 import java.net.InetAddress
 import java.net.URI
 import java.security.SecureRandom
@@ -35,6 +38,7 @@ class ApiException(
     val status: Int,
     val errorCode: String?,
     message: String,
+    val data: JsonObject? = null,
 ) : Exception(message)
 
 class ArkfileHttp(rawOrigin: String) {
@@ -79,6 +83,10 @@ class ArkfileHttp(rawOrigin: String) {
         return exchange(HttpMethod.Post, path, body, authenticated, bearer)
     }
 
+    suspend fun put(path: String, body: JsonObject, bearer: String? = null, authenticated: Boolean = true): JsonObject {
+        return exchange(HttpMethod.Put, path, body, authenticated, bearer)
+    }
+
     suspend fun delete(path: String) {
         exchange(HttpMethod.Delete, path, null, authenticated = true)
     }
@@ -116,6 +124,31 @@ class ArkfileHttp(rawOrigin: String) {
             throw parse(response)
         }
         return response.bodyAsBytes()
+    }
+
+    suspend fun getOctetToFile(path: String, dest: File, authenticated: Boolean = true) {
+        val response = sendRaw(HttpMethod.Get, path, null, emptyMap(), authenticated, longTransfer = true)
+        if (response.status.value !in 200..299) {
+            throw parse(response)
+        }
+        val channel = response.bodyAsChannel()
+        val buffer = ByteArray(1024 * 1024)
+        try {
+            dest.outputStream().use { out ->
+                while (!channel.isClosedForRead) {
+                    val n = channel.readAvailable(buffer)
+                    if (n == -1) {
+                        break
+                    }
+                    if (n > 0) {
+                        out.write(buffer, 0, n)
+                    }
+                }
+            }
+        } catch (err: Exception) {
+            dest.delete()
+            throw err
+        }
     }
 
     suspend fun logout() {
@@ -300,15 +333,17 @@ class ArkfileHttp(rawOrigin: String) {
             ""
         }
         var code: String? = null
+        var data: JsonObject? = null
         var message = text.ifBlank { "Request failed (${response.status.value})" }
         try {
             val root = json.parseToJsonElement(text).jsonObject
             code = root.string("error")
             message = root.string("message") ?: message
+            data = root["data"] as? JsonObject
         } catch (_: Exception) {
             // Non-JSON bodies stay as text.
         }
-        return ApiException(response.status.value, code, message)
+        return ApiException(response.status.value, code, message, data)
     }
 
     private fun buildClient(): HttpClient {

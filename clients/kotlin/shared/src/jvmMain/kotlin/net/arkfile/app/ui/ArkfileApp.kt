@@ -20,8 +20,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -66,6 +69,12 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
+import net.arkfile.app.account.AccountDesk
+import net.arkfile.app.account.ContactRow
+import net.arkfile.app.account.FactorRow
+import net.arkfile.app.account.PlanChoice
 import net.arkfile.app.auth.LoginResult
 import net.arkfile.app.auth.LoginService
 import net.arkfile.app.auth.MfaMethod
@@ -73,12 +82,28 @@ import net.arkfile.app.auth.SecurityKeyBegin
 import net.arkfile.app.auth.SignedIn
 import net.arkfile.app.auth.TotpSetup
 import net.arkfile.app.auth.VaultFile
+import net.arkfile.app.crypto.base64ToBytes
+import net.arkfile.app.crypto.deriveAccountKey
+import net.arkfile.app.crypto.fileHasAllTags
+import net.arkfile.app.crypto.parseAndAddTags
+import net.arkfile.app.crypto.parseFilterTags
+import net.arkfile.app.crypto.plaintextLength
 import net.arkfile.app.crypto.registerSecurityKey
+import net.arkfile.app.crypto.removeTag
+import net.arkfile.app.crypto.replaceTag
 import net.arkfile.app.crypto.scrub
 import net.arkfile.app.crypto.utf8
+import net.arkfile.app.crypto.validateSharePassword
 import net.arkfile.app.crypto.webAuthnLabelError
 import net.arkfile.app.crypto.validateCustomPassword
-import net.arkfile.app.crypto.validateSharePassword
+import net.arkfile.app.vault.MANIFEST_NAME
+import net.arkfile.app.vault.ShareGone
+import net.arkfile.app.vault.TransferStopped
+import net.arkfile.app.vault.checkBackupManifest
+import net.arkfile.app.vault.createBackupManifest
+import net.arkfile.app.vault.decryptBackup
+import net.arkfile.app.vault.readBundleHead
+import net.arkfile.app.vault.sha256File
 import net.arkfile.app.vault.CreatedShare
 import net.arkfile.app.vault.HostMismatch
 import net.arkfile.app.vault.ShareRow
@@ -128,22 +153,73 @@ class AppModel {
     var customDownloadHint by mutableStateOf("")
     var receiveUrl by mutableStateOf("")
     var receivePassword by mutableStateOf("")
+    var receiveBlocked by mutableStateOf(false)
     var hostWarning by mutableStateOf<String?>(null)
+    var uploadAnyway by mutableStateOf(false)
+    var shareExpiry by mutableStateOf("1440")
+    var shareLimit by mutableStateOf("")
+    var tagFilter by mutableStateOf("")
+    var selectedIds by mutableStateOf(setOf<String>())
+    var accountKeyHours by mutableStateOf(readAccountKeyHours())
+    var transferring by mutableStateOf(false)
+    var addingFactor by mutableStateOf(false)
+    var factors by mutableStateOf<List<FactorRow>>(emptyList())
+    var removeFactorId by mutableStateOf<String?>(null)
+    var revealedCodes by mutableStateOf<List<String>>(emptyList())
+    var contactName by mutableStateOf("")
+    var contactNotes by mutableStateOf("")
+    var contactRows by mutableStateOf(listOf(ContactRow("email", "", "")))
+    var billingSummary by mutableStateOf("")
+    var plans by mutableStateOf<List<PlanChoice>>(emptyList())
+    var invoiceAmount by mutableStateOf("")
+    var invoiceId by mutableStateOf("")
+    var invoiceNote by mutableStateOf("")
+    var confirmRevokeAll by mutableStateOf(false)
+    var verifiedHash by mutableStateOf<String?>(null)
+    var secretPrompt by mutableStateOf<String?>(null)
+    var secretEntry by mutableStateOf("")
+    var recoveryCode by mutableStateOf("")
+    var replaceSecurityKey by mutableStateOf(false)
+    var filesAnchor by mutableStateOf(0)
+    var uploadAnchor by mutableStateOf(0)
+    var sharesAnchor by mutableStateOf(0)
     private var lastActivity = System.currentTimeMillis()
+    private var unlockedAt = 0L
     private val service = LoginService()
+    private val stopTransfer = AtomicBoolean(false)
+    private var secretWait: CompletableDeferred<String?>? = null
+    private var downloadRest = listOf<VaultFile>()
+    private var downloadDirectory: File? = null
+    private var exportRest = listOf<VaultFile>()
+    private var exportDirectory: File? = null
 
     fun noteActivity() {
         lastActivity = System.currentTimeMillis()
+    }
+
+    fun markUnlocked() {
+        unlockedAt = System.currentTimeMillis()
+        noteActivity()
     }
 
     suspend fun watchIdle() {
         while (true) {
             delay(15_000)
             val current = session
-            if (current?.accountKey != null && System.currentTimeMillis() - lastActivity > IDLE_LOCK_MS) {
+            val now = System.currentTimeMillis()
+            val idle = now - lastActivity > IDLE_LOCK_MS
+            val expired = unlockedAt > 0L && now - unlockedAt > accountKeyHours.coerceIn(1, 4) * 60L * 60L * 1000L
+            if (current?.accountKey != null && (idle || expired)) {
                 lock()
             }
         }
+    }
+
+    fun chooseAccountKeyHours(hours: Int) {
+        val next = hours.coerceIn(1, 4)
+        accountKeyHours = next
+        writeAccountKeyHours(next)
+        markUnlocked()
     }
 
     suspend fun login(registering: Boolean) {
@@ -251,6 +327,10 @@ class AppModel {
     }
 
     suspend fun enrollSecurityKey() {
+        if (addingFactor) {
+            enrollAdditionalKey()
+            return
+        }
         val current = pending ?: return
         val begun = keyEnrollment ?: return
         val labelError = webAuthnLabelError(keyLabel)
@@ -275,6 +355,58 @@ class AppModel {
             session = signedIn
             screen = Screen.Vault
             status = ""
+        } catch (err: Exception) {
+            error = err.userMessage()
+            status = ""
+        } finally {
+            busy = false
+        }
+    }
+
+    private suspend fun enrollAdditionalKey() {
+        val current = session ?: return
+        val begun = keyEnrollment ?: return
+        val labelError = webAuthnLabelError(keyLabel)
+        if (labelError != null) {
+            error = labelError
+            return
+        }
+        if (busy) return
+        busy = true
+        error = null
+        status = "Touch your security key when prompted..."
+        val label = keyLabel.trim()
+        try {
+            withContext(Dispatchers.IO) {
+                val credential = registerSecurityKey(begun.options, current.http.origin)
+                AccountDesk(current.http).finishAddSecurityKey(credential, label)
+            }
+            addingFactor = false
+            keyEnrollment = null
+            screen = Screen.Account
+            status = "Security key enrolled."
+        } catch (err: Exception) {
+            error = err.userMessage()
+            status = ""
+        } finally {
+            busy = false
+        }
+    }
+
+    private suspend fun finishAdditionalTotp() {
+        val current = session ?: return
+        if (busy || !codesSaved) return
+        busy = true
+        status = "Verifying..."
+        error = null
+        val entered = code
+        code = ""
+        try {
+            withContext(Dispatchers.IO) { AccountDesk(current.http).finishAddTotp(entered) }
+            addingFactor = false
+            setup = null
+            screen = Screen.Account
+            status = "Authenticator app enrolled."
         } catch (err: Exception) {
             error = err.userMessage()
             status = ""
@@ -308,6 +440,10 @@ class AppModel {
     }
 
     suspend fun finishSetup() {
+        if (addingFactor) {
+            finishAdditionalTotp()
+            return
+        }
         val current = pending ?: return
         if (busy || !codesSaved) {
             return
@@ -375,7 +511,7 @@ class AppModel {
             session = current.copy(accountKey = key)
             screen = Screen.Vault
             status = ""
-            noteActivity()
+            markUnlocked()
         } catch (err: Exception) {
             error = err.userMessage()
             status = ""
@@ -403,14 +539,20 @@ class AppModel {
         }
     }
 
-    suspend fun uploadFile() {
+    suspend fun uploadFiles() {
         val current = session ?: return
+        if (!current.approved) {
+            error = "This account is waiting for approval. File uploads stay closed until then."
+            return
+        }
         val key = current.accountKey ?: run {
             error = "Unlock the account key before uploading."
             return
         }
         if (busy) return
-        val chosen = chooseFile(directories = false) ?: return
+        status = ""
+        val chosen = chooseFiles()
+        if (chosen.isEmpty()) return
         val custom = if (useCustom) customPassword else ""
         if (useCustom) {
             val check = validateCustomPassword(custom)
@@ -419,85 +561,193 @@ class AppModel {
                 return
             }
         }
-        busy = true
-        error = null
+        if (!uploadAnyway) {
+            val duplicates = mutableListOf<String>()
+            for (file in chosen) {
+                val digest = withContext(Dispatchers.IO) {
+                    VaultService(current.http, current.username).sha256Of(file)
+                }
+                if (current.files.any { it.sha256.equals(digest, ignoreCase = true) && it.sha256.isNotEmpty() }) {
+                    duplicates += file.name
+                }
+            }
+            if (duplicates.isNotEmpty()) {
+                error = "Already in the vault: ${duplicates.joinToString(", ")}. Check Upload anyway to send another copy."
+                return
+            }
+        }
         val customBytes = if (useCustom) custom.utf8() else null
         customPassword = ""
         val hintText = if (useCustom) hint else null
         hint = ""
+        stopTransfer.set(false)
+        transferring = true
+        busy = true
+        error = null
+        val rest = chosen.toMutableList()
         try {
-            withContext(Dispatchers.IO) {
-                VaultService(current.http, current.username).upload(chosen, key, customBytes, hintText) { report(it) }
+            for (file in chosen) {
+                if (stopTransfer.get()) {
+                    status = queueNote("Upload stopped.", rest.map { it.name })
+                    return
+                }
+                rest.remove(file)
+                try {
+                    withContext(Dispatchers.IO) {
+                        VaultService(current.http, current.username).upload(
+                            file,
+                            key,
+                            customBytes,
+                            hintText,
+                            { report(it) },
+                            { stopTransfer.get() },
+                        )
+                    }
+                } catch (err: TransferStopped) {
+                    status = queueNote("Upload cancelled.", rest.map { it.name })
+                    return
+                } catch (err: Exception) {
+                    error = "${file.name}: ${err.userMessage()}"
+                    status = queueNote("Stopped.", rest.map { it.name })
+                    return
+                }
             }
             reloadFiles()
             status = "Upload finished."
-        } catch (err: Exception) {
-            error = err.userMessage()
-            status = ""
         } finally {
             customBytes?.scrub()
             busy = false
+            transferring = false
         }
+    }
+
+    fun requestStop() {
+        stopTransfer.set(true)
     }
 
     suspend fun downloadFile(file: VaultFile) {
         val current = session ?: return
-        val key = current.accountKey ?: run {
+        if (!current.approved) {
+            error = "This account is waiting for approval. File downloads stay closed until then."
+            return
+        }
+        if (current.accountKey == null) {
             error = "Unlock the account key before downloading."
             return
         }
         if (busy) return
-        if (file.passwordType == "custom") {
-            customDownload = file
-            customDownloadPassword = ""
-            customDownloadHint = ""
-            busy = true
-            try {
-                customDownloadHint = withContext(Dispatchers.IO) {
-                    VaultService(current.http, current.username).hint(file.fileId, key).orEmpty()
-                }
-            } catch (_: Exception) {
-                customDownloadHint = ""
-            } finally {
-                busy = false
-            }
+        status = ""
+        val directory = chooseFile(directories = true) ?: return
+        downloadDirectory = directory
+        downloadRest = listOf(file)
+        stopTransfer.set(false)
+        continueDownloads()
+    }
+
+    suspend fun downloadSelected() {
+        val current = session ?: return
+        val files = current.files.filter { it.fileId in selectedIds }
+        if (files.isEmpty()) {
+            error = "Select at least one file."
             return
         }
+        if (!current.approved || current.accountKey == null) {
+            error = "Unlock an approved account before downloading."
+            return
+        }
+        if (busy) return
+        status = ""
         val directory = chooseFile(directories = true) ?: return
-        busy = true
-        error = null
+        downloadDirectory = directory
+        downloadRest = files
+        stopTransfer.set(false)
+        continueDownloads()
+    }
+
+    private suspend fun continueDownloads() {
+        val current = session ?: return
+        val key = current.accountKey ?: return
+        val directory = downloadDirectory ?: return
+        transferring = true
         try {
-            withContext(Dispatchers.IO) {
-                VaultService(current.http, current.username).download(file.fileId, directory, key, null) { report(it) }
+            while (downloadRest.isNotEmpty()) {
+                if (stopTransfer.get()) {
+                    status = queueNote("Download stopped.", downloadRest.map { it.name })
+                    downloadRest = emptyList()
+                    return
+                }
+                val file = downloadRest.first()
+                val rest = downloadRest.drop(1)
+                if (file.passwordType == "custom") {
+                    downloadRest = rest
+                    status = ""
+                    customDownload = file
+                    customDownloadPassword = ""
+                    customDownloadHint = ""
+                    customDownloadHint = withContext(Dispatchers.IO) {
+                        runCatching { VaultService(current.http, current.username).hint(file.fileId, key).orEmpty() }.getOrDefault("")
+                    }
+                    return
+                }
+                busy = true
+                error = null
+                try {
+                    withContext(Dispatchers.IO) {
+                        VaultService(current.http, current.username).download(file.fileId, directory, key, null) { report(it) }
+                    }
+                    downloadRest = rest
+                } catch (err: Exception) {
+                    error = "${file.name}: ${err.userMessage()}"
+                    status = queueNote("Stopped.", rest.map { it.name })
+                    downloadRest = emptyList()
+                    return
+                } finally {
+                    busy = false
+                }
             }
             status = "Download finished."
-        } catch (err: Exception) {
-            error = err.userMessage()
-            status = ""
+            downloadDirectory = null
         } finally {
-            busy = false
+            transferring = downloadRest.isNotEmpty() || customDownload != null || exportRest.isNotEmpty()
         }
+    }
+
+    fun cancelQueuedTransfer() {
+        stopTransfer.set(true)
+        downloadRest = emptyList()
+        exportRest = emptyList()
+        customDownload = null
+        transferring = false
+        status = "Transfer cancelled."
     }
 
     suspend fun finishCustomDownload() {
         val current = session ?: return
         val file = customDownload ?: return
         val key = current.accountKey ?: return
-        val directory = chooseFile(directories = true) ?: return
+        val directory = downloadDirectory ?: chooseFile(directories = true) ?: return
+        downloadDirectory = directory
         val secret = customDownloadPassword
         customDownloadPassword = ""
         val bytes = secret.utf8()
         busy = true
         error = null
+        status = ""
         try {
             withContext(Dispatchers.IO) {
                 VaultService(current.http, current.username).download(file.fileId, directory, key, bytes) { report(it) }
             }
             customDownload = null
-            status = "Download finished."
+            if (downloadRest.isNotEmpty()) {
+                continueDownloads()
+            } else {
+                status = "Download finished."
+                downloadDirectory = null
+            }
         } catch (err: Exception) {
-            error = err.userMessage()
-            status = ""
+            error = "${file.name}: ${err.userMessage()}"
+            status = queueNote("Stopped.", downloadRest.map { it.name })
+            downloadRest = emptyList()
         } finally {
             bytes.scrub()
             busy = false
@@ -533,6 +783,12 @@ class AppModel {
             error = check.reasons.joinToString(" ")
             return
         }
+        val limitText = shareLimit.trim()
+        val limit = if (limitText.isEmpty()) null else limitText.toIntOrNull()
+        if (limitText.isNotEmpty() && (limit == null || limit <= 0)) {
+            error = "Download limit must be a positive number, or left empty for no limit."
+            return
+        }
         if (busy) return
         busy = true
         error = null
@@ -547,10 +803,11 @@ class AppModel {
                     password,
                     key,
                     custom,
-                    expiresAfterMinutes = 24 * 60,
-                    maxAccesses = null,
+                    expiresAfterMinutes = shareExpiry.toIntOrNull(),
+                    maxAccesses = limit,
                 ) { report(it) }
             }
+            status = ""
             createdShare = created
             shareTarget = null
             shares = withContext(Dispatchers.IO) { VaultService(current.http, current.username).listShares() }
@@ -606,6 +863,10 @@ class AppModel {
         } catch (err: HostMismatch) {
             hostWarning = err.host
             status = ""
+        } catch (err: ShareGone) {
+            receiveBlocked = true
+            error = err.message
+            status = ""
         } catch (err: Exception) {
             error = err.userMessage()
             status = ""
@@ -621,10 +882,552 @@ class AppModel {
     suspend fun reloadFiles() {
         val current = session ?: return
         val key = current.accountKey ?: return
-        val files = withContext(Dispatchers.IO) {
+        val listing = withContext(Dispatchers.IO) {
             LoginService().listOwnedFiles(current.http, key, current.username)
         }
-        session = current.copy(files = files)
+        session = current.copy(files = listing.files, storageLabel = listing.storageLabel)
+    }
+
+    private fun queueNote(prefix: String, rest: List<String>): String {
+        return if (rest.isEmpty()) prefix else "$prefix Still queued: ${rest.joinToString(", ")}"
+    }
+
+    private fun queueNote(prefix: String, rest: Collection<VaultFile>): String {
+        return queueNote(prefix, rest.map { it.name })
+    }
+
+    suspend fun exportSelected() {
+        val current = session ?: return
+        if (!current.approved || current.accountKey == null) {
+            error = "Unlock an approved account before exporting."
+            return
+        }
+        val files = current.files.filter { it.fileId in selectedIds }
+        if (files.isEmpty()) {
+            error = "Select at least one file."
+            return
+        }
+        if (busy) return
+        status = ""
+        val directory = chooseFile(directories = true) ?: return
+        exportDirectory = directory
+        exportRest = files
+        stopTransfer.set(false)
+        continueExports()
+    }
+
+    suspend fun exportFile(file: VaultFile) {
+        selectedIds = setOf(file.fileId)
+        exportSelected()
+    }
+
+    private suspend fun continueExports() {
+        val current = session ?: return
+        val directory = exportDirectory ?: return
+        transferring = true
+        busy = true
+        error = null
+        try {
+            while (exportRest.isNotEmpty()) {
+                if (stopTransfer.get()) {
+                    status = queueNote("Export stopped.", exportRest)
+                    exportRest = emptyList()
+                    return
+                }
+                val file = exportRest.first()
+                val rest = exportRest.drop(1)
+                try {
+                    val saved = withContext(Dispatchers.IO) {
+                        VaultService(current.http, current.username).exportBackup(
+                            file.fileId,
+                            directory,
+                            "${file.name}.arkbackup",
+                        ) { report(it) }
+                    }
+                    exportRest = rest
+                    status = "Saved ${saved.name}"
+                } catch (err: Exception) {
+                    error = "${file.name}: ${err.userMessage()}"
+                    status = queueNote("Stopped.", rest)
+                    exportRest = emptyList()
+                    return
+                }
+            }
+            status = "Export finished."
+        } finally {
+            busy = false
+            transferring = downloadRest.isNotEmpty() || customDownload != null
+        }
+    }
+
+    suspend fun changeFileTags(file: VaultFile, op: (List<String>) -> List<String>) {
+        val current = session ?: return
+        val key = current.accountKey ?: return
+        if (!current.approved || busy) return
+        busy = true
+        error = null
+        try {
+            val saved = withContext(Dispatchers.IO) {
+                VaultService(current.http, current.username).changeTags(file.fileId, key, file.tags, file.tagsRevision, op)
+            }
+            session = current.copy(
+                files = current.files.map {
+                    if (it.fileId == file.fileId) it.copy(tags = saved.first, tagsRevision = saved.second) else it
+                },
+            )
+            status = "Tags saved."
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun verifyLocalFile() {
+        if (busy) return
+        status = ""
+        val file = chooseFile(directories = false) ?: return
+        busy = true
+        try {
+            val digest = withContext(Dispatchers.IO) { sha256File(file) }
+            verifiedHash = "${file.name}\n$digest"
+            status = ""
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun writeManifest() {
+        if (busy) return
+        status = ""
+        val directory = chooseFile(directories = true) ?: return
+        busy = true
+        error = null
+        try {
+            val problems = withContext(Dispatchers.IO) { createBackupManifest(directory) }
+            if (problems.isEmpty()) {
+                status = "Wrote $MANIFEST_NAME"
+            } else {
+                error = problems.joinToString("\n")
+                status = "Manifest was not written."
+            }
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun checkManifest() {
+        if (busy) return
+        status = ""
+        val directory = chooseFile(directories = true) ?: return
+        busy = true
+        error = null
+        try {
+            val problems = withContext(Dispatchers.IO) { checkBackupManifest(directory) }
+            if (problems.isEmpty()) {
+                status = "Manifest matches this folder."
+            } else {
+                error = problems.joinToString("\n")
+            }
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun openBackupFile() {
+        val file = chooseFile(directories = false) ?: return
+        openBackups(listOf(file), file.parentFile)
+    }
+
+    suspend fun openBackupFolder() {
+        val directory = chooseFile(directories = true) ?: return
+        val files = directory.listFiles()?.filter { it.isFile && it.name.endsWith(".arkbackup", ignoreCase = true) }.orEmpty()
+        if (files.isEmpty()) {
+            error = "That folder has no .arkbackup files."
+            return
+        }
+        openBackups(files, directory)
+    }
+
+    private suspend fun openBackups(files: List<File>, directory: File) {
+        if (busy) return
+        val currentKey = session?.accountKey
+        var passwordBytes: ByteArray? = null
+        busy = true
+        error = null
+        val rest = files.toMutableList()
+        try {
+            for (file in files) {
+                rest.remove(file)
+                val head = try {
+                    readBundleHead(file)
+                } catch (err: Exception) {
+                    error = "${file.name}: ${err.userMessage()}"
+                    status = queueNote("Stopped.", rest.map { it.name })
+                    return
+                }
+                val key = if (currentKey != null && withContext(Dispatchers.Default) { bundleKeyWorks(file, currentKey) }) {
+                    currentKey
+                } else {
+                    val secret = passwordBytes ?: run {
+                        val entered = askSecret("Account password for ${file.name}") ?: return
+                        entered.utf8().also { passwordBytes = it }
+                    }
+                    val salt = base64ToBytes(head.accountSalt)
+                    try {
+                        withContext(Dispatchers.Default) { deriveAccountKey(secret, salt) }
+                    } finally {
+                        salt.scrub()
+                    }
+                }
+                val derived = if (key === currentKey) null else key
+                val custom = if (head.passwordType == "custom") {
+                    val entered = askSecret("Custom password for ${file.name}") ?: run {
+                        derived?.scrub()
+                        status = queueNote("Stopped.", rest.map { it.name })
+                        return
+                    }
+                    entered.utf8()
+                } else {
+                    null
+                }
+                try {
+                    val saved = withContext(Dispatchers.IO) {
+                        decryptBackup(file, directory, key, custom) { report(it) }
+                    }
+                    status = "Saved ${saved.name}"
+                } catch (err: Exception) {
+                    error = "${file.name}: ${err.userMessage()}"
+                    status = queueNote("Stopped.", rest.map { it.name })
+                    return
+                } finally {
+                    custom?.scrub()
+                    derived?.scrub()
+                }
+            }
+            status = "Backup decrypt finished."
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            passwordBytes?.scrub()
+            busy = false
+        }
+    }
+
+    private fun bundleKeyWorks(file: File, key: ByteArray): Boolean {
+        return try {
+            val head = readBundleHead(file)
+            if (head.passwordType == "account") {
+                val meta = net.arkfile.app.vault.bundleMetaObject(file)
+                val envelope = base64ToBytes(meta.string("encrypted_fek").orEmpty())
+                try {
+                    net.arkfile.app.crypto.decryptOwnerFek(key, envelope, head.fileId).scrub()
+                    true
+                } finally {
+                    envelope.scrub()
+                }
+            } else {
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun askSecret(prompt: String): String? {
+        secretEntry = ""
+        secretPrompt = prompt
+        val wait = CompletableDeferred<String?>()
+        secretWait = wait
+        val value = wait.await()
+        secretPrompt = null
+        secretWait = null
+        secretEntry = ""
+        return value?.ifBlank { null }
+    }
+
+    fun submitSecret() {
+        secretWait?.complete(secretEntry)
+    }
+
+    fun cancelSecret() {
+        secretWait?.complete(null)
+    }
+
+    suspend fun loadAccount() {
+        val current = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            val desk = AccountDesk(current.http)
+            factors = withContext(Dispatchers.IO) { runCatching { desk.factors() }.getOrDefault(emptyList()) }
+            val contact = withContext(Dispatchers.IO) { desk.loadContact() }
+            contactName = contact.name
+            contactNotes = contact.notes
+            contactRows = contact.rows
+            status = withContext(Dispatchers.IO) { desk.cryptoMetadata() }
+            screen = Screen.Account
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun saveContact() {
+        val current = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            withContext(Dispatchers.IO) {
+                AccountDesk(current.http).saveContact(contactName, contactNotes, contactRows)
+            }
+            status = "Contact info saved. The server stores it encrypted for the operator."
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun deleteContact() {
+        val current = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            withContext(Dispatchers.IO) { AccountDesk(current.http).deleteContact() }
+            contactName = ""
+            contactNotes = ""
+            contactRows = listOf(ContactRow("email", "", ""))
+            status = "Contact info deleted."
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun beginAddTotp() {
+        val current = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            setup = withContext(Dispatchers.IO) { AccountDesk(current.http).beginAddTotp() }
+            addingFactor = true
+            codesSaved = false
+            screen = Screen.Setup
+            status = ""
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun beginAddKey() {
+        val current = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            keyEnrollment = withContext(Dispatchers.IO) { AccountDesk(current.http).beginAddSecurityKey() }
+            addingFactor = true
+            keyLabel = ""
+            codesSaved = false
+            screen = Screen.SecurityKey
+            status = ""
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun removeFactor() {
+        val current = session ?: return
+        val id = removeFactorId ?: return
+        busy = true
+        error = null
+        try {
+            withContext(Dispatchers.IO) { AccountDesk(current.http).removeFactor(id) }
+            removeFactorId = null
+            session = null
+            current.accountKey?.scrub()
+            screen = Screen.Home
+            status = "That factor was removed and every session was signed out."
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun regenerateCodes() {
+        val current = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            revealedCodes = withContext(Dispatchers.IO) { AccountDesk(current.http).regenerateBackupCodes() }
+            codesSaved = false
+            status = ""
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun revokeAllSessions() {
+        val current = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            withContext(Dispatchers.IO) {
+                VaultService(current.http, current.username).revokeAll()
+            }
+            confirmRevokeAll = false
+            current.accountKey?.scrub()
+            session = null
+            screen = Screen.Home
+            status = "Every session was revoked."
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun loadBilling() {
+        val current = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            val desk = withContext(Dispatchers.IO) { AccountDesk(current.http).loadBilling() }
+            billingSummary = desk.summary
+            plans = desk.plans
+            screen = Screen.Billing
+            status = ""
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun openCheckout(planId: String) {
+        val current = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            val url = withContext(Dispatchers.IO) { AccountDesk(current.http).startCheckout(planId) }
+            if (url.isEmpty()) {
+                error = "The server did not return a checkout link."
+            } else {
+                status = ""
+                browserPrompt = url
+            }
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun openPortal() {
+        val current = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            val url = withContext(Dispatchers.IO) { AccountDesk(current.http).startPortal() }
+            if (url.isEmpty()) {
+                error = "The server did not return a portal link."
+            } else {
+                status = ""
+                browserPrompt = url
+            }
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun createInvoice() {
+        val current = session ?: return
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            val created = withContext(Dispatchers.IO) { AccountDesk(current.http).createInvoice(invoiceAmount) }
+            invoiceId = created.first
+            invoiceNote = "Invoice ${created.first} created."
+            if (created.second.isNotEmpty()) {
+                status = ""
+                browserPrompt = created.second
+            }
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun refreshInvoice() {
+        val current = session ?: return
+        if (invoiceId.isEmpty() || busy) return
+        busy = true
+        try {
+            invoiceNote = withContext(Dispatchers.IO) { AccountDesk(current.http).invoiceStatus(invoiceId) }
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun replaceLostFactor() {
+        val current = pending ?: return
+        if (busy) return
+        val method = if (replaceSecurityKey || current.methods.none { it.type == "totp" }) "webauthn" else "totp"
+        busy = true
+        error = null
+        val code = recoveryCode
+        recoveryCode = ""
+        try {
+            val replaced = withContext(Dispatchers.IO) { service.replaceLostFactor(current, code, method) }
+            pending = replaced.pending
+            codesSaved = false
+            if (replaced.methodType == "webauthn") {
+                val begun = service.beginSecurityKeySetup(replaced.pending)
+                keyEnrollment = begun.copy(
+                    backupCodes = replaced.setup.backupCodes.ifEmpty { begun.backupCodes },
+                )
+                screen = Screen.SecurityKey
+            } else {
+                setup = replaced.setup
+                screen = Screen.Setup
+            }
+            status = "The old factor was replaced. Finish enrollment before this session expires."
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
+        }
     }
 
     private fun apply(result: LoginResult) {
@@ -633,6 +1436,7 @@ class AppModel {
                 session = result.session
                 screen = Screen.Vault
                 status = ""
+                markUnlocked()
             }
             is LoginResult.NeedTotp -> {
                 pending = result
@@ -643,7 +1447,7 @@ class AppModel {
     }
 }
 
-enum class Screen { Home, Login, Totp, SetupPrompt, Setup, SecurityKey, Vault, Locked, Receive, Document }
+enum class Screen { Home, Login, Totp, SetupPrompt, Setup, SecurityKey, Vault, Locked, Receive, Document, Account, Billing }
 
 @Composable
 fun ArkfileApp(model: AppModel) {
@@ -668,6 +1472,11 @@ fun ArkfileApp(model: AppModel) {
         ConfirmDeleteDialog(model, scope)
         ShareResultDialog(model)
         HostWarningDialog(model, scope)
+        SecretDialog(model)
+        VerifiedHashDialog(model)
+        RevokeAllDialog(model, scope)
+        RemoveFactorDialog(model, scope)
+        BackupCodesDialog(model, scope)
         val prompt = model.browserPrompt
         if (prompt != null) {
             AlertDialog(
@@ -695,11 +1504,22 @@ fun ArkfileApp(model: AppModel) {
                 onOpenPage = { model.openDocument(it) },
             )
         } else {
+            val scroll = rememberScrollState()
             Column(Modifier.fillMaxSize().background(Depth1)) {
+            if (model.screen == Screen.Vault) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TextButton(onClick = { scope.launch { scroll.animateScrollTo(model.filesAnchor) } }) { Text("Files") }
+                    TextButton(onClick = { scope.launch { scroll.animateScrollTo(model.uploadAnchor) } }) { Text("Upload") }
+                    TextButton(onClick = { scope.launch { scroll.animateScrollTo(model.sharesAnchor) } }) { Text("Shares") }
+                }
+            }
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -716,10 +1536,12 @@ fun ArkfileApp(model: AppModel) {
                     Screen.SetupPrompt -> SetupPromptPane(model, scope)
                     Screen.Setup -> SetupPane(model, scope)
                     Screen.SecurityKey -> SecurityKeyPane(model, scope)
-                    Screen.Vault -> VaultPane(model, scope)
+                    Screen.Vault -> VaultPane(model, scope, scroll)
                     Screen.Locked -> LockedPane(model, scope)
                     Screen.Receive -> ReceivePane(model, scope)
                     Screen.Document -> Unit
+                    Screen.Account -> AccountPane(model, scope)
+                    Screen.Billing -> BillingPane(model, scope)
                 }
             }
             SiteFooter(model.serverUrl, poster = false, onOpenPage = { model.openDocument(it) }, onExternal = { model.browserPrompt = it })
@@ -786,6 +1608,10 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
             onClick = { model.screen = Screen.Receive },
             enabled = !model.busy,
         ) { Text("Open a shared file", color = Foam2) }
+        TextButton(
+            onClick = { scope.launch { model.verifyLocalFile() } },
+            enabled = !model.busy,
+        ) { Text("Verify a local file", color = Foam2) }
         if (model.status.isNotEmpty()) {
             Text(model.status, color = Phosphor, modifier = Modifier.padding(bottom = 8.dp))
         }
@@ -1209,6 +2035,26 @@ private fun TotpPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
             color = Foam1,
         )
     }
+    Text("Lost this factor? A backup code can replace it. Signing in with a backup code is the button above.", color = Foam2, fontSize = 13.sp)
+    if (hasTotp && keys.isNotEmpty()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = model.replaceSecurityKey, onCheckedChange = { model.replaceSecurityKey = it }, enabled = !model.busy)
+            Text("Replace the security key instead of the authenticator app", color = Foam1)
+        }
+    }
+    OutlinedTextField(
+        value = model.recoveryCode,
+        onValueChange = { model.recoveryCode = it },
+        label = { Text("Backup code to replace the factor") },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        enabled = !model.busy,
+    )
+    OutlinedButton(
+        onClick = { scope.launch { model.replaceLostFactor() } },
+        enabled = !model.busy,
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+    ) { Text("Replace lost factor", color = Foam1) }
     OutlinedButton(
         onClick = { scope.launch { model.logout() } },
         enabled = !model.busy,
@@ -1375,27 +2221,87 @@ private fun SecurityKeyPane(model: AppModel, scope: kotlinx.coroutines.Coroutine
 }
 
 @Composable
-private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+@Suppress("UNUSED_PARAMETER")
+private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope, scroll: ScrollState) {
     val session = model.session ?: return
+    val filesOpen = session.approved && session.accountKey != null
     Text(session.username, color = Foam1)
+    if (session.storageLabel.isNotEmpty()) {
+        Text("Storage ${session.storageLabel}", color = Foam2, fontSize = 13.sp)
+    }
     if (!session.approved) {
         Text("This account is waiting for approval. File access stays closed until then.", color = Phosphor)
     }
     if (session.accountKey == null) {
         Text("The account key is locked.", color = Phosphor)
     }
+    Text("Account key stays unlocked for ${model.accountKeyHours} hour(s), or 15 minutes without activity.", color = Foam2, fontSize = 13.sp)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(1, 2, 3, 4).forEach { hours ->
+            OutlinedButton(onClick = { model.chooseAccountKeyHours(hours) }, enabled = !model.busy) {
+                Text("${hours}h", color = if (model.accountKeyHours == hours) Biolum else Foam1)
+            }
+        }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { model.lock() }, enabled = session.accountKey != null) {
             Text("Lock", color = Foam1)
         }
-        Spacer(Modifier.width(8.dp))
         OutlinedButton(onClick = { scope.launch { model.logout() } }) {
             Text("Log out", color = Foam1)
+        }
+        OutlinedButton(onClick = { scope.launch { model.loadAccount() } }, enabled = !model.busy) {
+            Text("Account", color = Foam1)
+        }
+        OutlinedButton(onClick = { scope.launch { model.loadBilling() } }, enabled = !model.busy) {
+            Text("Billing", color = Foam1)
         }
         OutlinedButton(onClick = { model.screen = Screen.Receive }, enabled = !model.busy) {
             Text("Open a share", color = Foam1)
         }
     }
+    if (model.transferring) {
+        OutlinedButton(onClick = { model.requestStop(); model.cancelQueuedTransfer() }, modifier = Modifier.fillMaxWidth()) {
+            Text("Cancel transfer", color = Coral)
+        }
+    }
+    Text(
+        "Files",
+        color = Foam1,
+        modifier = Modifier.onGloballyPositioned { model.filesAnchor = it.positionInParent().y.toInt() },
+    )
+    OutlinedTextField(
+        value = model.tagFilter,
+        onValueChange = { model.tagFilter = it },
+        label = { Text("Show files with all of these tags") },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        enabled = !model.busy,
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { scope.launch { model.downloadSelected() } }, enabled = filesOpen && !model.busy) {
+            Text("Download selected", color = Foam1)
+        }
+        OutlinedButton(onClick = { scope.launch { model.exportSelected() } }, enabled = filesOpen && !model.busy) {
+            Text("Export selected", color = Foam1)
+        }
+    }
+    val filter = runCatching { if (model.tagFilter.isBlank()) emptyList() else parseFilterTags(model.tagFilter) }.getOrNull()
+    if (filter == null) {
+        Text("Those filter tags are not valid.", color = Coral)
+    }
+    val visible = if (filter == null) emptyList() else session.files.filter { fileHasAllTags(it.tags, filter) }
+    if (visible.isEmpty()) {
+        Text(if (session.files.isEmpty()) "No files yet." else "No files match those tags.", color = Foam2)
+    }
+    visible.forEach { file ->
+        FileCard(model, scope, file, filesOpen)
+    }
+    Text(
+        "Upload",
+        color = Foam1,
+        modifier = Modifier.onGloballyPositioned { model.uploadAnchor = it.positionInParent().y.toInt() },
+    )
     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         Checkbox(checked = model.useCustom, onCheckedChange = { model.useCustom = it }, enabled = !model.busy)
         Text("Use a custom file password", color = Foam1)
@@ -1419,106 +2325,216 @@ private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
             enabled = !model.busy,
         )
     }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = model.uploadAnyway, onCheckedChange = { model.uploadAnyway = it }, enabled = filesOpen && !model.busy)
+        Text("Upload anyway when the plaintext SHA-256 is already in the vault", color = Foam1)
+    }
     Button(
-        onClick = { scope.launch { model.uploadFile() } },
-        enabled = !model.busy && session.accountKey != null,
+        onClick = { scope.launch { model.uploadFiles() } },
+        enabled = filesOpen && !model.busy,
         modifier = Modifier.fillMaxWidth().height(36.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-    ) { Text("Upload") }
-    if (session.files.isEmpty()) {
-        Text("No files yet.", color = Foam2)
+    ) { Text("Upload files") }
+    Text("Local checks", color = Foam1)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { scope.launch { model.verifyLocalFile() } }, enabled = !model.busy) { Text("Verify file", color = Foam1) }
+        OutlinedButton(onClick = { scope.launch { model.openBackupFile() } }, enabled = !model.busy) { Text("Open backup", color = Foam1) }
+        OutlinedButton(onClick = { scope.launch { model.openBackupFolder() } }, enabled = !model.busy) { Text("Open backup folder", color = Foam1) }
     }
-    session.files.forEach { file ->
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { scope.launch { model.writeManifest() } }, enabled = !model.busy) { Text("Write manifest", color = Foam1) }
+        OutlinedButton(onClick = { scope.launch { model.checkManifest() } }, enabled = !model.busy) { Text("Check manifest", color = Foam1) }
+    }
+    Text(
+        "Shares",
+        color = Foam1,
+        modifier = Modifier.onGloballyPositioned { model.sharesAnchor = it.positionInParent().y.toInt() },
+    )
+    if (model.shares.isEmpty()) {
+        Text("No shares yet.", color = Foam2)
+    }
+    model.shares.forEach { share ->
+        val owned = session.files.find { it.fileId == share.fileId }
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Depth3, RoundedCornerShape(8.dp))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().background(Depth3, RoundedCornerShape(8.dp)).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(file.name, color = Salt)
+            Text(share.url, color = Salt, fontSize = 16.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { copyText(share.url) }, enabled = !model.busy) { Text("Copy", color = Foam1) }
+                if (share.active) {
+                    OutlinedButton(onClick = { scope.launch { model.revokeShare(share) } }, enabled = !model.busy) {
+                        Text("Revoke", color = Coral)
+                    }
+                }
+            }
+            Text("Downloads: ${share.downloads}", color = Foam2, fontSize = 13.sp)
+            Text("Size: ${readableBytes(share.sizeBytes)}", color = Foam2, fontSize = 13.sp)
+            Text("Key: ${passwordLabel(owned?.passwordType.orEmpty())}", color = Foam2, fontSize = 13.sp)
+            Text("SHA-256: ${owned?.sha256.orEmpty().ifEmpty { "unavailable" }}", color = Foam2, fontSize = 13.sp)
+            Text("Id: ${share.shareId}", color = Foam2, fontSize = 13.sp)
+            Text("Created: ${share.created}", color = Foam2, fontSize = 13.sp)
             Text(
-                listOf(file.sizeLabel, passwordLabel(file.passwordType)).filter { it.isNotEmpty() }.joinToString("  "),
+                if (share.expires.isBlank() || share.expires == "Never expires") "Expiration: Never expires" else "Expiration: ${share.expires}",
                 color = Foam2,
                 fontSize = 13.sp,
             )
+        }
+    }
+}
+
+@Composable
+private fun FileCard(model: AppModel, scope: kotlinx.coroutines.CoroutineScope, file: VaultFile, filesOpen: Boolean) {
+    var showMeta by remember(file.fileId) { mutableStateOf(false) }
+    var addTagsText by remember(file.fileId) { mutableStateOf("") }
+    var removeTagText by remember(file.fileId) { mutableStateOf("") }
+    var replaceOld by remember(file.fileId) { mutableStateOf("") }
+    var replaceNew by remember(file.fileId) { mutableStateOf("") }
+    val plain = if (file.chunkCount > 0L) plaintextLength(file.sizeBytes, file.chunkCount) else null
+    Column(
+        modifier = Modifier.fillMaxWidth().background(Depth3, RoundedCornerShape(8.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(
+                checked = file.fileId in model.selectedIds,
+                onCheckedChange = { checked ->
+                    model.selectedIds = if (checked) model.selectedIds + file.fileId else model.selectedIds - file.fileId
+                },
+                enabled = filesOpen && !model.busy,
+            )
+            Text(file.name, color = Salt)
+        }
+        Text(
+            listOf(file.sizeLabel, passwordLabel(file.passwordType), file.tags.joinToString(", ")).filter { it.isNotEmpty() }.joinToString("  "),
+            color = Foam2,
+            fontSize = 13.sp,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { scope.launch { model.downloadFile(file) } }, enabled = filesOpen && !model.busy) {
+                Text("Download", color = Foam1)
+            }
+            OutlinedButton(onClick = { model.shareTarget = if (model.shareTarget?.fileId == file.fileId) null else file }, enabled = filesOpen && !model.busy) {
+                Text("Share", color = Foam1)
+            }
+            OutlinedButton(onClick = { model.confirmDelete = file }, enabled = filesOpen && !model.busy) {
+                Text("Delete", color = Coral)
+            }
+            OutlinedButton(onClick = { showMeta = !showMeta }, enabled = !model.busy) {
+                Text(if (showMeta) "Hide details" else "Details", color = Foam1)
+            }
+            OutlinedButton(onClick = { scope.launch { model.exportFile(file) } }, enabled = filesOpen && !model.busy) {
+                Text("Export", color = Foam1)
+            }
+        }
+        if (showMeta) {
+            Text("File id: ${file.fileId}", color = Foam2, fontSize = 13.sp)
+            Text("Password: ${passwordLabel(file.passwordType)}", color = Foam2, fontSize = 13.sp)
+            Text("Plaintext length: ${plain?.let { readableBytes(it) } ?: "unavailable"}", color = Foam2, fontSize = 13.sp)
+            Text("SHA-256: ${file.sha256.ifEmpty { "unavailable" }}", color = Salt, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+            if (file.sha256.isNotEmpty()) {
+                OutlinedButton(onClick = { copyText(file.sha256) }, enabled = !model.busy) { Text("Copy SHA-256", color = Foam1) }
+            }
+            Text("Tags: ${file.tags.joinToString(", ").ifEmpty { "none" }}", color = Foam2, fontSize = 13.sp)
+            OutlinedTextField(value = addTagsText, onValueChange = { addTagsText = it }, label = { Text("Add tags, comma separated") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = filesOpen && !model.busy)
+            OutlinedButton(
+                onClick = {
+                    val entered = addTagsText
+                    addTagsText = ""
+                    scope.launch {
+                        model.changeFileTags(file) { tags -> parseAndAddTags(tags, entered) }
+                    }
+                },
+                enabled = filesOpen && !model.busy,
+            ) { Text("Add", color = Foam1) }
+            OutlinedTextField(value = removeTagText, onValueChange = { removeTagText = it }, label = { Text("Remove tag") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = filesOpen && !model.busy)
+            OutlinedButton(
+                onClick = {
+                    val entered = removeTagText
+                    removeTagText = ""
+                    scope.launch { model.changeFileTags(file) { tags -> removeTag(tags, entered.trim()) } }
+                },
+                enabled = filesOpen && !model.busy,
+            ) { Text("Remove", color = Foam1) }
+            OutlinedTextField(value = replaceOld, onValueChange = { replaceOld = it }, label = { Text("Replace tag") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = filesOpen && !model.busy)
+            OutlinedTextField(value = replaceNew, onValueChange = { replaceNew = it }, label = { Text("New tag") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = filesOpen && !model.busy)
+            OutlinedButton(
+                onClick = {
+                    val oldTag = replaceOld
+                    val newTag = replaceNew
+                    replaceOld = ""
+                    replaceNew = ""
+                    scope.launch { model.changeFileTags(file) { tags -> replaceTag(tags, oldTag.trim(), newTag.trim()) } }
+                },
+                enabled = filesOpen && !model.busy,
+            ) { Text("Replace", color = Foam1) }
+        }
+        if (model.shareTarget?.fileId == file.fileId) {
+            OutlinedTextField(
+                value = model.sharePassword,
+                onValueChange = { model.sharePassword = it },
+                label = { Text("Share password") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                enabled = !model.busy,
+            )
+            val shareCheck = validateSharePassword(model.sharePassword)
+            if (model.sharePassword.isNotEmpty() && !shareCheck.meetsRequirement) {
+                Text(shareCheck.reasons.joinToString(" "), color = Coral, fontSize = 13.sp)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { scope.launch { model.downloadFile(file) } }, enabled = !model.busy) {
-                    Text("Download", color = Foam1)
-                }
-                OutlinedButton(onClick = { model.shareTarget = file }, enabled = !model.busy) {
-                    Text("Share", color = Foam1)
-                }
-                OutlinedButton(onClick = { model.confirmDelete = file }, enabled = !model.busy) {
-                    Text("Delete", color = Coral)
+                listOf("never" to "Never", "60" to "1 hour", "1440" to "24 hours", "10080" to "7 days", "43200" to "30 days").forEach { (value, label) ->
+                    OutlinedButton(onClick = { model.shareExpiry = value }, enabled = !model.busy) {
+                        Text(label, color = if (model.shareExpiry == value) Biolum else Foam1)
+                    }
                 }
             }
-            if (model.shareTarget?.fileId == file.fileId) {
+            OutlinedTextField(
+                value = model.shareLimit,
+                onValueChange = { model.shareLimit = it },
+                label = { Text("Download limit, empty for none") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                enabled = !model.busy,
+            )
+            if (file.passwordType == "custom") {
                 OutlinedTextField(
-                    value = model.sharePassword,
-                    onValueChange = { model.sharePassword = it },
-                    label = { Text("Share password") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    enabled = !model.busy,
-                )
-                if (file.passwordType == "custom") {
-                    OutlinedTextField(
-                        value = model.shareCustomPassword,
-                        onValueChange = { model.shareCustomPassword = it },
-                        label = { Text("Custom file password") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        enabled = !model.busy,
-                    )
-                }
-                Button(
-                    onClick = { scope.launch { model.createShare() } },
-                    enabled = !model.busy,
-                    colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-                ) { Text("Create share") }
-            }
-            if (model.customDownload?.fileId == file.fileId) {
-                if (model.customDownloadHint.isNotEmpty()) {
-                    Text("Hint: ${model.customDownloadHint}", color = Phosphor)
-                }
-                OutlinedTextField(
-                    value = model.customDownloadPassword,
-                    onValueChange = { model.customDownloadPassword = it },
+                    value = model.shareCustomPassword,
+                    onValueChange = { model.shareCustomPassword = it },
                     label = { Text("Custom file password") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     enabled = !model.busy,
                 )
-                Button(
-                    onClick = { scope.launch { model.finishCustomDownload() } },
-                    enabled = !model.busy,
-                    colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-                ) { Text("Download") }
             }
+            Button(
+                onClick = { scope.launch { model.createShare() } },
+                enabled = !model.busy,
+                colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
+            ) { Text("Create share") }
         }
-    }
-    if (model.shares.isNotEmpty()) {
-        Text("Shares", color = Foam1)
-        model.shares.forEach { share ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Depth3, RoundedCornerShape(8.dp))
-                    .padding(12.dp),
-            ) {
-                Text(share.url, color = Salt, fontSize = 16.sp)
-                Text("Created: ${share.created}", color = Foam2, fontSize = 13.sp)
-                Text(if (share.expires.isBlank()) "Expiration: Never expires" else "Expiration: ${share.expires}", color = Foam2, fontSize = 13.sp)
-                Text("Downloads: ${share.downloads}", color = Foam2, fontSize = 13.sp)
-                if (share.active) {
-                    OutlinedButton(onClick = { scope.launch { model.revokeShare(share) } }, enabled = !model.busy) {
-                        Text("Revoke", color = Coral)
-                    }
-                }
+        if (model.customDownload?.fileId == file.fileId) {
+            if (model.customDownloadHint.isNotEmpty()) {
+                Text("Hint: ${model.customDownloadHint}", color = Phosphor)
+            }
+            OutlinedTextField(
+                value = model.customDownloadPassword,
+                onValueChange = { model.customDownloadPassword = it },
+                label = { Text("Custom file password") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                enabled = !model.busy,
+            )
+            Button(
+                onClick = { scope.launch { model.finishCustomDownload() } },
+                enabled = !model.busy,
+                colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
+            ) { Text("Download") }
+            OutlinedButton(onClick = { model.cancelQueuedTransfer() }, enabled = !model.busy) {
+                Text("Cancel remaining downloads", color = Coral)
             }
         }
     }
@@ -1559,11 +2575,11 @@ private fun ReceivePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScop
     Text("Paste a share link or a share id, then the share password.", color = Foam1)
     OutlinedTextField(
         value = model.receiveUrl,
-        onValueChange = { model.receiveUrl = it },
+        onValueChange = { model.receiveBlocked = false; model.receiveUrl = it },
         label = { Text("Share link") },
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
-        enabled = !model.busy,
+        enabled = !model.busy && !model.receiveBlocked,
     )
     OutlinedTextField(
         value = model.receivePassword,
@@ -1572,11 +2588,11 @@ private fun ReceivePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScop
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         visualTransformation = PasswordVisualTransformation(),
-        enabled = !model.busy,
+        enabled = !model.busy && !model.receiveBlocked,
     )
     Button(
         onClick = { scope.launch { model.receiveShare(allowOtherHost = false) } },
-        enabled = !model.busy,
+        enabled = !model.busy && !model.receiveBlocked,
         modifier = Modifier.fillMaxWidth().height(36.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
     ) { Text("Download shared file") }
@@ -1704,6 +2720,23 @@ private suspend fun chooseSaveFile(suggested: String): File? = suspendCancellabl
     }
 }
 
+private suspend fun chooseFiles(): List<File> = suspendCancellableCoroutine { cont ->
+    SwingUtilities.invokeLater {
+        val chooser = JFileChooser()
+        chooser.isMultiSelectionEnabled = true
+        chooser.fileSelectionMode = JFileChooser.FILES_ONLY
+        val result = chooser.showOpenDialog(null)
+        val chosen = if (result == JFileChooser.APPROVE_OPTION) {
+            chooser.selectedFiles?.toList().orEmpty().ifEmpty { listOfNotNull(chooser.selectedFile) }
+        } else {
+            emptyList()
+        }
+        if (cont.isActive) {
+            cont.resume(chosen)
+        }
+    }
+}
+
 private suspend fun chooseFile(directories: Boolean): File? = suspendCancellableCoroutine { cont ->
     SwingUtilities.invokeLater {
         val chooser = JFileChooser()
@@ -1714,6 +2747,177 @@ private suspend fun chooseFile(directories: Boolean): File? = suspendCancellable
             cont.resume(chosen)
         }
     }
+}
+
+@Composable
+private fun AccountPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    Text("Account", color = Salt)
+    Text("Contact info is encrypted on the server for the operator of this instance. It is not end-to-end encrypted, and file actions stay closed until an administrator approves a new account.", color = Foam2)
+    OutlinedTextField(value = model.contactName, onValueChange = { model.contactName = it }, label = { Text("Display name") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !model.busy)
+    OutlinedTextField(value = model.contactNotes, onValueChange = { model.contactNotes = it }, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth(), enabled = !model.busy)
+    model.contactRows.forEachIndexed { index, row ->
+        OutlinedTextField(
+            value = row.type,
+            onValueChange = { value -> model.contactRows = model.contactRows.mapIndexed { i, item -> if (i == index) item.copy(type = value) else item } },
+            label = { Text("Type: email, sms, signal, whatsapp, wechat, telegram, matrix, other") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = !model.busy,
+        )
+        OutlinedTextField(
+            value = row.value,
+            onValueChange = { value -> model.contactRows = model.contactRows.mapIndexed { i, item -> if (i == index) item.copy(value = value) else item } },
+            label = { Text("Contact value") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = !model.busy,
+        )
+        if (row.type.trim() == "other") {
+            OutlinedTextField(
+                value = row.label,
+                onValueChange = { value -> model.contactRows = model.contactRows.mapIndexed { i, item -> if (i == index) item.copy(label = value) else item } },
+                label = { Text("Label") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                enabled = !model.busy,
+            )
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { model.contactRows = model.contactRows + ContactRow("email", "", "") }, enabled = !model.busy) { Text("Add contact", color = Foam1) }
+        OutlinedButton(onClick = { scope.launch { model.saveContact() } }, enabled = !model.busy) { Text("Save contact info", color = Foam1) }
+        OutlinedButton(onClick = { scope.launch { model.deleteContact() } }, enabled = !model.busy) { Text("Delete contact info", color = Coral) }
+    }
+    Text("Second factors", color = Foam1)
+    if (model.factors.isEmpty()) {
+        Text("No factors were returned. A pending account may not be allowed to list them yet.", color = Foam2)
+    }
+    model.factors.forEach { factor ->
+        val title = listOf(factor.type, factor.label, factor.created).filter { it.isNotEmpty() }.joinToString("  ")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = Salt, modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = { model.removeFactorId = factor.id }, enabled = !model.busy) { Text("Remove", color = Coral) }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { scope.launch { model.beginAddTotp() } }, enabled = !model.busy) { Text("Add authenticator app", color = Foam1) }
+        OutlinedButton(onClick = { scope.launch { model.beginAddKey() } }, enabled = !model.busy) { Text("Add security key", color = Foam1) }
+        OutlinedButton(onClick = { scope.launch { model.regenerateCodes() } }, enabled = !model.busy) { Text("Regenerate backup codes", color = Foam1) }
+    }
+    OutlinedButton(onClick = { model.confirmRevokeAll = true }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
+        Text("Revoke all sessions", color = Coral)
+    }
+    OutlinedButton(onClick = { model.screen = Screen.Vault }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
+        Text("Back to files", color = Foam1)
+    }
+}
+
+@Composable
+private fun BillingPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    Text("Billing", color = Salt)
+    Text("Checkout and the subscription portal open in your web browser after you confirm. This window does not embed a payment page.", color = Foam2)
+    Text(model.billingSummary.ifEmpty { "No billing details yet." }, color = Foam1)
+    model.plans.forEach { plan ->
+        OutlinedButton(onClick = { scope.launch { model.openCheckout(plan.id) } }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
+            Text("Subscribe: ${plan.label}", color = Foam1)
+        }
+    }
+    OutlinedButton(onClick = { scope.launch { model.openPortal() } }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
+        Text("Open subscription portal", color = Foam1)
+    }
+    OutlinedTextField(value = model.invoiceAmount, onValueChange = { model.invoiceAmount = it }, label = { Text("Top-up amount in USD") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !model.busy)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { scope.launch { model.createInvoice() } }, enabled = !model.busy) { Text("Create invoice", color = Foam1) }
+        OutlinedButton(onClick = { scope.launch { model.refreshInvoice() } }, enabled = !model.busy && model.invoiceId.isNotEmpty()) { Text("Refresh invoice", color = Foam1) }
+    }
+    if (model.invoiceNote.isNotEmpty()) {
+        Text(model.invoiceNote, color = Phosphor)
+    }
+    OutlinedButton(onClick = { scope.launch { model.loadBilling() } }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("Refresh billing", color = Foam1) }
+    OutlinedButton(onClick = { model.screen = Screen.Vault }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("Back to files", color = Foam1) }
+}
+
+@Composable
+private fun SecretDialog(model: AppModel) {
+    val prompt = model.secretPrompt ?: return
+    AlertDialog(
+        onDismissRequest = { model.cancelSecret() },
+        title = { Text(prompt) },
+        text = {
+            OutlinedTextField(
+                value = model.secretEntry,
+                onValueChange = { model.secretEntry = it },
+                label = { Text("Password") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = { Button(onClick = { model.submitSecret() }) { Text("Continue") } },
+        dismissButton = { TextButton(onClick = { model.cancelSecret() }) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun VerifiedHashDialog(model: AppModel) {
+    val value = model.verifiedHash ?: return
+    AlertDialog(
+        onDismissRequest = { model.verifiedHash = null },
+        title = { Text("SHA-256") },
+        text = { Text(value, fontFamily = FontFamily.Monospace) },
+        confirmButton = { Button(onClick = { model.verifiedHash = null }) { Text("Close") } },
+        dismissButton = { TextButton(onClick = { copyText(value.substringAfter('\n')) }) { Text("Copy") } },
+    )
+}
+
+@Composable
+private fun RevokeAllDialog(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    if (!model.confirmRevokeAll) return
+    AlertDialog(
+        onDismissRequest = { model.confirmRevokeAll = false },
+        title = { Text("Revoke all sessions") },
+        text = { Text("This signs out every device, including this one.") },
+        confirmButton = {
+            Button(onClick = { scope.launch { model.revokeAllSessions() } }, colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Salt)) { Text("Revoke") }
+        },
+        dismissButton = { TextButton(onClick = { model.confirmRevokeAll = false }) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun RemoveFactorDialog(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    if (model.removeFactorId == null) return
+    AlertDialog(
+        onDismissRequest = { model.removeFactorId = null },
+        title = { Text("Remove second factor") },
+        text = { Text("Removing a factor signs out every session. If it was your last factor, you will need to enroll a new one at the next sign-in.") },
+        confirmButton = {
+            Button(onClick = { scope.launch { model.removeFactor() } }, colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Salt)) { Text("Remove") }
+        },
+        dismissButton = { TextButton(onClick = { model.removeFactorId = null }) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun BackupCodesDialog(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    val codes = model.revealedCodes
+    if (codes.isEmpty()) return
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("New backup codes") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("These replace every unused backup code. They are shown once.", color = Phosphor)
+                codes.forEach { Text(it, color = Salt, fontFamily = FontFamily.Monospace) }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { model.codesSaved = true; model.revealedCodes = emptyList() }) { Text("I Have Saved These Codes") }
+        },
+        dismissButton = {
+            TextButton(onClick = { scope.launch { saveBackupCodes(codes) } }) { Text("Download") }
+        },
+    )
 }
 
 private fun passwordLabel(type: String): String = when (type) {
@@ -1742,6 +2946,39 @@ private fun readServerUrl(): String {
         ""
     }
     return saved.ifEmpty { "https://localhost:8443" }
+}
+
+private fun readableBytes(size: Long): String {
+    if (size < 1024) return "$size B"
+    val units = listOf("KB", "MB", "GB", "TB")
+    var value = size.toDouble()
+    var unit = "B"
+    for (name in units) {
+        value /= 1024.0
+        unit = name
+        if (value < 1024) break
+    }
+    return String.format("%.1f %s", value, unit)
+}
+
+private fun accountKeyHoursFile(): File = File(serverUrlFile().parentFile, "desktop-account-key-hours")
+
+private fun readAccountKeyHours(): Int {
+    return try {
+        accountKeyHoursFile().readText().trim().toInt().coerceIn(1, 4)
+    } catch (_: Exception) {
+        1
+    }
+}
+
+private fun writeAccountKeyHours(hours: Int) {
+    try {
+        val file = accountKeyHoursFile()
+        file.parentFile?.mkdirs()
+        file.writeText(hours.coerceIn(1, 4).toString())
+    } catch (_: Exception) {
+        // Remembering the unlock window is optional.
+    }
 }
 
 private fun saveServerUrl(url: String) {

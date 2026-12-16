@@ -39,6 +39,9 @@ import net.arkfile.app.crypto.wrapFek
 import net.arkfile.app.crypto.AAD_FIELD_FILENAME
 import net.arkfile.app.crypto.AAD_FIELD_PASSWORD_HINT
 import net.arkfile.app.crypto.AAD_FIELD_SHA256
+import net.arkfile.app.crypto.AAD_FIELD_TAGS
+import net.arkfile.app.crypto.parseAndCanonicalizeTags
+import net.arkfile.app.crypto.serializeTags
 import net.arkfile.app.crypto.AesGcm
 import net.arkfile.app.http.ApiException
 import net.arkfile.app.http.ArkfileHttp
@@ -52,6 +55,7 @@ data class ShareRow(
     val expires: String,
     val active: Boolean,
     val downloads: String,
+    val sizeBytes: Long = 0,
 )
 
 data class CreatedShare(
@@ -69,14 +73,21 @@ class VaultService(
         customPassword: ByteArray?,
         hint: String?,
         onStatus: suspend (String) -> Unit,
+        stop: () -> Boolean = { false },
     ) {
         val length = file.length()
         if (length <= 0L) {
             throw IllegalArgumentException("Empty files are not uploaded")
         }
         val chunkSize = CryptoFloors.chunking.plaintextChunkSizeBytes.toLong()
+        if (stop()) {
+            throw TransferStopped()
+        }
         onStatus("Hashing the file...")
         val (digest, counted) = hashFile(file, chunkSize)
+        if (stop()) {
+            throw TransferStopped()
+        }
         if (counted != length) {
             throw IllegalStateException("The file changed while it was being read")
         }
@@ -125,7 +136,7 @@ class VaultService(
                     val sessionId = init.string("session_id")
                         ?: throw IllegalStateException("Upload did not return a session")
                     try {
-                        streamUpload(file, chunkSize, length, fek, fileId, sessionId, onStatus)
+                        streamUpload(file, chunkSize, length, fek, fileId, sessionId, onStatus, stop)
                     } catch (err: Exception) {
                         try {
                             http.delete("/api/uploads/$sessionId")
@@ -206,8 +217,56 @@ class VaultService(
         }
     }
 
+    suspend fun sha256Of(file: File): String {
+        return hashFile(file, CryptoFloors.chunking.plaintextChunkSizeBytes.toLong()).first
+    }
+
     suspend fun delete(fileId: String) {
         http.delete("/api/files/$fileId")
+    }
+
+    suspend fun exportBackup(fileId: String, directory: File, suggestedName: String, onStatus: suspend (String) -> Unit): File {
+        onStatus("Exporting $suggestedName...")
+        val dest = reserveDownloadName(directory, suggestedName)
+        try {
+            http.getOctetToFile("/api/files/$fileId/export", dest)
+        } catch (err: Exception) {
+            dest.delete()
+            throw err
+        }
+        return dest
+    }
+
+    suspend fun changeTags(
+        fileId: String,
+        accountKey: ByteArray,
+        tags: List<String>,
+        revision: Long,
+        op: (List<String>) -> List<String>,
+    ): Pair<List<String>, Long> {
+        var currentTags = tags
+        var currentRevision = revision
+        var attempt = 0
+        while (attempt < 2) {
+            val next = op(currentTags)
+            try {
+                val response = ArkfileHttp.unwrap(http.put(
+                    "/api/files/$fileId/tags",
+                    tagPayload(fileId, accountKey, next, currentRevision),
+                ))
+                val saved = response.longValue("tags_revision") ?: (currentRevision + 1)
+                return next to saved
+            } catch (err: ApiException) {
+                if (err.status != 409 || err.errorCode != "tags_revision_conflict" || attempt == 1) {
+                    throw err
+                }
+                val meta = fileMeta(fileId)
+                currentRevision = meta.longValue("tags_revision") ?: currentRevision
+                currentTags = decryptTags(meta, accountKey, fileId)
+                attempt += 1
+            }
+        }
+        throw IllegalStateException("Tags changed while they were being saved")
     }
 
     suspend fun revokeAll() {
@@ -333,6 +392,7 @@ class VaultService(
                     expires = expires,
                     active = obj["is_active"]?.toString() == "true",
                     downloads = if (max.isNullOrEmpty() || max == "null") count else "$count / $max",
+                    sizeBytes = obj.longValue("size_bytes") ?: 0L,
                 )
             }
             if (page["has_more"]?.toString() != "true" || shares.isEmpty()) {
@@ -359,7 +419,14 @@ class VaultService(
             throw HostMismatch(parsed.host ?: "another server")
         }
         onStatus("Reading the share...")
-        val envelope = http.get("/api/public/shares/${parsed.id}/envelope")
+        val envelope = try {
+            http.get("/api/public/shares/${parsed.id}/envelope")
+        } catch (err: ApiException) {
+            if (err.status == 403 || err.status == 404) {
+                throw ShareGone()
+            }
+            throw err
+        }
         val fileId = envelope.string("file_id") ?: throw IllegalStateException("Share is missing a file")
         val salt = base64ToBytes(envelope.string("salt").orEmpty())
         val passwordBytes = password.utf8()
@@ -458,12 +525,16 @@ class VaultService(
         fileId: String,
         sessionId: String,
         onStatus: suspend (String) -> Unit,
+        stop: () -> Boolean,
     ) {
         val total = chunkCountFor(length, chunkSize)
         var seen = 0L
         var index = 0L
         file.inputStream().use { input ->
             while (seen < length) {
+                if (stop()) {
+                    throw TransferStopped()
+                }
                 val want = minOf(chunkSize, length - seen).toInt()
                 val plain = readExact(input, want)
                 seen += plain.size
@@ -488,6 +559,9 @@ class VaultService(
         }
         if (seen != length || index != total) {
             throw IllegalStateException("The file changed while it was being uploaded")
+        }
+        if (stop()) {
+            throw TransferStopped()
         }
         http.post(
             "/api/uploads/$sessionId/complete",
@@ -514,7 +588,32 @@ class VaultService(
 
     private fun buildFieldAad(fileId: String, field: String) =
         net.arkfile.app.crypto.buildMetadataFieldAad(fileId, field, username)
+
+    private fun tagPayload(fileId: String, accountKey: ByteArray, tags: List<String>, revision: Long): JsonObject {
+        val pair = if (tags.isEmpty()) {
+            "" to ""
+        } else {
+            encryptMetadataField(serializeTags(tags), accountKey, fileId, AAD_FIELD_TAGS, username)
+        }
+        return buildJsonObject {
+            put("encrypted_tags", JsonPrimitive(pair.first))
+            put("tags_nonce", JsonPrimitive(pair.second))
+            put("expected_revision", JsonPrimitive(revision))
+        }
+    }
+
+    private fun decryptTags(meta: JsonObject, accountKey: ByteArray, fileId: String): List<String> {
+        val plain = decryptField(meta, "encrypted_tags", "tags_nonce", AAD_FIELD_TAGS, accountKey, fileId).orEmpty()
+        if (plain.isEmpty()) {
+            return emptyList()
+        }
+        return parseAndCanonicalizeTags(plain)
+    }
 }
+
+class TransferStopped : Exception("Upload cancelled")
+
+class ShareGone : IllegalStateException("This share is no longer valid.")
 
 private suspend fun hashFile(file: File, chunkSize: Long): Pair<String, Long> {
     val digest = MessageDigest.getInstance("SHA-256")
