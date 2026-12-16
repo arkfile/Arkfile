@@ -16,6 +16,8 @@ import net.arkfile.app.crypto.base64ToBytes
 import net.arkfile.app.crypto.buildMetadataFieldAad
 import net.arkfile.app.crypto.decryptMetadataField
 import net.arkfile.app.crypto.deriveAccountKey
+import net.arkfile.app.crypto.authenticateSecurityKey
+import net.arkfile.app.crypto.registerSecurityKey
 import net.arkfile.app.crypto.scrub
 import net.arkfile.app.crypto.toBase64
 import net.arkfile.app.crypto.utf8
@@ -47,10 +49,16 @@ sealed class LoginResult {
         val username: String,
         val tempToken: String,
         val password: ByteArray,
-        val methods: List<String>,
+        val methods: List<MfaMethod>,
         val setup: Boolean,
     ) : LoginResult()
 }
+
+data class MfaMethod(
+    val type: String,
+    val credentialId: String = "",
+    val label: String = "",
+)
 
 private val rejectedCode = Regex("invalid totp code|invalid backup code", RegexOption.IGNORE_CASE)
 
@@ -91,7 +99,7 @@ class LoginService {
                 ?: throw IllegalStateException("Login response did not include a credential")
             val sessionId = step1.string("session_id")
                 ?: throw IllegalStateException("Login response did not include a session")
-            val authU = opaque.recoverCredentials(sec!!, base64ToBytes(credential), username)
+            val authU = opaque.recoverCredentials(sec, base64ToBytes(credential), username)
             sec = null
             val step2 = ArkfileHttp.unwrap(http.post(
                 "/api/opaque/login/finalize",
@@ -203,8 +211,66 @@ class LoginService {
         return TotpSetup(
             secret = body.string("secret").orEmpty(),
             manualEntry = body.string("manual_entry").orEmpty(),
+            qrCodeImage = body.string("qr_code_image").orEmpty(),
             backupCodes = codes,
         )
+    }
+
+    suspend fun beginSecurityKeySetup(pending: LoginResult.NeedTotp): SecurityKeyBegin {
+        val body = ArkfileHttp.unwrap(pending.http.post(
+            "/api/mfa/webauthn/register/begin",
+            buildJsonObject {},
+            bearer = pending.tempToken,
+        ))
+        val options = body["options"]?.jsonObject
+            ?: throw IllegalStateException("missing options in server response")
+        val codes = body["backup_codes"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+        return SecurityKeyBegin(
+            options = options,
+            credentialId = body.string("credential_id").orEmpty(),
+            backupCodes = codes,
+            resume = (body["resume"] as? JsonPrimitive)?.booleanOrNull == true,
+        )
+    }
+
+    suspend fun finishSecurityKeySetup(pending: LoginResult.NeedTotp, credential: JsonObject, label: String): SignedIn {
+        val body = ArkfileHttp.unwrap(pending.http.post(
+            "/api/mfa/webauthn/register/finish",
+            buildJsonObject {
+                put("credential", credential)
+                if (label.isNotBlank()) {
+                    put("label", JsonPrimitive(label))
+                }
+            },
+            bearer = pending.tempToken,
+        ))
+        return openSession(pending.http, pending.username, pending.password, body)
+    }
+
+    suspend fun finishSecurityKeyLogin(pending: LoginResult.NeedTotp, method: MfaMethod): SignedIn {
+        val begin = ArkfileHttp.unwrap(pending.http.post(
+            "/api/mfa/webauthn/auth/begin",
+            buildJsonObject {
+                if (method.credentialId.isNotEmpty()) {
+                    put("credential_id", JsonPrimitive(method.credentialId))
+                }
+            },
+            bearer = pending.tempToken,
+        ))
+        val options = begin["options"]?.jsonObject
+            ?: throw IllegalStateException("missing options in server response")
+        val credential = authenticateSecurityKey(options, pending.http.origin)
+        val body = ArkfileHttp.unwrap(pending.http.post(
+            "/api/mfa/webauthn/auth/finish",
+            buildJsonObject {
+                put("credential", credential)
+                if (method.credentialId.isNotEmpty()) {
+                    put("credential_id", JsonPrimitive(method.credentialId))
+                }
+            },
+            bearer = pending.tempToken,
+        ))
+        return openSession(pending.http, pending.username, pending.password, body)
     }
 
     suspend fun finishTotpSetup(pending: LoginResult.NeedTotp, code: String): SignedIn {
@@ -242,10 +308,17 @@ class LoginService {
         }
         val temp = body.string("temp_token")
             ?: throw IllegalStateException("Login did not return a session")
-        val methods = body["mfa_methods"] as? JsonArray
-        val methodNames = methods?.mapNotNull { (it as? JsonObject)?.string("type") }.orEmpty()
+        val methods = (body["mfa_methods"] as? JsonArray)?.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            val type = obj.string("type").orEmpty()
+            if (type.isEmpty()) {
+                null
+            } else {
+                MfaMethod(type, obj.string("credential_id").orEmpty(), obj.string("label").orEmpty())
+            }
+        }.orEmpty()
         val setup = (body["requires_mfa_setup"] as? JsonPrimitive)?.booleanOrNull == true
-        return LoginResult.NeedTotp(http, username, temp, password, methodNames, setup)
+        return LoginResult.NeedTotp(http, username, temp, password, methods, setup)
     }
 
     private suspend fun openSession(
@@ -352,5 +425,13 @@ class LoginService {
 data class TotpSetup(
     val secret: String,
     val manualEntry: String,
+    val qrCodeImage: String,
     val backupCodes: List<String>,
+)
+
+data class SecurityKeyBegin(
+    val options: JsonObject,
+    val credentialId: String,
+    val backupCodes: List<String>,
+    val resume: Boolean,
 )

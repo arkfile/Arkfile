@@ -93,8 +93,7 @@ JNI_HASH="$(sha256sum \
 STAMP="sodium=$VENDOR_C_LIBSODIUM_COMMIT opaque=$VENDOR_C_LIBOPAQUE_COMMIT oprf=$VENDOR_C_LIBOPRF_COMMIT argon2=$VENDOR_C_ARGON2_COMMIT sanitize=$SANITIZE jni=$JNI_HASH"
 if [ -f "$SO_PATH" ] && [ -f "$STAMP_PATH" ] && [ "$(cat "$STAMP_PATH")" = "$STAMP" ]; then
     echo "[OK] libarkfile_native is current: $SO_PATH"
-    exit 0
-fi
+else
 
 echo "[INFO] Staging vendored C sources under $STAGE"
 rm -rf "$STAGE"
@@ -160,3 +159,38 @@ fi
 cp -a "$BUILT" "$SO_PATH"
 printf '%s\n' "$STAMP" > "$STAMP_PATH"
 echo "[OK] Built $SO_PATH"
+fi
+
+if [ "$SANITIZE" -eq 0 ]; then
+    init_fido_paths
+    FIDO_SO="$TARGET_DIR/libarkfile_fido.so"
+    FIDO_STAMP_PATH="$TARGET_DIR/.fido-stamp"
+    if [ ! -f "$FIDO_LIB" ]; then
+        echo "[!] Vendored libfido2 is missing; security keys stay unavailable until scripts/setup/build-libfido2.sh has been run"
+    else
+        FIDO_HASH="$(sha256sum \
+            "$REPO_ROOT/clients/kotlin/native/fido/fido_jni.c" \
+            "$REPO_ROOT/clients/kotlin/native/fido/CMakeLists.txt" \
+            "$REPO_ROOT/clictap/fido_wrapper.c" \
+            "$REPO_ROOT/clictap/fido_wrapper.h" \
+            "$FIDO_LIB" | sha256sum | awk '{print $1}')"
+        if [ ! -f "$FIDO_SO" ] || [ ! -f "$FIDO_STAMP_PATH" ] || [ "$(cat "$FIDO_STAMP_PATH")" != "$FIDO_HASH" ]; then
+            echo "[INFO] Compiling libarkfile_fido"
+            cmake \
+                -S "$REPO_ROOT/clients/kotlin/native/fido" \
+                -B "$TARGET_DIR/fido-cmake" \
+                -DFIDO_PREFIX="$FIDO_PREFIX" \
+                -DJAVA_HOME="$JAVA_HOME" \
+                -DARKFILE_FIDO_WRAPPER="$REPO_ROOT/clictap/fido_wrapper.c"
+            cmake --build "$TARGET_DIR/fido-cmake" --parallel "$(nproc)"
+            FIDO_BUILT="$(find "$TARGET_DIR/fido-cmake" -name 'libarkfile_fido.so' -type f | head -n 1)"
+            if [ -z "$FIDO_BUILT" ]; then
+                echo "[X] libarkfile_fido.so was not produced"
+                exit 1
+            fi
+            cp -a "$FIDO_BUILT" "$FIDO_SO"
+            printf '%s\n' "$FIDO_HASH" > "$FIDO_STAMP_PATH"
+        fi
+        echo "[OK] Security key library: $FIDO_SO"
+    fi
+fi

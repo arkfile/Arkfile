@@ -1,5 +1,6 @@
 package net.arkfile.app.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,14 +29,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.Base64
+import javax.imageio.ImageIO
 import javax.swing.JFileChooser
 import javax.swing.SwingUtilities
 import kotlin.coroutines.resume
@@ -46,11 +52,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.arkfile.app.auth.LoginResult
 import net.arkfile.app.auth.LoginService
+import net.arkfile.app.auth.MfaMethod
+import net.arkfile.app.auth.SecurityKeyBegin
 import net.arkfile.app.auth.SignedIn
 import net.arkfile.app.auth.TotpSetup
 import net.arkfile.app.auth.VaultFile
+import net.arkfile.app.crypto.registerSecurityKey
 import net.arkfile.app.crypto.scrub
 import net.arkfile.app.crypto.utf8
+import net.arkfile.app.crypto.webAuthnLabelError
 import net.arkfile.app.crypto.validateCustomPassword
 import net.arkfile.app.crypto.validateSharePassword
 import net.arkfile.app.vault.CreatedShare
@@ -75,6 +85,8 @@ class AppModel {
     var session by mutableStateOf<SignedIn?>(null)
     var pending by mutableStateOf<LoginResult.NeedTotp?>(null)
     var setup by mutableStateOf<TotpSetup?>(null)
+    var keyEnrollment by mutableStateOf<SecurityKeyBegin?>(null)
+    var keyLabel by mutableStateOf("")
     var codesSaved by mutableStateOf(false)
     var useCustom by mutableStateOf(false)
     var customPassword by mutableStateOf("")
@@ -175,12 +187,91 @@ class AppModel {
             return
         }
         busy = true
-        status = "Preparing authenticator setup..."
+        status = "Preparing authenticator app setup..."
         error = null
         try {
             setup = withContext(Dispatchers.IO) { service.beginTotpSetup(current) }
             codesSaved = false
             screen = Screen.Setup
+            status = ""
+        } catch (err: Exception) {
+            error = err.userMessage()
+            status = ""
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun startSecurityKey() {
+        val current = pending ?: return
+        if (busy) {
+            return
+        }
+        busy = true
+        status = "Preparing security key enrollment..."
+        error = null
+        try {
+            keyEnrollment = withContext(Dispatchers.IO) { service.beginSecurityKeySetup(current) }
+            keyLabel = ""
+            codesSaved = false
+            screen = Screen.SecurityKey
+            status = ""
+        } catch (err: Exception) {
+            error = err.userMessage()
+            status = ""
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun enrollSecurityKey() {
+        val current = pending ?: return
+        val begun = keyEnrollment ?: return
+        val labelError = webAuthnLabelError(keyLabel)
+        if (labelError != null) {
+            error = labelError
+            return
+        }
+        if (busy) {
+            return
+        }
+        busy = true
+        error = null
+        status = "Touch your security key when prompted..."
+        val label = keyLabel.trim()
+        try {
+            val signedIn = withContext(Dispatchers.IO) {
+                val credential = registerSecurityKey(begun.options, current.http.origin)
+                service.finishSecurityKeySetup(current, credential, label)
+            }
+            pending = null
+            keyEnrollment = null
+            session = signedIn
+            screen = Screen.Vault
+            status = ""
+        } catch (err: Exception) {
+            error = err.userMessage()
+            status = ""
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun submitSecurityKey(method: MfaMethod) {
+        val current = pending ?: return
+        if (busy) {
+            return
+        }
+        busy = true
+        error = null
+        status = "Touch your security key when prompted..."
+        try {
+            val signedIn = withContext(Dispatchers.IO) {
+                service.finishSecurityKeyLogin(current, method)
+            }
+            pending = null
+            session = signedIn
+            screen = Screen.Vault
             status = ""
         } catch (err: Exception) {
             error = err.userMessage()
@@ -274,6 +365,7 @@ class AppModel {
         session = null
         pending = null
         setup = null
+        keyEnrollment = null
         screen = Screen.Login
         status = ""
         current?.accountKey?.scrub()
@@ -525,7 +617,7 @@ class AppModel {
     }
 }
 
-enum class Screen { Login, Totp, SetupPrompt, Setup, Vault, Locked, Receive }
+enum class Screen { Login, Totp, SetupPrompt, Setup, SecurityKey, Vault, Locked, Receive }
 
 @Composable
 fun ArkfileApp(model: AppModel) {
@@ -569,6 +661,7 @@ fun ArkfileApp(model: AppModel) {
                 Screen.Totp -> TotpPane(model, scope)
                 Screen.SetupPrompt -> SetupPromptPane(model, scope)
                 Screen.Setup -> SetupPane(model, scope)
+                Screen.SecurityKey -> SecurityKeyPane(model, scope)
                 Screen.Vault -> VaultPane(model, scope)
                 Screen.Locked -> LockedPane(model, scope)
                 Screen.Receive -> ReceivePane(model, scope)
@@ -625,36 +718,75 @@ private fun LoginPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
 @Composable
 private fun TotpPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
     val methods = model.pending?.methods.orEmpty()
-    val webauthnOnly = methods.isNotEmpty() && methods.none { it == "totp" }
+    val hasTotp = methods.any { it.type == "totp" }
+    val keys = methods.filter { it.type == "webauthn" }
     Text(
-        if (webauthnOnly) {
-            "This account uses a hardware security key. This app cannot use security keys. Enter a backup code, or add an authenticator on the website or with arkfile-client."
+        if (hasTotp) {
+            "Enter the 6-digit code from your authenticator app."
         } else {
-            "Enter the 6-digit authenticator code."
+            "Choose Second Factor"
         },
         color = Foam1,
     )
-    var backup by remember { mutableStateOf(webauthnOnly) }
-    OutlinedTextField(
-        value = model.code,
-        onValueChange = { model.noteActivity(); model.code = it },
-        label = { Text(if (backup) "Backup code" else "Authenticator code") },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        enabled = !model.busy,
-    )
-    Button(
-        onClick = { scope.launch { model.submitTotp(backup) } },
-        enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-    ) { Text(if (backup) "Use backup code" else "Verify") }
-    if (!webauthnOnly) {
-        OutlinedButton(
-            onClick = { backup = !backup },
+    if (!hasTotp && keys.isNotEmpty()) {
+        Text("Select how you want to complete sign-in.", color = Foam2)
+    }
+    var backup by remember { mutableStateOf(false) }
+    if (hasTotp && !backup) {
+        OutlinedTextField(
+            value = model.code,
+            onValueChange = { model.noteActivity(); model.code = it },
+            label = { Text("Authenticator code") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = !model.busy,
+        )
+        Button(
+            onClick = { scope.launch { model.submitTotp(false) } },
             enabled = !model.busy,
             modifier = Modifier.fillMaxWidth().height(36.dp),
-        ) { Text(if (backup) "Use authenticator code" else "Use a backup code", color = Foam1) }
+            colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
+        ) { Text("Verify") }
+    }
+    if (backup) {
+        OutlinedTextField(
+            value = model.code,
+            onValueChange = { model.noteActivity(); model.code = it },
+            label = { Text("Backup code") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = !model.busy,
+        )
+        Button(
+            onClick = { scope.launch { model.submitTotp(true) } },
+            enabled = !model.busy,
+            modifier = Modifier.fillMaxWidth().height(36.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
+        ) { Text("Use backup code") }
+    }
+    if (!backup) {
+        keys.forEach { method ->
+            val label = if (method.label.isNotEmpty()) "Security key: ${method.label}" else "Security key"
+            OutlinedButton(
+                onClick = { scope.launch { model.submitSecurityKey(method) } },
+                enabled = !model.busy,
+                modifier = Modifier.fillMaxWidth().height(36.dp),
+            ) { Text(label, color = Foam1) }
+        }
+    }
+    OutlinedButton(
+        onClick = { backup = !backup; model.code = "" },
+        enabled = !model.busy,
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+    ) {
+        Text(
+            when {
+                backup && hasTotp -> "Back to authenticator code"
+                backup -> "Back to security key"
+                else -> "Use a backup code"
+            },
+            color = Foam1,
+        )
     }
     OutlinedButton(
         onClick = { scope.launch { model.logout() } },
@@ -665,16 +797,31 @@ private fun TotpPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
 
 @Composable
 private fun SetupPromptPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    Text("Choose Second Factor", color = Salt)
     Text(
-        "This account still needs an authenticator. Setup shows a secret and backup codes once. Save the codes before confirming the authenticator.",
-        color = Foam1,
+        "Two-factor authentication is required. Pick your first method now.",
+        color = Foam2,
     )
-    Button(
+    OutlinedButton(
         onClick = { scope.launch { model.startSetup() } },
         enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-    ) { Text("Set up authenticator") }
+        modifier = Modifier.fillMaxWidth().height(64.dp),
+    ) {
+        Column {
+            Text("Authenticator app (TOTP)", color = Salt)
+            Text("A 6-digit code from an authenticator app.", color = Foam2, fontSize = 13.sp)
+        }
+    }
+    OutlinedButton(
+        onClick = { scope.launch { model.startSecurityKey() } },
+        enabled = !model.busy,
+        modifier = Modifier.fillMaxWidth().height(64.dp),
+    ) {
+        Column {
+            Text("Security key (WebAuthn)", color = Salt)
+            Text("USB or NFC hardware key (YubiKey, Nitrokey, etc.).", color = Foam2, fontSize = 13.sp)
+        }
+    }
     OutlinedButton(
         onClick = { scope.launch { model.logout() } },
         enabled = !model.busy,
@@ -685,13 +832,49 @@ private fun SetupPromptPane(model: AppModel, scope: kotlinx.coroutines.Coroutine
 @Composable
 private fun SetupPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
     val setup = model.setup
-    Text("Authenticator secret", color = Foam2)
-    Text(setup?.manualEntry?.ifEmpty { setup.secret }.orEmpty(), color = Salt, fontFamily = FontFamily.Monospace)
-    Text("Backup codes", color = Foam2)
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        setup?.backupCodes?.forEach { code ->
-            Text(code, color = Salt, fontFamily = FontFamily.Monospace)
+    val manual = setup?.manualEntry?.ifEmpty { setup.secret }.orEmpty()
+    var copied by remember { mutableStateOf(false) }
+    Text("Setup Two-Factor Authentication", color = Salt)
+    Text("Two-factor authentication adds an extra layer of security to your account.", color = Foam2)
+    Text("Step 1: Scan QR Code", color = Foam1)
+    val qr = qrBitmap(setup?.qrCodeImage.orEmpty())
+    if (qr != null) {
+        Image(bitmap = qr, contentDescription = "TOTP QR Code", modifier = Modifier.height(200.dp))
+    } else {
+        Text("QR code unavailable. Please use manual entry below.", color = Coral)
+    }
+    Text("Scan this QR code with your authenticator app.", color = Foam2)
+    Text("Step 2: Manual Entry (Alternative)", color = Foam1)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(manual, color = Salt, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+        OutlinedButton(
+            onClick = {
+                if (manual.isNotEmpty()) {
+                    copyText(manual)
+                    copied = true
+                    scope.launch {
+                        delay(2000)
+                        copied = false
+                    }
+                }
+            },
+            enabled = manual.isNotEmpty() && !model.busy,
+        ) { Text(if (copied) "Copied" else "Copy", color = Foam1) }
+    }
+    Text("If you cannot scan the QR code, enter this code manually in your authenticator app.", color = Foam2)
+    if (!setup?.backupCodes.isNullOrEmpty()) {
+        Text("[!] Important: Save these backup codes in a secure location.", color = Phosphor)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            setup.backupCodes.forEach { code ->
+                Text(code, color = Salt, fontFamily = FontFamily.Monospace)
+            }
         }
+        Text("Use these codes if you lose access to your authenticator app. Each code can only be used once.", color = Phosphor)
+        OutlinedButton(
+            onClick = { scope.launch { saveBackupCodes(setup.backupCodes) } },
+            enabled = !model.busy,
+            modifier = Modifier.fillMaxWidth().height(36.dp),
+        ) { Text("Download Backup Codes", color = Foam1) }
     }
     Button(
         onClick = { model.codesSaved = true },
@@ -699,6 +882,7 @@ private fun SetupPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
         modifier = Modifier.fillMaxWidth().height(36.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Current1, contentColor = Salt),
     ) { Text(if (model.codesSaved) "Codes saved" else "I Have Saved These Codes") }
+    Text("Step 3: Verify Setup", color = Foam1)
     OutlinedTextField(
         value = model.code,
         onValueChange = { model.noteActivity(); model.code = it },
@@ -707,12 +891,54 @@ private fun SetupPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
         singleLine = true,
         enabled = model.codesSaved && !model.busy,
     )
+    Text("Enter the 6-digit code from your authenticator app to complete registration.", color = Foam2)
     Button(
         onClick = { scope.launch { model.finishSetup() } },
         enabled = model.codesSaved && !model.busy,
         modifier = Modifier.fillMaxWidth().height(36.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-    ) { Text("Confirm authenticator") }
+    ) { Text("Complete Registration") }
+}
+
+@Composable
+private fun SecurityKeyPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    val begun = model.keyEnrollment
+    Text("Setup Security Key", color = Salt)
+    Text("Insert or tap your security key, then confirm enrollment.", color = Foam2)
+    if (begun?.backupCodes?.isNotEmpty() == true) {
+        Text("[!] Important: Save these backup codes in a secure location.", color = Phosphor)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            begun.backupCodes.forEach { code ->
+                Text(code, color = Salt, fontFamily = FontFamily.Monospace)
+            }
+        }
+        OutlinedButton(
+            onClick = { scope.launch { saveBackupCodes(begun.backupCodes) } },
+            enabled = !model.busy,
+            modifier = Modifier.fillMaxWidth().height(36.dp),
+        ) { Text("Download Backup Codes", color = Foam1) }
+    } else if (begun?.resume == true) {
+        Text("Backup codes were shown earlier in this session. Check your saved copy.", color = Foam2)
+    }
+    OutlinedTextField(
+        value = model.keyLabel,
+        onValueChange = { model.noteActivity(); model.keyLabel = it },
+        label = { Text("Private key label (optional, ASCII, max 64)") },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        enabled = !model.busy,
+    )
+    Button(
+        onClick = { scope.launch { model.enrollSecurityKey() } },
+        enabled = !model.busy,
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
+    ) { Text("Register Security Key") }
+    OutlinedButton(
+        onClick = { scope.launch { model.logout() } },
+        enabled = !model.busy,
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+    ) { Text("Cancel", color = Foam1) }
 }
 
 @Composable
@@ -993,6 +1219,56 @@ private fun HostWarningDialog(model: AppModel, scope: kotlinx.coroutines.Corouti
 
 private fun copyText(value: String) {
     Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(value), null)
+}
+
+private fun qrBitmap(dataUri: String): androidx.compose.ui.graphics.ImageBitmap? {
+    val encoded = dataUri.substringAfter("base64,", "")
+    if (encoded.isEmpty()) {
+        return null
+    }
+    return try {
+        val image = ImageIO.read(ByteArrayInputStream(Base64.getDecoder().decode(encoded))) ?: return null
+        image.toComposeImageBitmap()
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private suspend fun saveBackupCodes(codes: List<String>) {
+    if (codes.isEmpty()) {
+        return
+    }
+    val dest = chooseSaveFile("arkfile-backup-codes.txt") ?: return
+    val content = buildString {
+        appendLine("ARKFILE MFA BACKUP CODES")
+        appendLine("------------------------")
+        appendLine()
+        appendLine("Store these codes in a secure location.")
+        appendLine("Each code can only be used once.")
+        appendLine()
+        appendLine("Generated: ${java.time.Instant.now()}")
+        appendLine()
+        codes.forEachIndexed { index, code ->
+            appendLine("${index + 1}. $code")
+        }
+        appendLine()
+        appendLine("[!] WARNING: Keep these codes secret!")
+    }
+    withContext(Dispatchers.IO) {
+        dest.writeText(content)
+    }
+}
+
+private suspend fun chooseSaveFile(suggested: String): File? = suspendCancellableCoroutine { cont ->
+    SwingUtilities.invokeLater {
+        val chooser = JFileChooser()
+        chooser.selectedFile = File(suggested)
+        val result = chooser.showSaveDialog(null)
+        val chosen = if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+        if (cont.isActive) {
+            cont.resume(chosen)
+        }
+    }
 }
 
 private suspend fun chooseFile(directories: Boolean): File? = suspendCancellableCoroutine { cont ->

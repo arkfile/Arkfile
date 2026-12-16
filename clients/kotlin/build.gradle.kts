@@ -9,10 +9,12 @@ plugins {
 val repoRoot = rootProject.projectDir.resolve("../..").canonicalFile
 val kotlinBuildDir = File(System.getenv("ARKFILE_KOTLIN_BUILD_DIR") ?: "/tmp/arkfile-kotlin-build")
 val linuxNativeSo = kotlinBuildDir.resolve("native/linux-x86_64/libarkfile_native.so")
+val linuxFidoSo = kotlinBuildDir.resolve("native/linux-x86_64/libarkfile_fido.so")
 val sanitizeNativeSo = kotlinBuildDir.resolve("native/linux-x86_64-san/libarkfile_native.so")
 
 extra["repoRoot"] = repoRoot
 extra["linuxNativeSo"] = linuxNativeSo
+extra["linuxFidoSo"] = linuxFidoSo
 extra["sanitizeNativeSo"] = sanitizeNativeSo
 
 tasks.register<Exec>("buildLinuxNative") {

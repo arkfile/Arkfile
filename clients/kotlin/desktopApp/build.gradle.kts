@@ -30,6 +30,7 @@ compose.desktop {
 }
 
 val linuxNativeSo = rootProject.extra["linuxNativeSo"] as File
+val linuxFidoSo = rootProject.extra["linuxFidoSo"] as File
 
 afterEvaluate {
     tasks.named<JavaExec>("run") {
@@ -40,5 +41,6 @@ afterEvaluate {
         setExecutable(launcher.get().executablePath.asFile.absolutePath)
         dependsOn(rootProject.tasks.named("buildLinuxNative"))
         systemProperty("arkfile.native.path", linuxNativeSo.absolutePath)
+        systemProperty("arkfile.fido.path", linuxFidoSo.absolutePath)
     }
 }
