@@ -5,6 +5,8 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
 
+const val OWNER_ENVELOPE_PREFIX_BYTES = 3
+
 fun randomBytes(size: Int): ByteArray = ByteArray(size).also { SecureRandom().nextBytes(it) }
 
 fun newFileId(): String = UUID.randomUUID().toString()
@@ -17,7 +19,7 @@ fun chunkCountFor(plaintextSize: Long, chunkSize: Long): Long {
 }
 
 fun totalEncryptedSize(plaintextSize: Long, chunkSize: Long = CryptoFloors.chunking.plaintextChunkSizeBytes.toLong()): Long {
-    val overhead = 28L
+    val overhead = CryptoFloors.chunking.aes.overheadBytes.toLong()
     if (plaintextSize <= 0L) {
         return overhead
     }
@@ -31,7 +33,7 @@ fun totalEncryptedSize(plaintextSize: Long, chunkSize: Long = CryptoFloors.chunk
 }
 
 fun plaintextLength(sizeBytes: Long, chunkCount: Long): Long {
-    val plain = sizeBytes - 28L * chunkCount
+    val plain = sizeBytes - CryptoFloors.chunking.aes.overheadBytes.toLong() * chunkCount
     return if (plain < 0L) 0L else plain
 }
 
@@ -46,12 +48,12 @@ fun ownerEnvelopeHeader(passwordType: String, salt: ByteArray): ByteArray {
     header[0] = CryptoFloors.chunking.envelopeVersion.toByte()
     header[1] = keyType.toByte()
     header[2] = CryptoFloors.chunking.kdfProfile.toByte()
-    salt.copyInto(header, destinationOffset = 3)
+    salt.copyInto(header, destinationOffset = OWNER_ENVELOPE_PREFIX_BYTES)
     return header
 }
 
 fun passwordTypeOfHeader(header: ByteArray): String {
-    require(header.size >= 3) { "envelope header" }
+    require(header.size >= OWNER_ENVELOPE_PREFIX_BYTES) { "envelope header" }
     return when (header[1].toInt() and 0xff) {
         CryptoFloors.chunking.accountKeyType -> "account"
         CryptoFloors.chunking.customKeyType -> "custom"
@@ -61,8 +63,8 @@ fun passwordTypeOfHeader(header: ByteArray): String {
 
 fun saltOfHeader(header: ByteArray): ByteArray {
     val saltSize = CryptoFloors.chunking.saltSizeBytes
-    require(header.size >= 3 + saltSize) { "envelope header" }
-    return header.copyOfRange(3, 3 + saltSize)
+    require(header.size >= OWNER_ENVELOPE_PREFIX_BYTES + saltSize) { "envelope header" }
+    return header.copyOfRange(OWNER_ENVELOPE_PREFIX_BYTES, OWNER_ENVELOPE_PREFIX_BYTES + saltSize)
 }
 
 fun wrapFek(fek: ByteArray, kek: ByteArray, salt: ByteArray, passwordType: String, fileId: String): String {
@@ -75,8 +77,9 @@ fun wrapFek(fek: ByteArray, kek: ByteArray, salt: ByteArray, passwordType: Strin
 fun encryptMetadataField(plaintext: String, key: ByteArray, fileId: String, field: String, owner: String): Pair<String, String> {
     val aad = buildMetadataFieldAad(fileId, field, owner)
     val blob = AesGcm.encryptPrefixed(key, plaintext.utf8(), aad)
-    val nonce = blob.copyOfRange(0, 12)
-    val body = blob.copyOfRange(12, blob.size)
+    val nonceSize = CryptoFloors.chunking.aes.nonceSizeBytes
+    val nonce = blob.copyOfRange(0, nonceSize)
+    val body = blob.copyOfRange(nonceSize, blob.size)
     return body.toBase64() to nonce.toBase64()
 }
 

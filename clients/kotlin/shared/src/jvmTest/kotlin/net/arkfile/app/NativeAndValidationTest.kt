@@ -139,7 +139,7 @@ class ValidationTest {
     @Test
     fun floorsRejectDowngradesAndWidenedSpecials() {
         val clamped = CryptoFloors.resolveArgon2(
-            net.arkfile.app.crypto.Argon2Params(1, 1, 1, 16),
+            net.arkfile.app.crypto.Argon2Params(1, 1, 1, 16, CryptoFloors.argon2.variant),
         )
         assertEquals(CryptoFloors.argon2.memoryCostKiB, clamped.memoryCostKiB)
         assertEquals(CryptoFloors.argon2.timeCost, clamped.timeCost)

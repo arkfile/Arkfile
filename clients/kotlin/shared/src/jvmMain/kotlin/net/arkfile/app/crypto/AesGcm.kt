@@ -6,10 +6,8 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 object AesGcm {
-    private const val TAG_BITS = 128
-
     fun encryptPrefixed(key: ByteArray, plaintext: ByteArray, aad: ByteArray?): ByteArray {
-        val nonce = ByteArray(12)
+        val nonce = ByteArray(CryptoFloors.chunking.aes.nonceSizeBytes)
         SecureRandom().nextBytes(nonce)
         val body = encrypt(key, nonce, plaintext, aad)
         return nonce + body
@@ -26,17 +24,19 @@ object AesGcm {
     }
 
     fun decryptPrefixed(key: ByteArray, nonceAndCiphertext: ByteArray, aad: ByteArray?): ByteArray {
-        require(nonceAndCiphertext.size > 12 + 16) { "ciphertext is too short" }
-        val nonce = nonceAndCiphertext.copyOfRange(0, 12)
-        val body = nonceAndCiphertext.copyOfRange(12, nonceAndCiphertext.size)
+        val aes = CryptoFloors.chunking.aes
+        require(nonceAndCiphertext.size > aes.overheadBytes) { "ciphertext is too short" }
+        val nonce = nonceAndCiphertext.copyOfRange(0, aes.nonceSizeBytes)
+        val body = nonceAndCiphertext.copyOfRange(aes.nonceSizeBytes, nonceAndCiphertext.size)
         return decrypt(key, nonce, body, aad)
     }
 
     private fun cipher(mode: Int, key: ByteArray, nonce: ByteArray, aad: ByteArray?): Cipher {
-        require(key.size == 32) { "AES-256 key must be 32 bytes" }
-        require(nonce.size == 12) { "AES-GCM nonce must be 12 bytes" }
+        val aes = CryptoFloors.chunking.aes
+        require(key.size == aes.keySizeBytes) { "AES key must be ${aes.keySizeBytes} bytes" }
+        require(nonce.size == aes.nonceSizeBytes) { "AES-GCM nonce must be ${aes.nonceSizeBytes} bytes" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, nonce))
+        cipher.init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(aes.tagBits, nonce))
         if (aad != null) {
             cipher.updateAAD(aad)
         }

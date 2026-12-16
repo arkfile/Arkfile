@@ -4,6 +4,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import net.arkfile.app.crypto.CryptoFloors
 import net.arkfile.app.crypto.chunkCountFor
 import net.arkfile.app.crypto.decryptChunk
 import net.arkfile.app.crypto.encryptChunk
@@ -18,17 +19,18 @@ import net.arkfile.app.vault.parseShareTarget
 class TransferTest {
     @Test
     fun encryptedSizeMatchesChunkLayout() {
-        val chunk = 16L * 1024L * 1024L
-        assertEquals(29L, totalEncryptedSize(1L, chunk))
-        assertEquals(chunk + 28L, totalEncryptedSize(chunk, chunk))
-        assertEquals(chunk + 28L + 1L + 28L, totalEncryptedSize(chunk + 1L, chunk))
+        val chunk = CryptoFloors.chunking.plaintextChunkSizeBytes.toLong()
+        val overhead = CryptoFloors.chunking.aes.overheadBytes.toLong()
+        assertEquals(1L + overhead, totalEncryptedSize(1L, chunk))
+        assertEquals(chunk + overhead, totalEncryptedSize(chunk, chunk))
+        assertEquals(chunk + overhead + 1L + overhead, totalEncryptedSize(chunk + 1L, chunk))
         assertEquals(2L, chunkCountFor(chunk + 1L, chunk))
         assertEquals(1L, chunkCountFor(chunk, chunk))
     }
 
     @Test
     fun chunkRoundTripBindsFileAndIndex() {
-        val fek = randomBytes(32)
+        val fek = randomBytes(CryptoFloors.chunking.aes.keySizeBytes)
         val plain = "arkfile-chunk".toByteArray()
         val encrypted = encryptChunk(plain, fek, "file-1", 0, 2)
         assertEquals("arkfile-chunk", decryptChunk(encrypted, fek, "file-1", 0, 2).decodeToString())

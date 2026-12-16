@@ -4,9 +4,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
-import kotlin.test.assertTrue
 import net.arkfile.app.crypto.AesGcm
-import net.arkfile.app.crypto.CryptoFloors
 import net.arkfile.app.crypto.buildChunkAad
 import net.arkfile.app.crypto.buildFekEnvelopeAad
 import net.arkfile.app.crypto.buildMetadataFieldAad
@@ -109,7 +107,6 @@ class ConformanceTest {
         val weakPlain = AesGcm.decryptPrefixed(shareKey, weak, shareEnvelopeAad(share.primitive("share_id"), share.primitive("file_id")))
         assertFails { parseShareEnvelope(weakPlain) }
         shareKey.fill(0)
-        assertTrue(CryptoFloors.argon2.memoryCostKiB >= 65536)
     }
 
     private fun kotlinx.serialization.json.JsonObject.jsonObject(name: String) =

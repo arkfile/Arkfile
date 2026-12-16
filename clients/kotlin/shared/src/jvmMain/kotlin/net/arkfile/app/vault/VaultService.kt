@@ -84,12 +84,12 @@ class VaultService(
         var lastConflict: ApiException? = null
         while (attempt < 3) {
             val fileId = newFileId()
-            val fek = randomBytes(32)
+            val fek = randomBytes(CryptoFloors.chunking.aes.keySizeBytes)
             val passwordType = if (customPassword == null) "account" else "custom"
             val salt = if (customPassword == null) {
                 accountSalt(http)
             } else {
-                randomBytes(32)
+                randomBytes(CryptoFloors.chunking.saltSizeBytes)
             }
             val kek = if (customPassword == null) {
                 accountKey.copyOf()
@@ -250,7 +250,7 @@ class VaultService(
             header.scrub()
         }
         val sharePasswordBytes = sharePassword.utf8()
-        val salt = randomBytes(32)
+        val salt = randomBytes(CryptoFloors.chunking.saltSizeBytes)
         val shareKey = try {
             deriveShareKey(sharePasswordBytes, salt)
         } finally {
@@ -269,7 +269,7 @@ class VaultService(
                 put("size_bytes", JsonPrimitive(size))
                 put("sha256", JsonPrimitive(sha))
                 put("kdf_params", buildJsonObject {
-                    put("algorithm", JsonPrimitive("argon2id"))
+                    put("algorithm", JsonPrimitive(CryptoFloors.argon2.shareAlgorithm))
                     put("m_kib", JsonPrimitive(CryptoFloors.argon2.memoryCostKiB))
                     put("t", JsonPrimitive(CryptoFloors.argon2.timeCost))
                     put("p", JsonPrimitive(CryptoFloors.argon2.parallelism))
@@ -278,7 +278,7 @@ class VaultService(
             }.toString().utf8()
             validateShareKdf(
                 net.arkfile.app.crypto.ShareKdfParams(
-                    "argon2id",
+                    CryptoFloors.argon2.shareAlgorithm,
                     CryptoFloors.argon2.memoryCostKiB,
                     CryptoFloors.argon2.timeCost,
                     CryptoFloors.argon2.parallelism,

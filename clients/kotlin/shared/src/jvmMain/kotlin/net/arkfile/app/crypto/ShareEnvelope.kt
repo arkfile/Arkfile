@@ -25,8 +25,9 @@ data class ShareEnvelopePlaintext(
 
 fun validateShareKdf(params: ShareKdfParams) {
     val floor = CryptoFloors.argon2
-    if (params.algorithm != "argon2id") {
-        throw IllegalArgumentException("Unsupported KDF algorithm: ${params.algorithm} (expected argon2id)")
+    val algorithm = CryptoFloors.argon2.shareAlgorithm
+    if (params.algorithm != algorithm) {
+        throw IllegalArgumentException("Unsupported KDF algorithm: ${params.algorithm} (expected $algorithm)")
     }
     if (params.memoryKiB < floor.memoryCostKiB) {
         throw IllegalArgumentException("KDF memory parameter below system floor: ${params.memoryKiB} < ${floor.memoryCostKiB}")
@@ -77,10 +78,11 @@ fun decryptMetadataField(key: ByteArray, nonce: ByteArray, ciphertextAndTag: Byt
 
 fun decryptOwnerFek(accountKey: ByteArray, envelope: ByteArray, fileId: String): ByteArray {
     val headerLen = CryptoFloors.chunking.headerSizeBytes
-    require(envelope.size == headerLen + 12 + 32 + 16) { "owner envelope length" }
+    val aes = CryptoFloors.chunking.aes
+    require(envelope.size == headerLen + aes.nonceSizeBytes + aes.keySizeBytes + aes.tagSizeBytes) { "owner envelope length" }
     val header = envelope.copyOfRange(0, headerLen)
-    val nonce = envelope.copyOfRange(headerLen, headerLen + 12)
-    val body = envelope.copyOfRange(headerLen + 12, envelope.size)
+    val nonce = envelope.copyOfRange(headerLen, headerLen + aes.nonceSizeBytes)
+    val body = envelope.copyOfRange(headerLen + aes.nonceSizeBytes, envelope.size)
     val aad = buildFekEnvelopeAad(fileId, header)
     return AesGcm.decrypt(accountKey, nonce, body, aad)
 }
