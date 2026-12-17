@@ -1768,42 +1768,56 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
             letterSpacing = 2.2.sp,
             modifier = Modifier.padding(top = 8.dp, bottom = 22.dp),
         )
-        Row(
-            modifier = Modifier.width(400.dp),
-            horizontalArrangement = Arrangement.spacedBy(15.dp),
+        Column(
+            modifier = Modifier.width(400.dp).padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Button(
-                onClick = {
-                    model.registering = true
-                    model.error = null
-                    model.screen = Screen.Login
-                },
-                enabled = !model.busy,
-                modifier = Modifier.weight(1f).height(48.dp),
-                shape = RoundedCornerShape(6.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-            ) { Text("Register", fontWeight = FontWeight.Bold) }
-            OutlinedButton(
-                onClick = {
-                    model.registering = false
-                    model.error = null
-                    model.screen = Screen.Login
-                },
-                enabled = !model.busy,
-                modifier = Modifier.weight(1f).height(48.dp),
-                shape = RoundedCornerShape(6.dp),
-                border = BorderStroke(2.dp, Current2),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Foam1),
-            ) { Text("Login", fontWeight = FontWeight.SemiBold) }
+            Row(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
+                Button(
+                    onClick = {
+                        model.registering = true
+                        model.error = null
+                        model.screen = Screen.Login
+                    },
+                    enabled = !model.busy,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
+                ) { Text("Register", fontWeight = FontWeight.Bold, maxLines = 1) }
+                OutlinedButton(
+                    onClick = {
+                        model.registering = false
+                        model.error = null
+                        model.screen = Screen.Login
+                    },
+                    enabled = !model.busy,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(2.dp, Current2),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Foam1),
+                ) { Text("Login", fontWeight = FontWeight.SemiBold, maxLines = 1) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
+                Button(
+                    onClick = { model.screen = Screen.Receive },
+                    enabled = !model.busy,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Current2, contentColor = Depth1),
+                ) { Text("Open a shared file", color = Depth1, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1) }
+                Button(
+                    onClick = { scope.launch { model.verifyLocalFile() } },
+                    enabled = !model.busy,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Phosphor, contentColor = Depth1),
+                ) { Text("Verify a local file", color = Depth1, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1) }
+            }
         }
-        TextButton(
-            onClick = { model.screen = Screen.Receive },
-            enabled = !model.busy,
-        ) { Text("Open a shared file", color = Foam2) }
-        TextButton(
-            onClick = { scope.launch { model.verifyLocalFile() } },
-            enabled = !model.busy,
-        ) { Text("Verify a local file", color = Foam2) }
         if (model.status.isNotEmpty()) {
             Text(model.status, color = Phosphor, modifier = Modifier.padding(bottom = 8.dp))
         }
