@@ -15,8 +15,11 @@ import net.arkfile.app.crypto.base64ToBytes
 import net.arkfile.app.crypto.chunkCountFor
 import net.arkfile.app.crypto.decryptChunk
 import net.arkfile.app.crypto.decryptMetadataField
+import net.arkfile.app.crypto.ActiveCrypto
 import net.arkfile.app.crypto.deriveCustomKey
 import net.arkfile.app.crypto.deriveShareKey
+import net.arkfile.app.crypto.privateCopy
+import net.arkfile.app.crypto.streamUnlessFailed
 import net.arkfile.app.crypto.encryptChunk
 import net.arkfile.app.crypto.encryptMetadataField
 import net.arkfile.app.crypto.hashDownloadToken
@@ -79,7 +82,25 @@ class VaultService(
         if (length <= 0L) {
             throw IllegalArgumentException("Empty files are not uploaded")
         }
-        val chunkSize = CryptoFloors.chunking.plaintextChunkSizeBytes.toLong()
+        val account = accountKey.privateCopy()
+        val chunkSize = ActiveCrypto.chunkBytes.toLong()
+        try {
+        uploadWithKey(file, account, length, chunkSize, customPassword, hint, onStatus, stop)
+        } finally {
+            account.scrub()
+        }
+    }
+
+    private suspend fun uploadWithKey(
+        file: File,
+        accountKey: ByteArray,
+        length: Long,
+        chunkSize: Long,
+        customPassword: ByteArray?,
+        hint: String?,
+        onStatus: suspend (String) -> Unit,
+        stop: () -> Boolean,
+    ) {
         if (stop()) {
             throw TransferStopped()
         }
@@ -170,6 +191,21 @@ class VaultService(
         customPassword: ByteArray?,
         onStatus: suspend (String) -> Unit,
     ) {
+        val account = accountKey.privateCopy()
+        try {
+            downloadWithKey(fileId, directory, account, customPassword, onStatus)
+        } finally {
+            account.scrub()
+        }
+    }
+
+    private suspend fun downloadWithKey(
+        fileId: String,
+        directory: File,
+        accountKey: ByteArray,
+        customPassword: ByteArray?,
+        onStatus: suspend (String) -> Unit,
+    ) {
         val meta = fileMeta(fileId)
         val header = base64ToBytes(meta.string("encrypted_fek").orEmpty())
         val headerBytes = header.copyOfRange(0, CryptoFloors.chunking.headerSizeBytes)
@@ -192,8 +228,8 @@ class VaultService(
             val expected = decryptField(meta, "encrypted_sha256sum", "sha256sum_nonce", AAD_FIELD_SHA256, accountKey, fileId)
             val chunks = meta.longValue("chunk_count") ?: meta.longValue("total_chunks") ?: 1L
             val dest = reserveDownloadName(directory, name)
-            val digest = MessageDigest.getInstance("SHA-256")
-            dest.outputStream().use { out ->
+            dest.streamUnlessFailed { out ->
+                val digest = MessageDigest.getInstance("SHA-256")
                 for (index in 0 until chunks) {
                     onStatus("Downloading chunk ${index + 1} of $chunks...")
                     http.refreshIfExpiring()
@@ -206,15 +242,21 @@ class VaultService(
                     digest.update(plain)
                     plain.scrub()
                 }
-            }
-            val actual = digest.digest().toHex()
-            if (expected != null && !actual.equals(expected, ignoreCase = true)) {
-                dest.delete()
-                throw IllegalStateException("The downloaded file does not match its stored SHA-256")
+                val actual = digest.digest().toHex()
+                if (expected != null && !actual.equals(expected, ignoreCase = true)) {
+                    throw IllegalStateException("The downloaded file does not match its stored SHA-256")
+                }
             }
         } finally {
             fek.scrub()
         }
+    }
+
+    suspend fun accountKeyUnlocks(fileId: String, accountKey: ByteArray): Boolean {
+        val meta = fileMeta(fileId)
+        decryptField(meta, "encrypted_filename", "filename_nonce", AAD_FIELD_FILENAME, accountKey, fileId)
+            ?: throw IllegalArgumentException("The file is missing its encrypted name")
+        return true
     }
 
     suspend fun sha256Of(file: File): String {
@@ -238,6 +280,21 @@ class VaultService(
     }
 
     suspend fun changeTags(
+        fileId: String,
+        accountKey: ByteArray,
+        tags: List<String>,
+        revision: Long,
+        op: (List<String>) -> List<String>,
+    ): Pair<List<String>, Long> {
+        val key = accountKey.privateCopy()
+        try {
+            return changeTagsWithKey(fileId, key, tags, revision, op)
+        } finally {
+            key.scrub()
+        }
+    }
+
+    private suspend fun changeTagsWithKey(
         fileId: String,
         accountKey: ByteArray,
         tags: List<String>,
@@ -275,8 +332,13 @@ class VaultService(
     }
 
     suspend fun hint(fileId: String, accountKey: ByteArray): String? {
-        val meta = fileMeta(fileId)
-        return decryptField(meta, "encrypted_password_hint", "password_hint_nonce", AAD_FIELD_PASSWORD_HINT, accountKey, fileId)
+        val key = accountKey.privateCopy()
+        try {
+            val meta = fileMeta(fileId)
+            return decryptField(meta, "encrypted_password_hint", "password_hint_nonce", AAD_FIELD_PASSWORD_HINT, key, fileId)
+        } finally {
+            key.scrub()
+        }
     }
 
     suspend fun passwordType(fileId: String): String {
@@ -284,6 +346,23 @@ class VaultService(
     }
 
     suspend fun createShare(
+        fileId: String,
+        sharePassword: String,
+        accountKey: ByteArray,
+        customPassword: ByteArray?,
+        expiresAfterMinutes: Int?,
+        maxAccesses: Int?,
+        onStatus: suspend (String) -> Unit,
+    ): CreatedShare {
+        val account = accountKey.privateCopy()
+        try {
+            return createShareWithKey(fileId, sharePassword, account, customPassword, expiresAfterMinutes, maxAccesses, onStatus)
+        } finally {
+            account.scrub()
+        }
+    }
+
+    private suspend fun createShareWithKey(
         fileId: String,
         sharePassword: String,
         accountKey: ByteArray,
@@ -310,8 +389,9 @@ class VaultService(
         }
         val sharePasswordBytes = sharePassword.utf8()
         val salt = randomBytes(CryptoFloors.chunking.saltSizeBytes)
-        val shareKey = try {
-            deriveShareKey(sharePasswordBytes, salt)
+            val shareParams = ActiveCrypto.argon2
+            val shareKey = try {
+            deriveShareKey(sharePasswordBytes, salt, shareParams)
         } finally {
             sharePasswordBytes.scrub()
         }
@@ -328,20 +408,20 @@ class VaultService(
                 put("size_bytes", JsonPrimitive(size))
                 put("sha256", JsonPrimitive(sha))
                 put("kdf_params", buildJsonObject {
-                    put("algorithm", JsonPrimitive(CryptoFloors.argon2.shareAlgorithm))
-                    put("m_kib", JsonPrimitive(CryptoFloors.argon2.memoryCostKiB))
-                    put("t", JsonPrimitive(CryptoFloors.argon2.timeCost))
-                    put("p", JsonPrimitive(CryptoFloors.argon2.parallelism))
-                    put("dk", JsonPrimitive(CryptoFloors.argon2.keyLength))
+                    put("algorithm", JsonPrimitive(shareParams.shareAlgorithm))
+                    put("m_kib", JsonPrimitive(shareParams.memoryCostKiB))
+                    put("t", JsonPrimitive(shareParams.timeCost))
+                    put("p", JsonPrimitive(shareParams.parallelism))
+                    put("dk", JsonPrimitive(shareParams.keyLength))
                 })
             }.toString().utf8()
             validateShareKdf(
                 net.arkfile.app.crypto.ShareKdfParams(
-                    CryptoFloors.argon2.shareAlgorithm,
-                    CryptoFloors.argon2.memoryCostKiB,
-                    CryptoFloors.argon2.timeCost,
-                    CryptoFloors.argon2.parallelism,
-                    CryptoFloors.argon2.keyLength,
+                    shareParams.shareAlgorithm,
+                    shareParams.memoryCostKiB,
+                    shareParams.timeCost,
+                    shareParams.parallelism,
+                    shareParams.keyLength,
                 ),
             )
             val encrypted = AesGcm.encryptPrefixed(shareKey, plain, shareEnvelopeAad(shareId, fileId))
@@ -452,9 +532,9 @@ class VaultService(
             }
             val chunks = meta.longValue("chunk_count") ?: 1L
             val dest = reserveDownloadName(directory, contents.filename.ifBlank { "download" })
-            val digest = MessageDigest.getInstance("SHA-256")
             var started = false
-            dest.outputStream().use { out ->
+            dest.streamUnlessFailed { out ->
+                val digest = MessageDigest.getInstance("SHA-256")
                 for (index in 0 until chunks) {
                     onStatus("Downloading shared chunk ${index + 1} of $chunks...")
                     val encrypted = readShareChunk(parsed.id, index, ticket, started, contents.downloadToken) { refreshed ->
@@ -467,11 +547,10 @@ class VaultService(
                     digest.update(plain)
                     plain.scrub()
                 }
-            }
-            val actual = digest.digest().toHex()
-            if (contents.sha256.isNotEmpty() && !actual.equals(contents.sha256, ignoreCase = true)) {
-                dest.delete()
-                throw IllegalStateException("The shared file does not match its stored SHA-256")
+                val actual = digest.digest().toHex()
+                if (contents.sha256.isNotEmpty() && !actual.equals(contents.sha256, ignoreCase = true)) {
+                    throw IllegalStateException("The shared file does not match its stored SHA-256")
+                }
             }
             return dest
         } finally {

@@ -61,6 +61,9 @@ class TransferTest {
         File(dir, "notes.txt").writeText("keep")
         val reserved = net.arkfile.app.crypto.reserveDownloadName(dir, "notes.txt")
         assertEquals("notes-2.txt", reserved.name)
+        File(dir, "Photo.png").writeText("keep")
+        val folded = net.arkfile.app.crypto.reserveDownloadName(dir, "photo.png")
+        assertEquals("photo-2.png", folded.name)
         dir.deleteRecursively()
     }
 }

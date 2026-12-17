@@ -10,6 +10,15 @@ fun ByteArray.scrub() {
     fill(0)
 }
 
+fun ByteArray.privateCopy(): ByteArray {
+    val copy = copyOf()
+    if (copy.isEmpty() || copy.all { it == 0.toByte() }) {
+        copy.scrub()
+        throw IllegalStateException("The account key is not available")
+    }
+    return copy
+}
+
 fun ByteArray.toHex(): String {
     val out = CharArray(size * 2)
     val alphabet = "0123456789abcdef"

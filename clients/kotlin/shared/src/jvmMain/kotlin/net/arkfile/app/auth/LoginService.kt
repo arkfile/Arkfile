@@ -17,6 +17,7 @@ import net.arkfile.app.crypto.OpaqueSession
 import net.arkfile.app.crypto.base64ToBytes
 import net.arkfile.app.crypto.buildMetadataFieldAad
 import net.arkfile.app.crypto.decryptMetadataField
+import net.arkfile.app.crypto.applyServerCrypto
 import net.arkfile.app.crypto.deriveAccountKey
 import net.arkfile.app.crypto.authenticateSecurityKey
 import net.arkfile.app.crypto.registerSecurityKey
@@ -79,11 +80,31 @@ private val rejectedCode = Regex("invalid totp code|invalid backup code", RegexO
 class LoginService {
     suspend fun serverId(http: ArkfileHttp): String {
         val body = http.get("/api/config/opaque")
-        val id = body.string("server_id").orEmpty()
-        return id.ifEmpty { "localhost" }
+        val id = body.string("server_id")?.trim().orEmpty()
+        if (id.isEmpty()) {
+            throw IllegalStateException("The server did not provide an OPAQUE server identity")
+        }
+        return id
+    }
+
+    suspend fun refreshPolicy(http: ArkfileHttp) {
+        suspend fun text(path: String): String? {
+            return try {
+                http.get(path).toString()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        applyServerCrypto(
+            text("/api/config/argon2"),
+            text("/api/config/password-requirements"),
+            text("/api/config/chunking"),
+            text("/api/config/file-tags"),
+        )
     }
 
     suspend fun login(http: ArkfileHttp, username: String, password: String): LoginResult {
+        refreshPolicy(http)
         validateUsername(username)?.let { throw IllegalArgumentException(it) }
         val passwordCheck = validateAccountPassword(password)
         if (!passwordCheck.meetsRequirement) {
@@ -150,6 +171,7 @@ class LoginService {
     }
 
     suspend fun register(http: ArkfileHttp, username: String, password: String): LoginResult {
+        refreshPolicy(http)
         validateUsername(username)?.let { throw IllegalArgumentException(it) }
         val passwordCheck = validateAccountPassword(password)
         if (!passwordCheck.meetsRequirement) {
@@ -435,9 +457,9 @@ class LoginService {
     suspend fun listOwnedFiles(http: ArkfileHttp, key: ByteArray, username: String): VaultListing {
         val files = mutableListOf<VaultFile>()
         var cursor: String? = null
-        var pages = 0
+        val seenCursors = HashSet<String>()
         var storageLabel = ""
-        while (pages < 100) {
+        while (files.size < 1_000_000) {
             val path = if (cursor == null) {
                 "/api/files?limit=100"
             } else {
@@ -472,11 +494,12 @@ class LoginService {
                     )
                 }
             }
-            cursor = page.string("next_cursor")
-            pages += 1
-            if (cursor.isNullOrEmpty() || page["has_more"]?.toString() == "false") {
+            val next = page.string("next_cursor")
+            val hasMore = page["has_more"] as? JsonPrimitive
+            if (next.isNullOrEmpty() || hasMore?.booleanOrNull == false || !seenCursors.add(next)) {
                 break
             }
+            cursor = next
         }
         return VaultListing(files, storageLabel)
     }

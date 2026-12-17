@@ -17,11 +17,11 @@ fun parseTagList(input: String): List<String> {
     return out
 }
 
-fun validateTagSyntax(tag: String, maxLen: Int = CryptoFloors.fileTags.maxTagLength) {
+fun validateTagSyntax(tag: String, maxLen: Int = ActiveCrypto.fileTags.maxTagLength) {
     if (tag.isEmpty()) {
         throw IllegalArgumentException("tag is empty")
     }
-    val limit = if (maxLen <= 0) CryptoFloors.fileTags.maxTagLength else maxLen
+    val limit = if (maxLen <= 0) ActiveCrypto.fileTags.maxTagLength else maxLen
     if (tag.utf8().size > limit) {
         throw IllegalArgumentException("tag exceeds max length $limit")
     }
@@ -49,18 +49,18 @@ fun validateTagSyntax(tag: String, maxLen: Int = CryptoFloors.fileTags.maxTagLen
 }
 
 fun maxTagsPerFileError(): IllegalArgumentException {
-    return IllegalArgumentException("${CryptoFloors.fileTags.maxTagsPerFile} tags maximum")
+    return IllegalArgumentException("${ActiveCrypto.fileTags.maxTagsPerFile} tags maximum")
 }
 
 fun canonicalizeTags(tags: List<String>): List<String> {
-    val maxTags = CryptoFloors.fileTags.maxTagsPerFile
+    val maxTags = ActiveCrypto.fileTags.maxTagsPerFile
     if (tags.size > maxTags) {
         throw maxTagsPerFileError()
     }
     val seen = HashSet<String>()
     val out = mutableListOf<String>()
     for (tag in tags) {
-        validateTagSyntax(tag, CryptoFloors.fileTags.maxTagLength)
+        validateTagSyntax(tag, ActiveCrypto.fileTags.maxTagLength)
         val key = tag.lowercase()
         if (!seen.add(key)) {
             continue
@@ -83,13 +83,13 @@ fun parseFilterTags(input: String): List<String> {
     val seen = HashSet<String>()
     val out = mutableListOf<String>()
     for (tag in parseTagList(input)) {
-        validateTagSyntax(tag, CryptoFloors.fileTags.maxTagLength)
+        validateTagSyntax(tag, ActiveCrypto.fileTags.maxTagLength)
         if (!seen.add(tag.lowercase())) {
             continue
         }
         out += tag
     }
-    val maxQuery = CryptoFloors.fileTags.maxTagsPerFilterQuery
+    val maxQuery = ActiveCrypto.fileTags.maxTagsPerFilterQuery
     if (out.size > maxQuery) {
         throw IllegalArgumentException("too many filter tags: max $maxQuery")
     }
@@ -110,10 +110,10 @@ fun tagPresent(tags: List<String>, tag: String): Boolean {
 }
 
 fun addTags(tags: List<String>, toAdd: List<String>): List<String> {
-    val maxTags = CryptoFloors.fileTags.maxTagsPerFile
+    val maxTags = ActiveCrypto.fileTags.maxTagsPerFile
     val out = tags.toMutableList()
     for (tag in toAdd) {
-        validateTagSyntax(tag, CryptoFloors.fileTags.maxTagLength)
+        validateTagSyntax(tag, ActiveCrypto.fileTags.maxTagLength)
         if (tagPresent(out, tag)) {
             continue
         }
@@ -150,7 +150,7 @@ fun removeTag(tags: List<String>, tag: String): List<String> {
 }
 
 fun replaceTag(tags: List<String>, oldTag: String, newTag: String): List<String> {
-    validateTagSyntax(newTag, CryptoFloors.fileTags.maxTagLength)
+    validateTagSyntax(newTag, ActiveCrypto.fileTags.maxTagLength)
     val oldKey = oldTag.lowercase()
     val newKey = newTag.lowercase()
     val index = tags.indexOfFirst { it.lowercase() == oldKey }

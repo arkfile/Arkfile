@@ -17,9 +17,11 @@ import net.arkfile.app.crypto.decryptChunk
 import net.arkfile.app.crypto.decryptMetadataField
 import net.arkfile.app.crypto.decryptOwnerFek
 import net.arkfile.app.crypto.deriveCustomKey
+import net.arkfile.app.crypto.passwordTypeOfHeader
 import net.arkfile.app.crypto.reserveDownloadName
 import net.arkfile.app.crypto.saltOfHeader
 import net.arkfile.app.crypto.scrub
+import net.arkfile.app.crypto.streamUnlessFailed
 import net.arkfile.app.crypto.toHex
 import net.arkfile.app.http.string
 
@@ -109,9 +111,10 @@ fun readBundleHead(file: File): BundleHead {
         if (file.length() < headerBytes + payload) {
             throw IllegalArgumentException("${file.name} is shorter than its header declares")
         }
-        if (padded > 0L && file.length() != headerBytes + padded) {
+        if (padded > 0L && (padded < sizeBytes || file.length() != headerBytes + padded)) {
             throw IllegalArgumentException("${file.name} length does not match its header")
         }
+        validateBundleMeta(file.name, meta, sizeBytes, chunkCount)
         return BundleHead(
             version = version,
             fileId = fileId,
@@ -178,15 +181,16 @@ suspend fun decryptBackup(
         val name = decryptMeta(meta, accountKey, head, "encrypted_filename", "filename_nonce", AAD_FIELD_FILENAME)
             ?: head.fileId
         val expected = decryptMeta(meta, accountKey, head, "encrypted_sha256sum", "sha256sum_nonce", AAD_FIELD_SHA256)
+            ?: throw IllegalArgumentException("${file.name} is missing its SHA-256")
         val dest = reserveDownloadName(directory, name)
-        val digest = MessageDigest.getInstance("SHA-256")
         val chunkSize = if (head.chunkSize > 0L) head.chunkSize else CryptoFloors.chunking.plaintextChunkSizeBytes.toLong()
         val overhead = CryptoFloors.chunking.aes.overheadBytes.toLong()
         val full = chunkSize + overhead
-        file.inputStream().use { input ->
-            skipFully(input, head.headerBytes.toLong())
-            var remaining = head.sizeBytes
-            dest.outputStream().use { out ->
+        dest.streamUnlessFailed { out ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                skipFully(input, head.headerBytes.toLong())
+                var remaining = head.sizeBytes
                 for (index in 0L until head.chunkCount) {
                     onStatus("Decrypting ${file.name} chunk ${index + 1} of ${head.chunkCount}...")
                     val encLen = if (index == head.chunkCount - 1L) remaining else full
@@ -205,11 +209,10 @@ suspend fun decryptBackup(
                     plain.scrub()
                 }
             }
-        }
-        val actual = digest.digest().toHex()
-        if (expected != null && !actual.equals(expected, ignoreCase = true)) {
-            dest.delete()
-            throw IllegalStateException("The backup does not match its stored SHA-256")
+            val actual = digest.digest().toHex()
+            if (!actual.equals(expected, ignoreCase = true)) {
+                throw IllegalStateException("The backup does not match its stored SHA-256")
+            }
         }
         return dest
     } finally {
@@ -339,6 +342,109 @@ private fun requireRealDirectory(directory: File) {
     val path = directory.toPath()
     if (java.nio.file.Files.isSymbolicLink(path) || !java.nio.file.Files.isDirectory(path)) {
         throw IllegalArgumentException("Choose a real folder")
+    }
+}
+
+private fun validateBundleMeta(name: String, meta: JsonObject, sizeBytes: Long, chunkCount: Long) {
+    fun bad(reason: String): Nothing = throw IllegalArgumentException("$name $reason")
+    if (meta.string("owner_username").isNullOrBlank()) {
+        bad("is missing its owner")
+    }
+    val profile = meta.longish("account_kdf_profile").toInt()
+    if (profile != CryptoFloors.chunking.kdfProfile) {
+        bad("uses an unsupported Account Key profile")
+    }
+    val passwordType = meta.string("password_type").orEmpty()
+    if (passwordType != "account" && passwordType != "custom") {
+        bad("uses an unknown password type")
+    }
+    val accountSalt = try {
+        base64ToBytes(meta.string("account_kdf_salt").orEmpty())
+    } catch (_: Exception) {
+        bad("has a malformed account salt")
+    }
+    if (accountSalt.size != CryptoFloors.chunking.saltSizeBytes) {
+        bad("has a malformed account salt")
+    }
+    val envelope = try {
+        base64ToBytes(meta.string("encrypted_fek").orEmpty())
+    } catch (_: Exception) {
+        bad("has a malformed file key envelope")
+    }
+    val aes = CryptoFloors.chunking.aes
+    val expectedEnvelope = CryptoFloors.chunking.headerSizeBytes + aes.nonceSizeBytes + aes.keySizeBytes + aes.tagSizeBytes
+    if (envelope.size != expectedEnvelope) {
+        bad("has a malformed file key envelope")
+    }
+    val header = envelope.copyOfRange(0, CryptoFloors.chunking.headerSizeBytes)
+    if ((header[0].toInt() and 0xff) != CryptoFloors.chunking.envelopeVersion) {
+        bad("uses an unsupported file key envelope")
+    }
+    val declaredEnvelope = meta.longish("envelope_version").toInt()
+    if (declaredEnvelope != 0 && declaredEnvelope != (header[0].toInt() and 0xff)) {
+        bad("has an envelope version that does not match its file key")
+    }
+    if ((header[2].toInt() and 0xff) != CryptoFloors.chunking.kdfProfile) {
+        bad("uses an unsupported Account Key profile")
+    }
+    val headerType = try {
+        passwordTypeOfHeader(header)
+    } catch (_: Exception) {
+        bad("has a malformed file key envelope")
+    }
+    if (headerType != passwordType) {
+        bad("has a file key that does not match its password type")
+    }
+    if (passwordType == "account" && !saltOfHeader(header).contentEquals(accountSalt)) {
+        bad("has an account salt that does not match its file key")
+    }
+    requireCipherField(name, meta, "encrypted_filename", "filename_nonce", required = true)
+    requireCipherField(name, meta, "encrypted_sha256sum", "sha256sum_nonce", required = true)
+    requireCipherField(name, meta, "encrypted_tags", "tags_nonce", required = false)
+    requireCipherField(name, meta, "encrypted_password_hint", "password_hint_nonce", required = false)
+    val chunkSize = meta.longish("chunk_size_bytes").let { declared ->
+        if (declared > 0L) declared else CryptoFloors.chunking.plaintextChunkSizeBytes.toLong()
+    }
+    val maxChunk = 256L * 1024L * 1024L
+    if (chunkSize <= 0L || chunkSize > maxChunk || sizeBytes <= 0L || sizeBytes > (1L shl 50)) {
+        bad("has a bad chunk layout")
+    }
+    val overhead = aes.overheadBytes.toLong()
+    val full = chunkSize + overhead
+    if (chunkCount <= 0L || chunkCount > (1L shl 50) / full + 1L) {
+        bad("has a bad chunk layout")
+    }
+    val minSize = (chunkCount - 1L) * full + overhead
+    val maxSize = chunkCount * full
+    if (sizeBytes < minSize || sizeBytes > maxSize) {
+        bad("has a size that does not match its chunks")
+    }
+}
+
+private fun requireCipherField(name: String, meta: JsonObject, cipherKey: String, nonceKey: String, required: Boolean) {
+    val cipher = meta.string(cipherKey).orEmpty()
+    val nonce = meta.string(nonceKey).orEmpty()
+    if (cipher.isEmpty() && nonce.isEmpty()) {
+        if (required) {
+            throw IllegalArgumentException("$name is missing $cipherKey")
+        }
+        return
+    }
+    if (cipher.isEmpty() || nonce.isEmpty()) {
+        throw IllegalArgumentException("$name has an incomplete $cipherKey")
+    }
+    val nonceBytes = try {
+        base64ToBytes(nonce)
+    } catch (_: Exception) {
+        throw IllegalArgumentException("$name has a malformed $cipherKey")
+    }
+    val body = try {
+        base64ToBytes(cipher)
+    } catch (_: Exception) {
+        throw IllegalArgumentException("$name has a malformed $cipherKey")
+    }
+    if (nonceBytes.size != CryptoFloors.chunking.aes.nonceSizeBytes || body.size < CryptoFloors.chunking.aes.tagSizeBytes) {
+        throw IllegalArgumentException("$name has a malformed $cipherKey")
     }
 }
 

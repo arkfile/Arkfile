@@ -91,6 +91,7 @@ import net.arkfile.app.crypto.plaintextLength
 import net.arkfile.app.crypto.registerSecurityKey
 import net.arkfile.app.crypto.removeTag
 import net.arkfile.app.crypto.replaceTag
+import net.arkfile.app.crypto.privateCopy
 import net.arkfile.app.crypto.scrub
 import net.arkfile.app.crypto.utf8
 import net.arkfile.app.crypto.validateSharePassword
@@ -192,6 +193,10 @@ class AppModel {
     private var downloadDirectory: File? = null
     private var exportRest = listOf<VaultFile>()
     private var exportDirectory: File? = null
+    private var uploadRest = listOf<File>()
+    private var uploadCustom: ByteArray? = null
+    private var uploadHint: String? = null
+    private val keyGuard = Any()
 
     fun noteActivity() {
         lastActivity = System.currentTimeMillis()
@@ -236,6 +241,7 @@ class AppModel {
         password = ""
         try {
             val http = ArkfileHttp(url)
+            http.onSessionEnded = { endLocalSession() }
             saveServerUrl(url)
             val result = withContext(Dispatchers.Default) {
                 if (registering) service.register(http, name, secret) else service.login(http, name, secret)
@@ -479,12 +485,48 @@ class AppModel {
     }
 
     fun lock() {
-        session?.accountKey?.scrub()
-        session = session?.copy(accountKey = null)
-        if (session != null) {
-            screen = Screen.Locked
+        synchronized(keyGuard) {
+            session?.accountKey?.scrub()
+            session = session?.copy(accountKey = null)
         }
-        status = ""
+        if (session != null && !transferring) {
+            screen = Screen.Locked
+            status = ""
+        } else if (session != null) {
+            status = "The account key locked. The file already in progress will finish."
+        }
+    }
+
+    private fun copyAccountKey(): ByteArray? = synchronized(keyGuard) {
+        val key = session?.accountKey ?: return null
+        return try {
+            key.privateCopy()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun endLocalSession() {
+        val current: SignedIn?
+        val pendingLogin: LoginResult.NeedTotp?
+        synchronized(keyGuard) {
+            current = session
+            pendingLogin = pending
+            session = null
+            pending = null
+            current?.accountKey?.scrub()
+            pendingLogin?.password?.scrub()
+        }
+        setup = null
+        keyEnrollment = null
+        uploadCustom?.scrub()
+        uploadCustom = null
+        uploadHint = null
+        uploadRest = emptyList()
+        downloadRest = emptyList()
+        exportRest = emptyList()
+        transferring = false
+        screen = Screen.Home
     }
 
     suspend fun unlock(secret: String) {
@@ -497,6 +539,7 @@ class AppModel {
         error = null
         val bytes = secret.utf8()
         try {
+            service.refreshPolicy(current.http)
             val key = withContext(Dispatchers.Default) {
                 val meta = net.arkfile.app.http.ArkfileHttp.unwrap(
                     current.http.get("/api/auth/crypto-metadata", authenticated = true),
@@ -508,10 +551,22 @@ class AppModel {
                     salt.scrub()
                 }
             }
+            if (!passwordOpensVault(current, key)) {
+                key.scrub()
+                error = "The password does not match this account's files. Nothing was changed."
+                status = ""
+                return
+            }
             session = current.copy(accountKey = key)
             screen = Screen.Vault
             status = ""
             markUnlocked()
+            reloadFiles()
+            if (downloadRest.isNotEmpty()) {
+                continueDownloads()
+            } else if (uploadRest.isNotEmpty()) {
+                continueUploads()
+            }
         } catch (err: Exception) {
             error = err.userMessage()
             status = ""
@@ -523,20 +578,37 @@ class AppModel {
 
     suspend fun logout() {
         val current = session
-        val pendingLogin = pending
-        session = null
-        pending = null
-        setup = null
-        keyEnrollment = null
-        screen = Screen.Home
+        endLocalSession()
         status = ""
-        current?.accountKey?.scrub()
-        pendingLogin?.password?.scrub()
         try {
             current?.http?.logout()
         } catch (_: Exception) {
             current?.http?.clearSession()
         }
+    }
+
+    private suspend fun passwordOpensVault(current: SignedIn, key: ByteArray): Boolean {
+        if (current.files.isEmpty()) {
+            return true
+        }
+        var missing = 0
+        for (file in current.files) {
+            try {
+                VaultService(current.http, current.username).accountKeyUnlocks(file.fileId, key)
+                return true
+            } catch (err: ApiException) {
+                if (err.status == 404) {
+                    missing += 1
+                    continue
+                }
+                throw err
+            } catch (_: IllegalArgumentException) {
+                return false
+            } catch (_: java.security.GeneralSecurityException) {
+                return false
+            }
+        }
+        return missing == current.files.size
     }
 
     suspend fun uploadFiles() {
@@ -545,7 +617,7 @@ class AppModel {
             error = "This account is waiting for approval. File uploads stay closed until then."
             return
         }
-        val key = current.accountKey ?: run {
+        if (copyAccountKey() == null) {
             error = "Unlock the account key before uploading."
             return
         }
@@ -562,12 +634,14 @@ class AppModel {
             }
         }
         if (!uploadAnyway) {
+            reloadFiles()
+            val known = session?.files ?: current.files
             val duplicates = mutableListOf<String>()
             for (file in chosen) {
                 val digest = withContext(Dispatchers.IO) {
                     VaultService(current.http, current.username).sha256Of(file)
                 }
-                if (current.files.any { it.sha256.equals(digest, ignoreCase = true) && it.sha256.isNotEmpty() }) {
+                if (known.any { it.sha256.equals(digest, ignoreCase = true) && it.sha256.isNotEmpty() }) {
                     duplicates += file.name
                 }
             }
@@ -576,48 +650,73 @@ class AppModel {
                 return
             }
         }
-        val customBytes = if (useCustom) custom.utf8() else null
+        uploadCustom?.scrub()
+        uploadCustom = if (useCustom) custom.utf8() else null
         customPassword = ""
-        val hintText = if (useCustom) hint else null
+        uploadHint = if (useCustom) hint else null
         hint = ""
+        uploadRest = chosen
         stopTransfer.set(false)
+        continueUploads()
+    }
+
+    private suspend fun continueUploads() {
+        val current = session ?: return
         transferring = true
         busy = true
         error = null
-        val rest = chosen.toMutableList()
         try {
-            for (file in chosen) {
+            while (uploadRest.isNotEmpty()) {
                 if (stopTransfer.get()) {
-                    status = queueNote("Upload stopped.", rest.map { it.name })
+                    status = queueNote("Upload stopped.", uploadRest.map { it.name })
+                    uploadRest = emptyList()
                     return
                 }
-                rest.remove(file)
+                val key = copyAccountKey()
+                if (key == null) {
+                    screen = Screen.Locked
+                    status = queueNote("The account key is locked. Unlock to continue.", uploadRest.map { it.name })
+                    return
+                }
+                val file = uploadRest.first()
+                val rest = uploadRest.drop(1)
                 try {
                     withContext(Dispatchers.IO) {
                         VaultService(current.http, current.username).upload(
                             file,
                             key,
-                            customBytes,
-                            hintText,
+                            uploadCustom,
+                            uploadHint,
                             { report(it) },
                             { stopTransfer.get() },
                         )
                     }
+                    uploadRest = rest
                 } catch (err: TransferStopped) {
+                    uploadRest = emptyList()
                     status = queueNote("Upload cancelled.", rest.map { it.name })
                     return
                 } catch (err: Exception) {
                     error = "${file.name}: ${err.userMessage()}"
-                    status = queueNote("Stopped.", rest.map { it.name })
+                    if (session != null) {
+                        uploadRest = rest
+                        status = queueNote("Stopped.", rest.map { it.name })
+                    }
                     return
+                } finally {
+                    key.scrub()
                 }
             }
             reloadFiles()
             status = "Upload finished."
         } finally {
-            customBytes?.scrub()
+            if (uploadRest.isEmpty()) {
+                uploadCustom?.scrub()
+                uploadCustom = null
+                uploadHint = null
+            }
             busy = false
-            transferring = false
+            transferring = uploadRest.isNotEmpty() || downloadRest.isNotEmpty() || customDownload != null || exportRest.isNotEmpty()
         }
     }
 
@@ -666,7 +765,6 @@ class AppModel {
 
     private suspend fun continueDownloads() {
         val current = session ?: return
-        val key = current.accountKey ?: return
         val directory = downloadDirectory ?: return
         transferring = true
         try {
@@ -676,33 +774,44 @@ class AppModel {
                     downloadRest = emptyList()
                     return
                 }
-                val file = downloadRest.first()
-                val rest = downloadRest.drop(1)
-                if (file.passwordType == "custom") {
-                    downloadRest = rest
-                    status = ""
-                    customDownload = file
-                    customDownloadPassword = ""
-                    customDownloadHint = ""
-                    customDownloadHint = withContext(Dispatchers.IO) {
-                        runCatching { VaultService(current.http, current.username).hint(file.fileId, key).orEmpty() }.getOrDefault("")
-                    }
+                val key = copyAccountKey()
+                if (key == null) {
+                    screen = Screen.Locked
+                    status = queueNote("The account key is locked. Unlock to continue.", downloadRest.map { it.name })
                     return
                 }
-                busy = true
-                error = null
+                val file = downloadRest.first()
+                val rest = downloadRest.drop(1)
                 try {
-                    withContext(Dispatchers.IO) {
-                        VaultService(current.http, current.username).download(file.fileId, directory, key, null) { report(it) }
+                    if (file.passwordType == "custom") {
+                        downloadRest = rest
+                        status = ""
+                        customDownload = file
+                        customDownloadPassword = ""
+                        customDownloadHint = withContext(Dispatchers.IO) {
+                            runCatching { VaultService(current.http, current.username).hint(file.fileId, key).orEmpty() }.getOrDefault("")
+                        }
+                        return
                     }
-                    downloadRest = rest
-                } catch (err: Exception) {
-                    error = "${file.name}: ${err.userMessage()}"
-                    status = queueNote("Stopped.", rest.map { it.name })
-                    downloadRest = emptyList()
-                    return
+                    busy = true
+                    error = null
+                    try {
+                        withContext(Dispatchers.IO) {
+                            VaultService(current.http, current.username).download(file.fileId, directory, key, null) { report(it) }
+                        }
+                        downloadRest = rest
+                    } catch (err: Exception) {
+                        error = "${file.name}: ${err.userMessage()}"
+                        if (session != null) {
+                            status = queueNote("Stopped.", rest.map { it.name })
+                            downloadRest = emptyList()
+                        }
+                        return
+                    } finally {
+                        busy = false
+                    }
                 } finally {
-                    busy = false
+                    key.scrub()
                 }
             }
             status = "Download finished."
@@ -716,6 +825,10 @@ class AppModel {
         stopTransfer.set(true)
         downloadRest = emptyList()
         exportRest = emptyList()
+        uploadRest = emptyList()
+        uploadCustom?.scrub()
+        uploadCustom = null
+        uploadHint = null
         customDownload = null
         transferring = false
         status = "Transfer cancelled."
@@ -724,8 +837,15 @@ class AppModel {
     suspend fun finishCustomDownload() {
         val current = session ?: return
         val file = customDownload ?: return
-        val key = current.accountKey ?: return
-        val directory = downloadDirectory ?: chooseFile(directories = true) ?: return
+        val key = copyAccountKey() ?: run {
+            error = "Unlock the account key before downloading."
+            screen = Screen.Locked
+            return
+        }
+        val directory = downloadDirectory ?: chooseFile(directories = true) ?: run {
+            key.scrub()
+            return
+        }
         downloadDirectory = directory
         val secret = customDownloadPassword
         customDownloadPassword = ""
@@ -750,6 +870,7 @@ class AppModel {
             downloadRest = emptyList()
         } finally {
             bytes.scrub()
+            key.scrub()
             busy = false
         }
     }
@@ -777,19 +898,28 @@ class AppModel {
     suspend fun createShare() {
         val current = session ?: return
         val file = shareTarget ?: return
-        val key = current.accountKey ?: return
+        val key = copyAccountKey() ?: run {
+            error = "Unlock the account key before sharing."
+            screen = Screen.Locked
+            return
+        }
         val check = validateSharePassword(sharePassword)
         if (!check.meetsRequirement) {
+            key.scrub()
             error = check.reasons.joinToString(" ")
             return
         }
         val limitText = shareLimit.trim()
         val limit = if (limitText.isEmpty()) null else limitText.toIntOrNull()
         if (limitText.isNotEmpty() && (limit == null || limit <= 0)) {
+            key.scrub()
             error = "Download limit must be a positive number, or left empty for no limit."
             return
         }
-        if (busy) return
+        if (busy) {
+            key.scrub()
+            return
+        }
         busy = true
         error = null
         val password = sharePassword
@@ -817,6 +947,7 @@ class AppModel {
             status = ""
         } finally {
             custom?.scrub()
+            key.scrub()
             busy = false
         }
     }
@@ -843,6 +974,7 @@ class AppModel {
     suspend fun receiveShare(allowOtherHost: Boolean) {
         val directory = chooseFile(directories = true) ?: return
         val http = session?.http ?: ArkfileHttp(serverUrl.trim())
+        service.refreshPolicy(http)
         if (busy) return
         busy = true
         error = null
@@ -876,16 +1008,24 @@ class AppModel {
     }
 
     private suspend fun report(text: String) {
-        withContext(Dispatchers.Main) { status = text }
+        withContext(Dispatchers.Main) {
+            noteActivity()
+            status = text
+        }
     }
 
     suspend fun reloadFiles() {
         val current = session ?: return
-        val key = current.accountKey ?: return
-        val listing = withContext(Dispatchers.IO) {
-            LoginService().listOwnedFiles(current.http, key, current.username)
+        val key = copyAccountKey() ?: return
+        try {
+            val listing = withContext(Dispatchers.IO) {
+                LoginService().listOwnedFiles(current.http, key, current.username)
+            }
+            val latest = session ?: return
+            session = latest.copy(files = listing.files, storageLabel = listing.storageLabel)
+        } finally {
+            key.scrub()
         }
-        session = current.copy(files = listing.files, storageLabel = listing.storageLabel)
     }
 
     private fun queueNote(prefix: String, rest: List<String>): String {
@@ -962,8 +1102,11 @@ class AppModel {
 
     suspend fun changeFileTags(file: VaultFile, op: (List<String>) -> List<String>) {
         val current = session ?: return
-        val key = current.accountKey ?: return
-        if (!current.approved || busy) return
+        val key = copyAccountKey() ?: return
+        if (!current.approved || busy) {
+            key.scrub()
+            return
+        }
         busy = true
         error = null
         try {
@@ -979,6 +1122,7 @@ class AppModel {
         } catch (err: Exception) {
             error = err.userMessage()
         } finally {
+            key.scrub()
             busy = false
         }
     }
@@ -1057,41 +1201,38 @@ class AppModel {
 
     private suspend fun openBackups(files: List<File>, directory: File) {
         if (busy) return
-        val currentKey = session?.accountKey
-        var passwordBytes: ByteArray? = null
         busy = true
         error = null
-        val rest = files.toMutableList()
+        val derived = mutableListOf<ByteArray>()
+        val skippedSalts = mutableSetOf<String>()
+        val problems = mutableListOf<String>()
         try {
             for (file in files) {
-                rest.remove(file)
                 val head = try {
                     readBundleHead(file)
                 } catch (err: Exception) {
-                    error = "${file.name}: ${err.userMessage()}"
-                    status = queueNote("Stopped.", rest.map { it.name })
-                    return
+                    problems += "${file.name}: ${err.userMessage()}"
+                    continue
                 }
-                val key = if (currentKey != null && withContext(Dispatchers.Default) { bundleKeyWorks(file, currentKey) }) {
-                    currentKey
-                } else {
-                    val secret = passwordBytes ?: run {
-                        val entered = askSecret("Account password for ${file.name}") ?: return
-                        entered.utf8().also { passwordBytes = it }
-                    }
-                    val salt = base64ToBytes(head.accountSalt)
-                    try {
-                        withContext(Dispatchers.Default) { deriveAccountKey(secret, salt) }
-                    } finally {
-                        salt.scrub()
-                    }
+                if (head.accountSalt in skippedSalts) {
+                    problems += "${file.name}: skipped because its account password was not accepted"
+                    continue
                 }
-                val derived = if (key === currentKey) null else key
+                val key = keyForBundle(file, head, derived)
+                if (key == null) {
+                    skippedSalts += head.accountSalt
+                    problems += "${file.name}: the account password was not accepted"
+                    continue
+                }
+                val release = derived.none { it === key }
                 val custom = if (head.passwordType == "custom") {
-                    val entered = askSecret("Custom password for ${file.name}") ?: run {
-                        derived?.scrub()
-                        status = queueNote("Stopped.", rest.map { it.name })
-                        return
+                    val entered = askSecret("Custom password for ${file.name}")
+                    if (entered == null) {
+                        if (release) {
+                            key.scrub()
+                        }
+                        problems += "${file.name}: the custom password was not entered"
+                        continue
                     }
                     entered.utf8()
                 } else {
@@ -1103,28 +1244,68 @@ class AppModel {
                     }
                     status = "Saved ${saved.name}"
                 } catch (err: Exception) {
-                    error = "${file.name}: ${err.userMessage()}"
-                    status = queueNote("Stopped.", rest.map { it.name })
-                    return
+                    problems += "${file.name}: ${err.userMessage()}"
                 } finally {
                     custom?.scrub()
-                    derived?.scrub()
+                    if (release) {
+                        key.scrub()
+                    }
                 }
             }
-            status = "Backup decrypt finished."
+            if (problems.isEmpty()) {
+                error = null
+                status = "Backup decrypt finished."
+            } else {
+                error = problems.joinToString("\n")
+                status = "Some backups were not opened."
+            }
         } catch (err: Exception) {
             error = err.userMessage()
         } finally {
-            passwordBytes?.scrub()
+            derived.forEach { it.scrub() }
             busy = false
         }
+    }
+
+    private suspend fun keyForBundle(file: File, head: net.arkfile.app.vault.BundleHead, derived: MutableList<ByteArray>): ByteArray? {
+        val sessionKey = copyAccountKey()
+        if (sessionKey != null) {
+            val works = withContext(Dispatchers.Default) { bundleKeyWorks(file, sessionKey) }
+            sessionKey.scrub()
+            if (works) {
+                return copyAccountKey()
+            }
+        }
+        for (known in derived) {
+            if (withContext(Dispatchers.Default) { bundleKeyWorks(file, known) }) {
+                return known
+            }
+        }
+        repeat(3) { attempt ->
+            val entered = askSecret("Account password for ${file.name}") ?: return null
+            val bytes = entered.utf8()
+            val salt = base64ToBytes(head.accountSalt)
+            val key = try {
+                withContext(Dispatchers.Default) { deriveAccountKey(bytes, salt) }
+            } finally {
+                bytes.scrub()
+                salt.scrub()
+            }
+            if (withContext(Dispatchers.Default) { bundleKeyWorks(file, key) }) {
+                derived += key
+                return key
+            }
+            key.scrub()
+            error = "That account password does not open ${file.name} (${attempt + 1} of 3)."
+        }
+        return null
     }
 
     private fun bundleKeyWorks(file: File, key: ByteArray): Boolean {
         return try {
             val head = readBundleHead(file)
+            val meta = net.arkfile.app.vault.bundleMetaObject(file)
             if (head.passwordType == "account") {
-                val meta = net.arkfile.app.vault.bundleMetaObject(file)
                 val envelope = base64ToBytes(meta.string("encrypted_fek").orEmpty())
                 try {
                     net.arkfile.app.crypto.decryptOwnerFek(key, envelope, head.fileId).scrub()
@@ -1133,6 +1314,14 @@ class AppModel {
                     envelope.scrub()
                 }
             } else {
+                val nonce = base64ToBytes(meta.string("filename_nonce").orEmpty())
+                val cipher = base64ToBytes(meta.string("encrypted_filename").orEmpty())
+                net.arkfile.app.crypto.decryptMetadataField(
+                    key,
+                    nonce,
+                    cipher,
+                    net.arkfile.app.crypto.buildMetadataFieldAad(head.fileId, net.arkfile.app.crypto.AAD_FIELD_FILENAME, head.owner),
+                ).scrub()
                 true
             }
         } catch (_: Exception) {
@@ -1261,9 +1450,7 @@ class AppModel {
         try {
             withContext(Dispatchers.IO) { AccountDesk(current.http).removeFactor(id) }
             removeFactorId = null
-            session = null
-            current.accountKey?.scrub()
-            screen = Screen.Home
+            endLocalSession()
             status = "That factor was removed and every session was signed out."
         } catch (err: Exception) {
             error = err.userMessage()
@@ -1298,9 +1485,7 @@ class AppModel {
                 VaultService(current.http, current.username).revokeAll()
             }
             confirmRevokeAll = false
-            current.accountKey?.scrub()
-            session = null
-            screen = Screen.Home
+            endLocalSession()
             status = "Every session was revoked."
         } catch (err: Exception) {
             error = err.userMessage()
@@ -1338,7 +1523,7 @@ class AppModel {
                 error = "The server did not return a checkout link."
             } else {
                 status = ""
-                browserPrompt = url
+                browserPrompt = ArkfileHttp.browserHttpsUrl(url)
             }
         } catch (err: Exception) {
             error = err.userMessage()
@@ -1358,7 +1543,7 @@ class AppModel {
                 error = "The server did not return a portal link."
             } else {
                 status = ""
-                browserPrompt = url
+                browserPrompt = ArkfileHttp.browserHttpsUrl(url)
             }
         } catch (err: Exception) {
             error = err.userMessage()
@@ -1378,7 +1563,7 @@ class AppModel {
             invoiceNote = "Invoice ${created.first} created."
             if (created.second.isNotEmpty()) {
                 status = ""
-                browserPrompt = created.second
+                browserPrompt = ArkfileHttp.browserHttpsUrl(created.second)
             }
         } catch (err: Exception) {
             error = err.userMessage()
@@ -1485,7 +1670,14 @@ fun ArkfileApp(model: AppModel) {
                 text = { Text("This link leaves Arkfile and opens in your web browser:\n$prompt") },
                 confirmButton = {
                     Button(onClick = {
-                        openExternal(prompt)
+                        val safe = try {
+                            ArkfileHttp.browserHttpsUrl(prompt)
+                        } catch (err: Exception) {
+                            model.error = err.message
+                            model.browserPrompt = null
+                            return@Button
+                        }
+                        openExternal(safe)
                         model.browserPrompt = null
                     }) { Text("Open") }
                 },
@@ -1862,10 +2054,15 @@ private fun FooterLink(label: String, onClick: () -> Unit) {
 }
 
 private fun openExternal(url: String) {
+    val safe = try {
+        ArkfileHttp.browserHttpsUrl(url)
+    } catch (_: Exception) {
+        return
+    }
     Thread {
         val commands = listOf(
-            listOf("xdg-open", url),
-            listOf("gio", "open", url),
+            listOf("xdg-open", safe),
+            listOf("gio", "open", safe),
         )
         for (command in commands) {
             val started = runCatching {
@@ -1879,7 +2076,7 @@ private fun openExternal(url: String) {
             }
         }
         runCatching {
-            java.awt.Desktop.getDesktop().browse(java.net.URI(url))
+            java.awt.Desktop.getDesktop().browse(java.net.URI(safe))
         }
     }.start()
 }
@@ -2544,6 +2741,10 @@ private fun FileCard(model: AppModel, scope: kotlinx.coroutines.CoroutineScope, 
 private fun LockedPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
     var secret by remember { mutableStateOf("") }
     Text("Enter the account password to unlock file names. The server session is still open.", color = Foam1)
+    if (model.status.isNotEmpty()) {
+        Text(model.status, color = Phosphor)
+    }
+    model.error?.let { Text(it, color = Coral) }
     OutlinedTextField(
         value = secret,
         onValueChange = { model.noteActivity(); secret = it },
@@ -2929,6 +3130,9 @@ private fun passwordLabel(type: String): String = when (type) {
 private fun Exception.userMessage(): String {
     val api = this as? ApiException
     if (api != null) {
+        if (ArkfileHttp.isSessionEnded(api.errorCode)) {
+            return ArkfileHttp.sessionEndedMessage(api.errorCode)
+        }
         return api.message ?: "Request failed"
     }
     return message ?: "Something went wrong"

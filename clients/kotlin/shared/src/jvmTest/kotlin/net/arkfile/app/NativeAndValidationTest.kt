@@ -154,5 +154,8 @@ class ValidationTest {
         assertTrue(ArkfileHttp.isLoopback("::1"))
         assertFalse(ArkfileHttp.isLoopback("localhost.evil.example"))
         assertFalse(ArkfileHttp.isLoopback("arkfile.net"))
+        assertEquals("https://arkfile.example/pay", ArkfileHttp.browserHttpsUrl("https://arkfile.example/pay"))
+        assertFailsWith<IllegalArgumentException> { ArkfileHttp.browserHttpsUrl("file:///etc/passwd") }
+        assertFailsWith<IllegalArgumentException> { ArkfileHttp.browserHttpsUrl("http://arkfile.example") }
     }
 }

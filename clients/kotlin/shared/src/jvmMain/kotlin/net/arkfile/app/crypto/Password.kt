@@ -49,7 +49,7 @@ fun validatePassword(password: String, minLength: Int, maxLength: Int, minClasse
 }
 
 fun validateCustomPassword(password: String): PasswordCheck {
-    val rules = CryptoFloors.passwords
+    val rules = ActiveCrypto.passwords
     return validatePassword(
         password,
         rules.minCustomPasswordLength,
@@ -60,7 +60,7 @@ fun validateCustomPassword(password: String): PasswordCheck {
 }
 
 fun validateSharePassword(password: String): PasswordCheck {
-    val rules = CryptoFloors.passwords
+    val rules = ActiveCrypto.passwords
     return validatePassword(
         password,
         rules.minSharePasswordLength,
@@ -71,7 +71,7 @@ fun validateSharePassword(password: String): PasswordCheck {
 }
 
 fun validateAccountPassword(password: String): PasswordCheck {
-    val rules = CryptoFloors.passwords
+    val rules = ActiveCrypto.passwords
     return validatePassword(
         password,
         rules.minAccountPasswordLength,

@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 data class Argon2Params(
     val memoryCostKiB: Int,
@@ -163,9 +164,50 @@ object CryptoFloors {
             memoryCostKiB = maxOf(server.memoryCostKiB, argon2.memoryCostKiB),
             timeCost = maxOf(server.timeCost, argon2.timeCost),
             parallelism = maxOf(server.parallelism, argon2.parallelism),
-            keyLength = maxOf(server.keyLength, argon2.keyLength),
+            keyLength = argon2.keyLength,
             variant = argon2.variant,
         )
+    }
+
+    fun resolvePasswords(server: PasswordRules?): PasswordRules {
+        if (server == null) {
+            return passwords
+        }
+        return PasswordRules(
+            minAccountPasswordLength = maxOf(server.minAccountPasswordLength, passwords.minAccountPasswordLength),
+            minCustomPasswordLength = maxOf(server.minCustomPasswordLength, passwords.minCustomPasswordLength),
+            minSharePasswordLength = maxOf(server.minSharePasswordLength, passwords.minSharePasswordLength),
+            maxPasswordLength = maxOf(server.maxPasswordLength, passwords.maxPasswordLength),
+            minCharacterClassesRequired = maxOf(server.minCharacterClassesRequired, passwords.minCharacterClassesRequired).coerceAtMost(4),
+            specialCharacters = resolveSpecialCharacters(server.specialCharacters),
+        )
+    }
+
+    fun resolveChunkBytes(server: Int?): Int {
+        val floor = chunking.plaintextChunkSizeBytes
+        val cap = 256 * 1024 * 1024
+        if (server == null || server < floor || server > cap) {
+            return floor
+        }
+        return server
+    }
+
+    fun resolveFileTags(server: FileTagsParams?): FileTagsParams {
+        if (server == null) {
+            return fileTags
+        }
+        return FileTagsParams(
+            maxTagsPerFile = boundedCap(server.maxTagsPerFile, fileTags.maxTagsPerFile),
+            maxTagLength = boundedCap(server.maxTagLength, fileTags.maxTagLength),
+            maxTagsPerFilterQuery = boundedCap(server.maxTagsPerFilterQuery, fileTags.maxTagsPerFilterQuery),
+        )
+    }
+
+    private fun boundedCap(value: Int, floor: Int): Int {
+        if (value in 1..floor) {
+            return value
+        }
+        return floor
     }
 
     fun resolveSpecialCharacters(server: String?): String {
@@ -199,12 +241,23 @@ fun deriveContextSalt(publicSalt: ByteArray, context: String): ByteArray {
     )
 }
 
-fun deriveArgon2id(password: ByteArray, salt: ByteArray, params: Argon2Params = CryptoFloors.argon2): ByteArray {
+object ActiveCrypto {
+    @Volatile var argon2: Argon2Params = CryptoFloors.argon2
+    @Volatile var passwords: PasswordRules = CryptoFloors.passwords
+    @Volatile var chunkBytes: Int = CryptoFloors.chunking.plaintextChunkSizeBytes
+    @Volatile var fileTags: FileTagsParams = CryptoFloors.fileTags
+}
+
+fun deriveArgon2id(password: ByteArray, salt: ByteArray, params: Argon2Params = ActiveCrypto.argon2): ByteArray {
+    val floor = CryptoFloors.argon2
     if (password.isEmpty() || password.size > MAX_PASSWORD_BYTES) {
         throw IllegalArgumentException("password length")
     }
-    if (salt.size != CryptoFloors.chunking.saltSizeBytes || params.keyLength != CryptoFloors.argon2.keyLength || params.variant != CryptoFloors.argon2.variant) {
+    if (salt.size != CryptoFloors.chunking.saltSizeBytes || params.keyLength != floor.keyLength || params.variant != floor.variant) {
         throw IllegalArgumentException("argon2 parameter length")
+    }
+    if (params.memoryCostKiB < floor.memoryCostKiB || params.timeCost < floor.timeCost || params.parallelism < floor.parallelism) {
+        throw IllegalArgumentException("argon2 parameters are below the floor")
     }
     return ArkfileNative.argon2idHashRaw(
         password,
@@ -234,6 +287,93 @@ fun deriveCustomKey(password: ByteArray, publicSalt: ByteArray): ByteArray {
     }
 }
 
-fun deriveShareKey(password: ByteArray, salt: ByteArray): ByteArray {
-    return deriveArgon2id(password, salt)
+fun deriveShareKey(password: ByteArray, salt: ByteArray, params: Argon2Params = ActiveCrypto.argon2): ByteArray {
+    return deriveArgon2id(password, salt, params)
+}
+
+fun argonParamsOf(kdf: ShareKdfParams): Argon2Params {
+    return Argon2Params(
+        memoryCostKiB = kdf.memoryKiB,
+        timeCost = kdf.timeCost,
+        parallelism = kdf.parallelism,
+        keyLength = kdf.keyLength,
+        variant = CryptoFloors.argon2.variant,
+    )
+}
+
+private val policyJson = Json { ignoreUnknownKeys = true }
+
+fun applyServerCrypto(argonJson: String?, passwordJson: String?, chunkJson: String?, tagJson: String?) {
+    parseArgon(argonJson)?.let { ActiveCrypto.argon2 = CryptoFloors.resolveArgon2(it) }
+    parsePasswords(passwordJson)?.let { ActiveCrypto.passwords = CryptoFloors.resolvePasswords(it) }
+    parseChunkBytes(chunkJson)?.let { ActiveCrypto.chunkBytes = CryptoFloors.resolveChunkBytes(it) }
+    parseTags(tagJson)?.let { ActiveCrypto.fileTags = CryptoFloors.resolveFileTags(it) }
+}
+
+private fun parseArgon(raw: String?): Argon2Params? {
+    val root = policyObject(raw) ?: return null
+    return try {
+        val variant = root.getValue("variant").jsonPrimitive.content
+        if (variant != "Argon2id") {
+            return null
+        }
+        Argon2Params(
+            memoryCostKiB = root.getValue("memoryCostKiB").jsonPrimitive.int,
+            timeCost = root.getValue("timeCost").jsonPrimitive.int,
+            parallelism = root.getValue("parallelism").jsonPrimitive.int,
+            keyLength = root.getValue("keyLength").jsonPrimitive.int,
+            variant = variant,
+        )
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun parsePasswords(raw: String?): PasswordRules? {
+    val root = policyObject(raw) ?: return null
+    return try {
+        PasswordRules(
+            minAccountPasswordLength = root.getValue("minAccountPasswordLength").jsonPrimitive.int,
+            minCustomPasswordLength = root.getValue("minCustomPasswordLength").jsonPrimitive.int,
+            minSharePasswordLength = root.getValue("minSharePasswordLength").jsonPrimitive.int,
+            maxPasswordLength = root.getValue("maxPasswordLength").jsonPrimitive.int,
+            minCharacterClassesRequired = root.getValue("minCharacterClassesRequired").jsonPrimitive.int,
+            specialCharacters = root.getValue("specialCharacters").jsonPrimitive.content,
+        )
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun parseChunkBytes(raw: String?): Int? {
+    val root = policyObject(raw) ?: return null
+    return root["plaintextChunkSizeBytes"]?.jsonPrimitive?.policyInt()
+}
+
+private fun parseTags(raw: String?): FileTagsParams? {
+    val root = policyObject(raw) ?: return null
+    return try {
+        FileTagsParams(
+            maxTagsPerFile = root.getValue("maxTagsPerFile").jsonPrimitive.int,
+            maxTagLength = root.getValue("maxTagLength").jsonPrimitive.int,
+            maxTagsPerFilterQuery = root.getValue("maxTagsPerFilterQuery").jsonPrimitive.int,
+        )
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun policyObject(raw: String?): kotlinx.serialization.json.JsonObject? {
+    if (raw.isNullOrBlank()) {
+        return null
+    }
+    return try {
+        policyJson.parseToJsonElement(raw).jsonObject
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun kotlinx.serialization.json.JsonPrimitive.policyInt(): Int? {
+    return contentOrNull?.toIntOrNull()
 }

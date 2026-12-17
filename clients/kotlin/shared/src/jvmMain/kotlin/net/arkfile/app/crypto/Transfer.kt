@@ -18,7 +18,7 @@ fun chunkCountFor(plaintextSize: Long, chunkSize: Long): Long {
     return (plaintextSize + chunkSize - 1L) / chunkSize
 }
 
-fun totalEncryptedSize(plaintextSize: Long, chunkSize: Long = CryptoFloors.chunking.plaintextChunkSizeBytes.toLong()): Long {
+fun totalEncryptedSize(plaintextSize: Long, chunkSize: Long = ActiveCrypto.chunkBytes.toLong()): Long {
     val overhead = CryptoFloors.chunking.aes.overheadBytes.toLong()
     if (plaintextSize <= 0L) {
         return overhead
@@ -145,11 +145,25 @@ fun reserveDownloadName(directory: File, filename: String): File {
     val dot = safe.lastIndexOf('.')
     val stem = if (dot > 0) safe.substring(0, dot) else safe
     val ext = if (dot > 0) safe.substring(dot) else ""
-    var candidate = File(directory, safe)
+    val taken = directory.listFiles()?.map { it.name.lowercase() }?.toHashSet() ?: hashSetOf()
+    var candidate = safe
     var suffix = 2
-    while (candidate.exists() && suffix < 1000) {
-        candidate = File(directory, "$stem-$suffix$ext")
+    while (candidate.lowercase() in taken && suffix < 1000) {
+        candidate = "$stem-$suffix$ext"
         suffix += 1
     }
-    return candidate
+    return File(directory, candidate)
+}
+
+inline fun <T> File.streamUnlessFailed(block: (java.io.OutputStream) -> T): T {
+    var ok = false
+    try {
+        val value = outputStream().use { block(it) }
+        ok = true
+        return value
+    } finally {
+        if (!ok && exists()) {
+            delete()
+        }
+    }
 }

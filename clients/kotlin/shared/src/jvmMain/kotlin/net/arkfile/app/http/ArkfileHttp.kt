@@ -51,6 +51,7 @@ class ArkfileHttp(rawOrigin: String) {
 
     var accessToken: String? = null
     var refreshToken: String? = null
+    var onSessionEnded: ((ApiException) -> Unit)? = null
 
     init {
         val uri = try {
@@ -101,11 +102,14 @@ class ArkfileHttp(rawOrigin: String) {
             val current = accessToken ?: return@withLock
             val still = jwtExpiryMillis(current) ?: return@withLock
             if (still - System.currentTimeMillis() <= thresholdMs) {
-                if (!doRefresh()) {
-                    clearSession()
-                    throw ApiException(401, "session_logged_out", "The session could not be refreshed")
+                when (val outcome = doRefresh()) {
+                    RefreshOutcome.Ok -> generation += 1
+                    is RefreshOutcome.Ended -> {
+                        finishSession(outcome.error)
+                        throw outcome.error
+                    }
+                    is RefreshOutcome.Transient -> throw outcome.error
                 }
-                generation += 1
             }
         }
     }
@@ -181,32 +185,42 @@ class ArkfileHttp(rawOrigin: String) {
         if (authenticated && first.status.value == 401) {
             val failure = parse(first)
             if (isSessionEnded(failure.errorCode)) {
-                clearSession()
+                finishSession(failure)
                 throw failure
             }
-            val refreshed = refreshMutex.withLock {
+            val outcome = refreshMutex.withLock {
                 if (generation != seen) {
-                    true
-                } else if (doRefresh()) {
-                    generation += 1
-                    true
+                    RefreshOutcome.Ok
                 } else {
-                    false
+                    val refreshed = doRefresh()
+                    if (refreshed is RefreshOutcome.Ok) {
+                        generation += 1
+                    }
+                    refreshed
                 }
             }
-            if (refreshed && !accessToken.isNullOrEmpty()) {
-                val second = send(method, path, body, accessToken)
-                if (second.status.value in 200..299) {
-                    return parseOk(second)
+            when (outcome) {
+                RefreshOutcome.Ok -> {
+                    if (accessToken.isNullOrEmpty()) {
+                        finishSession(failure)
+                        throw failure
+                    }
+                    val second = send(method, path, body, accessToken)
+                    if (second.status.value in 200..299) {
+                        return parseOk(second)
+                    }
+                    val secondFailure = parse(second)
+                    if (second.status.value == 401) {
+                        finishSession(secondFailure)
+                    }
+                    throw secondFailure
                 }
-                val secondFailure = parse(second)
-                if (second.status.value == 401) {
-                    clearSession()
+                is RefreshOutcome.Ended -> {
+                    finishSession(outcome.error)
+                    throw outcome.error
                 }
-                throw secondFailure
+                is RefreshOutcome.Transient -> throw outcome.error
             }
-            clearSession()
-            throw failure
         }
         if (first.status.value !in 200..299) {
             throw parse(first)
@@ -214,26 +228,51 @@ class ArkfileHttp(rawOrigin: String) {
         return parseOk(first)
     }
 
-    private suspend fun doRefresh(): Boolean {
-        val refresh = refreshToken ?: return false
-        val response = send(
-            HttpMethod.Post,
-            "/api/refresh",
-            buildJsonObject { put("refresh_token", JsonPrimitive(refresh)) },
-            bearer = null,
+    private fun finishSession(error: ApiException) {
+        clearSession()
+        val notice = if (isSessionEnded(error.errorCode)) {
+            error
+        } else {
+            ApiException(error.status, "session_logged_out", sessionEndedMessage("session_logged_out"), error.data)
+        }
+        onSessionEnded?.invoke(notice)
+    }
+
+    private suspend fun doRefresh(): RefreshOutcome {
+        val refresh = refreshToken ?: return RefreshOutcome.Ended(
+            ApiException(401, "session_logged_out", sessionEndedMessage("session_logged_out")),
         )
+        val response = try {
+            send(
+                HttpMethod.Post,
+                "/api/refresh",
+                buildJsonObject { put("refresh_token", JsonPrimitive(refresh)) },
+                bearer = null,
+            )
+        } catch (err: Exception) {
+            return RefreshOutcome.Transient(err)
+        }
+        if (response.status.value == 401) {
+            val failure = parse(response)
+            val ended = if (isSessionEnded(failure.errorCode)) {
+                failure
+            } else {
+                ApiException(401, "session_logged_out", sessionEndedMessage("session_logged_out"), failure.data)
+            }
+            return RefreshOutcome.Ended(ended)
+        }
         if (response.status.value !in 200..299) {
-            return false
+            return RefreshOutcome.Transient(parse(response))
         }
         val data = unwrap(parseOk(response))
         val nextAccess = data.string("token")
         val nextRefresh = data.string("refresh_token")
         if (nextAccess.isNullOrEmpty() || nextRefresh.isNullOrEmpty()) {
-            return false
+            return RefreshOutcome.Transient(ApiException(response.status.value, null, "The session refresh was incomplete"))
         }
         accessToken = nextAccess
         refreshToken = nextRefresh
-        return true
+        return RefreshOutcome.Ok
     }
 
     private suspend fun sendRaw(
@@ -250,28 +289,38 @@ class ArkfileHttp(rawOrigin: String) {
         if (authenticated && response.status.value == 401) {
             val failure = parse(response)
             if (isSessionEnded(failure.errorCode)) {
-                clearSession()
+                finishSession(failure)
                 throw failure
             }
-            val refreshed = refreshMutex.withLock {
+            val outcome = refreshMutex.withLock {
                 if (generation != seen) {
-                    true
-                } else if (doRefresh()) {
-                    generation += 1
-                    true
+                    RefreshOutcome.Ok
                 } else {
-                    false
+                    val refreshed = doRefresh()
+                    if (refreshed is RefreshOutcome.Ok) {
+                        generation += 1
+                    }
+                    refreshed
                 }
             }
-            if (!refreshed || accessToken.isNullOrEmpty()) {
-                clearSession()
-                throw failure
+            when (outcome) {
+                RefreshOutcome.Ok -> {
+                    if (accessToken.isNullOrEmpty()) {
+                        finishSession(failure)
+                        throw failure
+                    }
+                }
+                is RefreshOutcome.Ended -> {
+                    finishSession(outcome.error)
+                    throw outcome.error
+                }
+                is RefreshOutcome.Transient -> throw outcome.error
             }
             bearer = accessToken
             response = sendBytes(method, path, bytes, extraHeaders, bearer, longTransfer)
             if (response.status.value == 401) {
                 val again = parse(response)
-                clearSession()
+                finishSession(again)
                 throw again
             }
         }
@@ -388,6 +437,24 @@ class ArkfileHttp(rawOrigin: String) {
 
         fun isSessionEnded(code: String?): Boolean = code != null && code in sessionEnded
 
+        fun sessionEndedMessage(code: String?): String = when (code) {
+            "session_idle" -> "Your session ended after 6 hours without activity. Please log in again."
+            "session_absolute" -> "Your session ended 24 hours after you signed in. Please log in again."
+            else -> "This session is no longer valid. Please log in again."
+        }
+
+        fun browserHttpsUrl(raw: String): String {
+            val uri = try {
+                URI(raw.trim())
+            } catch (_: Exception) {
+                throw IllegalArgumentException("That link is not a valid https URL")
+            }
+            if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank()) {
+                throw IllegalArgumentException("Only https links can be opened in the browser")
+            }
+            return uri.toASCIIString()
+        }
+
         fun unwrap(root: JsonObject): JsonObject = root["data"]?.jsonObject ?: root
 
         fun jwtExpiryMillis(token: String): Long? {
@@ -436,6 +503,12 @@ class ArkfileHttp(rawOrigin: String) {
             }
         }
     }
+}
+
+private sealed class RefreshOutcome {
+    object Ok : RefreshOutcome()
+    data class Ended(val error: ApiException) : RefreshOutcome()
+    data class Transient(val error: Exception) : RefreshOutcome()
 }
 
 fun JsonObject.string(key: String): String? {
