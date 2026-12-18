@@ -240,7 +240,7 @@ func (khm *KeyHealthMonitor) checkJWTSigningKey(component *KeyComponent) {
 		return
 	}
 
-	seed, err := km.GetKey(keyID, "jwt")
+	rawKey, err := km.GetKey(keyID, "jwt")
 	if err != nil {
 		component.Status = HealthStatusCritical
 		component.AlertLevel = "CRITICAL"
@@ -250,17 +250,19 @@ func (khm *KeyHealthMonitor) checkJWTSigningKey(component *KeyComponent) {
 		return
 	}
 
-	if len(seed) != 32 {
+	alg, err := auth.InspectJWTKeyMaterial(rawKey)
+	if err != nil {
 		component.Status = HealthStatusCritical
 		component.AlertLevel = "CRITICAL"
-		component.ErrorMessage = fmt.Sprintf("JWT signing key %s has wrong length: %d", keyID, len(seed))
-		component.Details["issue"] = "wrong_seed_length"
+		component.ErrorMessage = fmt.Sprintf("JWT signing key %s is invalid: %v", keyID, err)
+		component.Details["issue"] = "invalid_key_material"
 		component.Details["key_id"] = keyID
 		return
 	}
 
 	component.Details["key_id"] = keyID
-	component.Details["seed_bytes"] = len(seed)
+	component.Details["algorithm"] = alg
+	component.Details["key_bytes"] = len(rawKey)
 	component.Status = HealthStatusHealthy
 	component.AlertLevel = "INFO"
 }

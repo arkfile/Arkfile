@@ -102,7 +102,7 @@ func TestAdminStackHead_RejectsFullTokenWithRequiresMFATrue(t *testing.T) {
 			ID:        "crafted-token",
 		},
 	}
-	tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	tok := jwt.NewWithClaims(auth.GetJWTFullSigningMethod(), claims)
 	crafted, err := tok.SignedString(auth.GetJWTFullPrivateKey())
 	if err != nil {
 		t.Fatalf("sign crafted token: %v", err)

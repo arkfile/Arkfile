@@ -562,7 +562,7 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     logStep('account-upload', 'Upload success message detected');
 
     // Give the app a moment to refresh the file list automatically
-    await sharedPage.waitForTimeout(3000);
+    await findFileItem(sharedPage, TEST_FILE_NAME).waitFor({ state: 'visible', timeout: 3_000 }).catch(() => {});
 
     // Belt-and-suspenders: if the file doesn't appear in the list (e.g. refresh failed), reload
     let appeared = await fileExistsInList(sharedPage, TEST_FILE_NAME);
@@ -651,7 +651,7 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     await waitForBodyText(sharedPage, 'uploaded successfully', 180_000);
     logStep('file-deletion', 'Delete-test file uploaded');
 
-    await sharedPage.waitForTimeout(3000);
+    await findFileItem(sharedPage, deleteFileName).waitFor({ state: 'visible', timeout: 3_000 }).catch(() => {});
 
     // Ensure file appears in list (reload if needed)
     let appeared = await fileExistsInList(sharedPage, deleteFileName);
@@ -733,7 +733,7 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     logStep('custom-upload', 'Upload success message detected');
 
     // Give the app a moment to refresh the file list automatically
-    await sharedPage.waitForTimeout(3000);
+    await findFileItem(sharedPage, CUSTOM_FILE_NAME).waitFor({ state: 'visible', timeout: 3_000 }).catch(() => {});
 
     // Belt-and-suspenders: if the file doesn't appear in the list, reload
     let customAppeared = await fileExistsInList(sharedPage, CUSTOM_FILE_NAME);
@@ -884,7 +884,7 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     await sharedPage.fill('#uploadTagsInput', 'PC-1, folder-A');
     await sharedPage.click('#upload-file-btn');
     await waitForBodyText(sharedPage, 'uploaded successfully', 180_000);
-    await sharedPage.waitForTimeout(2000);
+    await findFileItem(sharedPage, tagsFileName).waitFor({ state: 'visible', timeout: 2_000 }).catch(() => {});
 
     let appeared = await fileExistsInList(sharedPage, tagsFileName);
     if (!appeared) {
@@ -1292,8 +1292,26 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     await saveDownload(await beforeExpiry, 'share_c_before_expiry.bin');
     console.log('[OK] Share C download before expiry succeeded');
 
-    logStep('share-expiry', 'Waiting 65s for Share C to expire...');
-    await new Promise((resolve) => setTimeout(resolve, 65_000));
+    logStep('share-expiry', 'Expiring Share C via dev-test API...');
+    const expireStatus = await sharedPage.evaluate(async (id: string) => {
+      const csrfName = '__Host-arkfile-csrf=';
+      const csrf = document.cookie
+        .split(';')
+        .map((value) => value.trim())
+        .find((value) => value.startsWith(csrfName))
+        ?.slice(csrfName.length) ?? '';
+      const response = await fetch('/api/dev-test/shares/expire-self', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': decodeURIComponent(csrf),
+        },
+        body: JSON.stringify({ share_id: id }),
+      });
+      return response.status;
+    }, shareCId);
+    expect(expireStatus).toBe(200);
 
     logStep('share-expiry', 'Attempting download after expiry...');
     // Server returns 403.html at page level for expired shares (before rendering shared.html).

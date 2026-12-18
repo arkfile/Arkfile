@@ -44,6 +44,17 @@ type shareEnumerationGuard struct {
 
 var enumGuard *shareEnumerationGuard
 
+// ResetShareEnumerationGuard clears all tracked share-enumeration state.
+// Used by the dev-only e2e reset endpoint and tests.
+func ResetShareEnumerationGuard() {
+	if enumGuard == nil {
+		return
+	}
+	enumGuard.mu.Lock()
+	enumGuard.trackers = make(map[string]*enumerationTracker)
+	enumGuard.mu.Unlock()
+}
+
 func init() {
 	enumGuard = &shareEnumerationGuard{
 		trackers: make(map[string]*enumerationTracker),

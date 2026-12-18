@@ -467,7 +467,7 @@ build_go_binaries_static() {
     
     local PROD_BUILD_FLAGS=""
     if [ "$PRODUCTION_BUILD" = "true" ]; then
-        PROD_BUILD_FLAGS="-mod=vendor"
+        PROD_BUILD_FLAGS="-a -mod=vendor"
     fi
 
     # Server: OPAQUE only (no libfido2), fully static.
@@ -477,7 +477,7 @@ build_go_binaries_static() {
 
     echo "Building arkfile server..."
     # shellcheck disable=SC2086
-    "$GO_BINARY" build -a $PROD_BUILD_FLAGS $REPRO_FLAGS -ldflags "$SERVER_LDFLAGS" -o ${BUILD_DIR}/${APP_NAME} .
+    "$GO_BINARY" build $PROD_BUILD_FLAGS $REPRO_FLAGS -ldflags "$SERVER_LDFLAGS" -o ${BUILD_DIR}/${APP_NAME} .
     echo -e "${GREEN}[OK] arkfile server built${NC}"
 
     # CLI binaries: OPAQUE + vendored libfido2 for security-key MFA.
@@ -494,12 +494,12 @@ build_go_binaries_static() {
     
     echo "Building arkfile-client..."
     # shellcheck disable=SC2086
-    "$GO_BINARY" build -a $PROD_BUILD_FLAGS $REPRO_FLAGS -ldflags "$CLI_LDFLAGS" -o ${BUILD_DIR}/arkfile-client ./cmd/arkfile-client
+    "$GO_BINARY" build $PROD_BUILD_FLAGS $REPRO_FLAGS -ldflags "$CLI_LDFLAGS" -o ${BUILD_DIR}/arkfile-client ./cmd/arkfile-client
     echo -e "${GREEN}[OK] arkfile-client built${NC}"
     
     echo "Building arkfile-admin..."
     # shellcheck disable=SC2086
-    "$GO_BINARY" build -a $PROD_BUILD_FLAGS $REPRO_FLAGS -ldflags "$CLI_LDFLAGS" -o ${BUILD_DIR}/arkfile-admin ./cmd/arkfile-admin
+    "$GO_BINARY" build $PROD_BUILD_FLAGS $REPRO_FLAGS -ldflags "$CLI_LDFLAGS" -o ${BUILD_DIR}/arkfile-admin ./cmd/arkfile-admin
     echo -e "${GREEN}[OK] arkfile-admin built${NC}"
     
     export CGO_ENABLED=0

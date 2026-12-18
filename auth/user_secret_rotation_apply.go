@@ -65,7 +65,7 @@ func ApplyUserSecretMasterRotation(opts ApplyUserSecretMasterRotationOptions) (c
 		return stats, fmt.Errorf("failed to load JWT verification keys: %w", err)
 	}
 
-	payload, err := VerifyUserSecretRotationMandate(opts.Mandate, GetJWTFullPublicKey())
+	payload, err := VerifyUserSecretRotationMandateAnyKey(opts.Mandate, GetJWTFullVerificationKeys())
 	if err != nil {
 		return stats, err
 	}

@@ -28,15 +28,19 @@ func AdminRotateJWTKeys(c echo.Context) error {
 		&adminUsername,
 		nil,
 		map[string]interface{}{
-			"operation":    "jwt_signing_key_rotate",
-			"temp_version": result.TempVersion,
-			"full_version": result.FullVersion,
+			"operation":      "jwt_signing_key_rotate",
+			"temp_version":   result.TempVersion,
+			"full_version":   result.FullVersion,
+			"temp_algorithm": result.TempAlgorithm,
+			"full_algorithm": result.FullAlgorithm,
 		},
 	)
 
 	return JSONResponse(c, http.StatusOK, "JWT signing keys rotated", map[string]interface{}{
-		"temp_version": result.TempVersion,
-		"full_version": result.FullVersion,
+		"temp_version":   result.TempVersion,
+		"full_version":   result.FullVersion,
+		"temp_algorithm": result.TempAlgorithm,
+		"full_algorithm": result.FullAlgorithm,
 	})
 }
 

@@ -689,11 +689,30 @@ wait_for_totp_window() {
     sleep "$((seconds_to_wait + 1))"
 }
 
+dev_reset_totp_replay() {
+    local user="$1"
+    local admin_token code
+    admin_token=$(jq -r '.access_token // empty' "$HOME/.arkfile-admin-session.json" 2>/dev/null)
+    if [ -z "$admin_token" ]; then
+        return 1
+    fi
+    code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST \
+        -H "Authorization: Bearer $admin_token" \
+        -H "Content-Type: application/json" \
+        -d "{\"username\":\"$user\"}" \
+        "$SERVER_URL/api/admin/dev-test/totp-replay/reset" 2>/dev/null)
+    [ "$code" = "200" ]
+}
+
 wait_for_totp_window_if_used() {
     local user="$1"
     local state_file="$TOTP_WINDOW_DIR/$user"
     local current_window=$(( $(date +%s) / 30 ))
     if [ ! -f "$state_file" ] || [ "$(cat "$state_file")" = "$current_window" ]; then
+        if dev_reset_totp_replay "$user"; then
+            info "Cleared TOTP replay log for $user via dev-test API"
+            return 0
+        fi
         wait_for_totp_window
     fi
 }
@@ -1100,6 +1119,33 @@ run_user_authentication() {
     user_mfa_reenroll_via_backup "MFA re-enrollment via backup code" "$reenroll_code" "$old_secret"
     user_mfa_verify_after_reset "MFA verify after re-enrollment"
     user_login_with_totp "Login with new MFA secret after re-enrollment"
+
+    scenario "TOTP replay protection rejects reusing the same code in one window"
+    local replay_code replay_out replay_rc replay_home
+    replay_code=$(generate_totp_code "$TEST_USER_TOTP_SECRET") || replay_code=""
+    replay_home="$TEST_DATA_DIR/home-totp-replay"
+    rm -rf "$replay_home"
+    mkdir -p "$replay_home"
+    chmod 700 "$replay_home"
+    if [ -n "$replay_code" ]; then
+        safe_exec replay_out replay_rc env HOME="$replay_home" bash -c "printf '%s\n' '$TEST_PASSWORD' | $CLIENT \
+            --server-url '$SERVER_URL' \
+            --tls-insecure \
+            --username '$TEST_USERNAME' \
+            login \
+            --password-stdin \
+            --totp-code '$replay_code' \
+            --non-interactive"
+        if [ $replay_rc -ne 0 ] && [ ! -e "$replay_home/.arkfile-session.json" ]; then
+            record_test "TOTP code replay rejected within same window" "PASS"
+        else
+            error "Expected TOTP replay to be rejected (exit=$replay_rc):"; echo "$replay_out"
+            record_test "TOTP code replay rejected within same window" "FAIL"
+        fi
+    else
+        record_test "TOTP code replay rejected within same window" "FAIL"
+    fi
+    rm -rf "$replay_home"
 
     scenario "One-shot backup code login as $TEST_USERNAME"
     user_login_with_backup_code "One-shot backup code login"
@@ -2783,15 +2829,29 @@ run_shares() {
     share_download_with_password "$SHARE_C_PASSWORD" "$SHARE_C_ID" "$dl_c1_file" "Share C download before expiry" "false"
     rm -f "$dl_c1_file"
 
-    local now_ts
-    now_ts=$(date +%s)
-    local expiry_ts=$((SHARE_C_CREATED_AT + 60 + 5))
-    local wait_seconds=$((expiry_ts - now_ts))
-    if [ $wait_seconds -lt 0 ]; then
-        wait_seconds=0
+    local admin_token expire_code
+    admin_token=$(jq -r '.access_token // empty' "$HOME/.arkfile-admin-session.json" 2>/dev/null)
+    expire_code="000"
+    if [ -n "$admin_token" ] && [ -n "$SHARE_C_ID" ]; then
+        expire_code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $admin_token" \
+            -H "Content-Type: application/json" \
+            -d "{\"share_id\":\"$SHARE_C_ID\"}" \
+            "$SERVER_URL/api/admin/dev-test/shares/expire" 2>/dev/null)
     fi
-    info "Smart sleep: waiting ${wait_seconds}s for Share C to expire..."
-    sleep "$wait_seconds"
+    if [ "$expire_code" = "200" ]; then
+        info "Expired Share C via dev-test API"
+    else
+        local now_ts
+        now_ts=$(date +%s)
+        local expiry_ts=$((SHARE_C_CREATED_AT + 60 + 5))
+        local wait_seconds=$((expiry_ts - now_ts))
+        if [ $wait_seconds -lt 0 ]; then
+            wait_seconds=0
+        fi
+        info "Smart sleep: waiting ${wait_seconds}s for Share C to expire..."
+        sleep "$wait_seconds"
+    fi
 
     local dl_c2_file="$TEST_DATA_DIR/share_c_dl2.bin"
     share_download_with_password "$SHARE_C_PASSWORD" "$SHARE_C_ID" "$dl_c2_file" "Share C download after expiry rejected" "true"
@@ -5924,6 +5984,21 @@ run_teardown() {
     local out code
     safe_exec out code $CLIENT --server-url "$SERVER_URL" --tls-insecure logout || true
     info "User logout (idempotent - may already be logged out)"
+
+    # Clear test user's TOTP replay window and localhost's share enumeration
+    # guard before admin logout so e2e-playwright.sh starts from a clean state.
+    if dev_reset_totp_replay "$TEST_USERNAME"; then
+        mark_totp_user_unused "$TEST_USERNAME"
+    fi
+    local teardown_admin_token
+    teardown_admin_token=$(jq -r '.access_token // empty' "$HOME/.arkfile-admin-session.json" 2>/dev/null)
+    if [ -n "$teardown_admin_token" ]; then
+        curl -sk -o /dev/null -X POST \
+            -H "Authorization: Bearer $teardown_admin_token" \
+            -H "Content-Type: application/json" \
+            -d '{}' \
+            "$SERVER_URL/api/admin/dev-test/share-enumeration/reset" 2>/dev/null || true
+    fi
 
     logout_admin_session "Admin logout"
 

@@ -1,7 +1,7 @@
 # Post-Quantum Cryptography Migration Plan
 
 Date: 2026-04-06
-Status: Research Complete, Phases 1-2 Complete
+Status: Research Complete, Phases 1-3 Complete
 
 ## Background
 
@@ -31,6 +31,7 @@ Reference: age v1.3.0 added PQ recipients; age will soon warn/error on non-PQ ty
 | TOTP codes | HMAC-SHA1 (6 digits) | Symmetric MAC; code space is the limit |
 | Share envelope encryption | AES-256-GCM-AAD | Symmetric |
 | Metadata encryption | AES-256-GCM | Symmetric |
+| Session JWTs | HS512 (HMAC-SHA512, 64-byte secret) | Symmetric MAC; Shor does not apply and Grover leaves 256-bit PQ security |
 
 Arkfile's core advantage: the entire file encryption chain (password -> Argon2id -> KEK -> AES-256-GCM(FEK) -> AES-256-GCM(data)) is 100% quantum-safe. Files stored in S3 are NOT vulnerable to SNDL attacks.
 
@@ -41,7 +42,6 @@ Arkfile's core advantage: the entire file encryption chain (password -> Argon2id
 | Classical TLS fallback | ECDHE P-384 | Shor breaks ECDLP; SNDL on sessions that did not negotiate a hybrid | CRITICAL |
 | TLS certificates | ECDSA P-384 | Shor breaks ECDSA; enables active MitM | HIGH |
 | OPAQUE auth | Ristretto255, X25519 (libsodium) | Shor breaks all ECC-based OPRF/key exchange | CRITICAL (but no PQ replacement exists) |
-| JWT signing | Ed25519 | Shor breaks EdDSA; enables token forgery | HIGH |
 | Internal TLS (rqlite, SeaweedFS) | ECDSA P-384 | Same as external TLS | HIGH |
 
 ## Migration Phases
@@ -76,22 +76,25 @@ Completed actions:
 - [x] docs/setup.md: Updated TLS protocol documentation
 - [x] docs/wip/go-utils-project.md: Removed TLS 1.2 option references
 
-### Phase 3: JWT Signing Migration (Future)
+### Phase 3: JWT Signing Migration [DONE]
 
-Effort: Medium
-Impact: Prevents JWT forgery by CRQC
-Breaking: JWT format change; tokens get larger
+Effort: Low
+Impact: Eliminates 256-bit ECC from session JWTs and makes session token authentication quantum-safe without inflating cookies
+Compatibility: Zero-downtime online rotation from legacy Ed25519 (`EdDSA`) to `HS512`
 
-Current: Ed25519 (EdDSA) -- 32-byte public key, 64-byte signatures
-Target: ML-DSA-44 (FIPS 204) -- 1312-byte public key, 2420-byte signatures
+Previous: Ed25519 (`EdDSA`, 256-bit ECC) -- 32-byte seed, 64-byte signatures
+Current: `HS512` (HMAC-SHA512) -- 64-byte (512-bit) symmetric secret per tier, 64-byte MAC
 
-Requirements:
-- golang-jwt library needs ML-DSA signing method support
-- JWT tokens will be significantly larger (~2.5KB signatures vs 64 bytes)
-- All JWT middleware and verification must be updated
-- Token rotation during migration
+Why `HS512` is assumed quantum-safe for Arkfile:
+- Only the Arkfile server mints and verifies session JWTs (there are no external or third-party JWT verifiers, and offline `arkfile-admin` mandate verification already reads `system_keys`).
+- HMAC-SHA512 is a symmetric primitive with no elliptic-curve or lattice assumptions. Shor's algorithm does not apply, and Grover's algorithm only halves symmetric search strength, leaving 256 bits of post-quantum security for a 512-bit secret.
+- A 64-byte MAC stays tiny inside the 4,096-byte browser cookie limit (`__Host-arkfile-token`), whereas multi-kilobyte asymmetric PQ signatures (such as ML-DSA) would crowd or exceed browser cookie limits.
+- Algorithm confusion is blocked because each key in the versioned ring is bound to its exact `jwt.SigningMethod`, `jwt.WithValidMethods` only allows algorithms present in the ring, and retiring legacy `v1` removes `EdDSA` automatically.
 
-Since Arkfile is greenfield with no deployments, this can be a clean switch rather than a gradual migration. No backwards compatibility needed.
+Actions:
+- [x] Bootstrap fresh deployments with 64-byte `HS512` secrets for both temp and full tiers (`auth/keys.go`)
+- [x] Rotate existing deployments from legacy 32-byte Ed25519 (`EdDSA`) to `HS512` via `arkfile-admin rotate-jwt-keys rotate --confirm`, keeping legacy `EdDSA` in the verification ring during the overlap window and dropping it on `retire --version N --confirm`
+- [x] Update offline rotation mandates and `monitoring/key_health.go` to support both `HS512` and legacy Ed25519 keys during overlap
 
 ### Phase 4: TLS Certificate Signatures (Future)
 
@@ -158,11 +161,11 @@ With Phase 1 complete (PQ TLS key exchange):
 
 On December 2, 2026 the NSA told National Security Systems to accelerate the move to CNSA 2.0. On December 5, Anthropic and OpenAI said unreleased models had found pre-existing mathematical weaknesses in some deployed public-key cryptography, that NIST's post-quantum standards are not affected, and that the findings are not an immediate public break. They did not name the algorithm. Filippo Valsorda's reading of the advisory is that 256-bit curves (P-256, X25519, Ed25519, and the related Ristretto255) are the likely worry, that P-384 remains a usable classical interim, and that ML-KEM and ML-DSA are the destination. That reading is an inference, not a confirmed break.
 
-Arkfile's file encryption is not in this set. AES-256-GCM, SHA-256, HMAC, HKDF, and Argon2id are symmetric primitives. Public and newly generated internal certificates use ECDSA P-384. The remaining 256-bit elliptic-curve uses include Ed25519 session JWTs, WebAuthn ES256 (P-256), and OPAQUE. The hybrid handshake is not plain 256-bit ECC: if ML-KEM-768 holds, a later weakness in X25519 alone does not decrypt a previously recorded session that actually negotiated `X25519MLKEM768`.
+Arkfile's file encryption is not in this set. AES-256-GCM, SHA-256, HMAC, HKDF, and Argon2id are symmetric primitives. Public and newly generated internal certificates use ECDSA P-384. Session JWTs have moved off 256-bit ECC (Ed25519) to `HS512` (HMAC-SHA512), which is symmetric and quantum-safe. The remaining 256-bit elliptic-curve uses are WebAuthn ES256 (P-256) and OPAQUE. The hybrid handshake is not plain 256-bit ECC: if ML-KEM-768 holds, a later weakness in X25519 alone does not decrypt a previously recorded session that actually negotiated `X25519MLKEM768`.
 
 Arkfile's public Caddy templates and direct HTTPS listener replace the plain X25519 and P-256 fallbacks with P-384. Clients offering neither `X25519MLKEM768` nor P-384 cannot connect. The explicit group list excludes newer Go defaults until they are reviewed and added deliberately. Retiring the P-384 fallback would require all supported clients to offer a hybrid group.
 
-JWTs can move to ECDSA P-384. Login does not depend on the signing algorithm, so an existing user's next login receives a P-384 token and their files, shares, and MFA enrollment stay put. Tokens already issued are Ed25519, and `auth/jwt.go` accepts only EdDSA, so a hard cutover logs every current session out. Keeping the old Ed25519 verification keys until those tokens expire leaves current sessions working. `rotate-jwt-keys` only rotates Ed25519 versions; it does not start signing P-384. P-384 is an interim. ML-DSA is the post-quantum replacement, and its signatures are several kilobytes.
+Session JWTs now default to `HS512` (HMAC-SHA512 with a 64-byte / 512-bit secret per tier) on fresh deployments and on every `arkfile-admin rotate-jwt-keys rotate --confirm` call. Because only the Arkfile server mints and verifies session tokens, symmetric HMAC-SHA512 avoids elliptic-curve and lattice assumptions altogether: Shor's algorithm does not apply to HMAC, Grover's algorithm at most halves symmetric strength (leaving 256-bit post-quantum security), and the 64-byte MAC fits easily inside browser cookie limits. Existing deployments carrying legacy 32-byte Ed25519 (`EdDSA`) keys keep loading and verifying them across the upgrade; rotating mints `HS512` keys as the new active versions while keeping the old Ed25519 versions in the verification ring until the access-token lifetime elapses, and `arkfile-admin rotate-jwt-keys retire --version N --confirm` drops the old Ed25519 keys and stops accepting `EdDSA` automatically.
 
 WebAuthn cannot leave ES256 until authenticators and browsers offer something else. Forcing P-384 or ML-DSA would disable hardware keys that only hold a P-256 credential. TOTP is the second factor that does not use these curves.
 

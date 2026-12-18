@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"crypto/ed25519"
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
@@ -71,8 +70,8 @@ func IssueEnvelopeRotationMandate(db *sql.DB, adminUsername string) (mandate str
 }
 
 // VerifyEnvelopeRotationMandate validates the mandate signature and payload fields.
-func VerifyEnvelopeRotationMandate(mandate string, publicKey ed25519.PublicKey) (*EnvelopeRotationMandatePayload, error) {
-	payload, err := parseSignedEnvelopeRotationMandate(mandate, publicKey)
+func VerifyEnvelopeRotationMandate(mandate string, verifyKey any) (*EnvelopeRotationMandatePayload, error) {
+	payload, err := parseSignedEnvelopeRotationMandate(mandate, verifyKey)
 	if err != nil {
 		return nil, err
 	}
@@ -88,6 +87,23 @@ func VerifyEnvelopeRotationMandate(mandate string, publicKey ed25519.PublicKey) 
 		return nil, fmt.Errorf("rotation mandate expired")
 	}
 	return payload, nil
+}
+
+// VerifyEnvelopeRotationMandateAnyKey validates the mandate against any
+// currently accepted full-tier verification key so mandates survive key rotation.
+func VerifyEnvelopeRotationMandateAnyKey(mandate string, keys []JWTVerificationKey) (*EnvelopeRotationMandatePayload, error) {
+	var lastErr error
+	for _, k := range keys {
+		payload, err := VerifyEnvelopeRotationMandate(mandate, k.Key)
+		if err == nil {
+			return payload, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no verification keys available")
+	}
+	return nil, lastErr
 }
 
 // ConsumeEnvelopeRotationMandate marks a mandate nonce as used.
@@ -108,17 +124,20 @@ func ConsumeEnvelopeRotationMandate(db *sql.DB, nonce string) error {
 	return nil
 }
 
-func signEnvelopeRotationMandate(payload EnvelopeRotationMandatePayload, privateKey ed25519.PrivateKey) (string, error) {
+func signEnvelopeRotationMandate(payload EnvelopeRotationMandatePayload, signKey any) (string, error) {
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal mandate payload: %w", err)
 	}
-	sig := ed25519.Sign(privateKey, payloadJSON)
+	sig, err := signWithJWTKey(payloadJSON, signKey)
+	if err != nil {
+		return "", fmt.Errorf("failed to sign mandate payload: %w", err)
+	}
 	return base64.RawURLEncoding.EncodeToString(payloadJSON) + "." +
 		base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
-func parseSignedEnvelopeRotationMandate(mandate string, publicKey ed25519.PublicKey) (*EnvelopeRotationMandatePayload, error) {
+func parseSignedEnvelopeRotationMandate(mandate string, verifyKey any) (*EnvelopeRotationMandatePayload, error) {
 	parts := strings.Split(mandate, ".")
 	if len(parts) != 2 {
 		return nil, fmt.Errorf("invalid mandate format")
@@ -131,7 +150,7 @@ func parseSignedEnvelopeRotationMandate(mandate string, publicKey ed25519.Public
 	if err != nil {
 		return nil, fmt.Errorf("invalid mandate signature encoding: %w", err)
 	}
-	if !ed25519.Verify(publicKey, payloadJSON, sig) {
+	if !verifyWithJWTKey(payloadJSON, sig, verifyKey) {
 		return nil, fmt.Errorf("invalid mandate signature")
 	}
 	var payload EnvelopeRotationMandatePayload

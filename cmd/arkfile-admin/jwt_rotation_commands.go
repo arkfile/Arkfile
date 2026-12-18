@@ -73,7 +73,13 @@ func handleRotateJWTKeysRotate(client *HTTPClient, config *AdminConfig, args []s
 
 	tempVersion, _ := resp.Data["temp_version"].(float64)
 	fullVersion, _ := resp.Data["full_version"].(float64)
-	fmt.Printf("JWT signing keys rotated. Active versions are now temp=v%d, full=v%d.\n", int(tempVersion), int(fullVersion))
+	tempAlg, _ := resp.Data["temp_algorithm"].(string)
+	fullAlg, _ := resp.Data["full_algorithm"].(string)
+	if tempAlg != "" && fullAlg != "" {
+		fmt.Printf("JWT signing keys rotated. Active versions are now temp=v%d (%s), full=v%d (%s).\n", int(tempVersion), tempAlg, int(fullVersion), fullAlg)
+	} else {
+		fmt.Printf("JWT signing keys rotated. Active versions are now temp=v%d, full=v%d.\n", int(tempVersion), int(fullVersion))
+	}
 	fmt.Println("The previous versions remain valid for verification until their tokens expire.")
 	fmt.Println("After the access-token lifetime has elapsed you may retire the old version:")
 	fmt.Printf("    arkfile-admin rotate-jwt-keys retire --version %d --confirm\n", int(fullVersion)-1)

@@ -13,23 +13,23 @@ import (
 )
 
 func verifyFullTokenAnyKey(tokenString string) (*jwt.Token, error) {
-	parser := jwt.NewParser(
-		jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
+	return parseJWTAnyKey(
+		tokenString,
+		GetJWTFullVerificationKeys(),
 		jwt.WithAudience(AudienceAPI),
 		jwt.WithIssuer(Issuer),
 		jwt.WithExpirationRequired(),
 	)
-	return parseEdDSAAnyKey(parser, tokenString, GetJWTFullVerificationKeys())
 }
 
 func verifyTempMFATokenAnyKey(tokenString string) (*jwt.Token, error) {
-	parser := jwt.NewParser(
-		jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
+	return parseJWTAnyKey(
+		tokenString,
+		GetJWTTempVerificationKeys(),
 		jwt.WithAudience(AudienceMFA),
 		jwt.WithIssuer(Issuer),
 		jwt.WithExpirationRequired(),
 	)
-	return parseEdDSAAnyKey(parser, tokenString, GetJWTTempVerificationKeys())
 }
 
 // runHandlerWithBearer drives a pre-built echo handler with an optional Bearer
@@ -296,8 +296,8 @@ func TestLoadJWTRing_FallsBackToMaxVersionWhenMetadataMissing(t *testing.T) {
 	if ring.activeVersion != 3 {
 		t.Fatalf("expected active version 3 (max present), got %d", ring.activeVersion)
 	}
-	if len(ring.verifyPubs) != 2 {
-		t.Fatalf("expected 2 verification keys, got %d", len(ring.verifyPubs))
+	if len(ring.verifyKeys) != 2 {
+		t.Fatalf("expected 2 verification keys, got %d", len(ring.verifyKeys))
 	}
 }
 
@@ -354,8 +354,123 @@ func TestLoadJWTRing_RespectsValidMetadata(t *testing.T) {
 		t.Fatalf("expected active version 1 from metadata, got %d", ring.activeVersion)
 	}
 	wantPub := ed25519.NewKeyFromSeed(seed1).Public().(ed25519.PublicKey)
-	if !ring.signingPub.Equal(wantPub) {
+	gotPub, ok := ring.signing.verKey.(ed25519.PublicKey)
+	if !ok || !gotPub.Equal(wantPub) {
 		t.Fatal("active signing key does not match the version named by metadata")
+	}
+}
+
+// TestJWTKeyRotation_Ed25519ToHS512MigrationOverlapAndRetire simulates an
+// existing production deployment upgrading from legacy 32-byte Ed25519 keys
+// to 64-byte HS512 (HMAC-SHA512) secrets via online rotation and retiring the
+// legacy version.
+func TestJWTKeyRotation_Ed25519ToHS512MigrationOverlapAndRetire(t *testing.T) {
+	km, err := crypto.GetKeyManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Clear any existing JWT rows in the shared test DB and restore afterwards.
+	clearAll := func() {
+		for _, prefix := range []string{jwtTempKeyIDPrefix, jwtFullKeyIDPrefix} {
+			versions, _ := listJWTVersions(km, prefix)
+			for _, v := range versions {
+				_ = km.DeleteKey(prefix + strconv.Itoa(v))
+			}
+		}
+		_ = km.DeleteKey(jwtTempActiveVersionKeyID)
+		_ = km.DeleteKey(jwtFullActiveVersionKeyID)
+		ResetKeysForTest()
+	}
+	clearAll()
+	defer clearAll()
+
+	// Seed legacy 32-byte Ed25519 v1 keys for both tiers.
+	storeRingSeed(t, km, jwtTempKeyIDPrefix+"1", 0x41)
+	storeRingSeed(t, km, jwtFullKeyIDPrefix+"1", 0x42)
+
+	if err := LoadJWTKeys(); err != nil {
+		t.Fatalf("failed to load legacy Ed25519 keys: %v", err)
+	}
+	tempAlg, fullAlg, err := ActiveJWTKeyAlgorithms()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tempAlg != jwt.SigningMethodEdDSA.Alg() || fullAlg != jwt.SigningMethodEdDSA.Alg() {
+		t.Fatalf("expected legacy EdDSA before rotation, got temp=%s full=%s", tempAlg, fullAlg)
+	}
+
+	legacyFull, _, err := GenerateFullAccessToken("legacy-user", "legacy-family", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyTemp, _, err := GenerateTemporaryMFAToken("legacy-user")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Rotate to HS512 (v2).
+	res, err := RotateJWTSigningKeys()
+	if err != nil {
+		t.Fatalf("rotation to HS512 failed: %v", err)
+	}
+	if res.TempVersion != 2 || res.FullVersion != 2 {
+		t.Fatalf("expected v2 for both tiers, got temp=v%d full=v%d", res.TempVersion, res.FullVersion)
+	}
+	if res.TempAlgorithm != jwt.SigningMethodHS512.Alg() || res.FullAlgorithm != jwt.SigningMethodHS512.Alg() {
+		t.Fatalf("expected HS512 after rotation, got temp=%s full=%s", res.TempAlgorithm, res.FullAlgorithm)
+	}
+
+	newFull, _, err := GenerateFullAccessToken("hs512-user", "hs512-family", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newTemp, _, err := GenerateTemporaryMFAToken("hs512-user")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	okHandler := func(c echo.Context) error { return c.NoContent(http.StatusOK) }
+	fullMW := JWTMiddleware()(okHandler)
+	mfaMW := MFAJWTMiddleware()(okHandler)
+
+	// During overlap, both legacy EdDSA and new HS512 tokens must pass middleware and revocation parsing.
+	if code, err := runHandlerWithBearer(fullMW, legacyFull); err != nil || code != http.StatusOK {
+		t.Fatalf("legacy EdDSA full token rejected during overlap: code=%d err=%v", code, err)
+	}
+	if code, err := runHandlerWithBearer(fullMW, newFull); err != nil || code != http.StatusOK {
+		t.Fatalf("new HS512 full token rejected during overlap: code=%d err=%v", code, err)
+	}
+	if code, err := runHandlerWithBearer(mfaMW, legacyTemp); err != nil || code != http.StatusOK {
+		t.Fatalf("legacy EdDSA temp token rejected during overlap: code=%d err=%v", code, err)
+	}
+	if code, err := runHandlerWithBearer(mfaMW, newTemp); err != nil || code != http.StatusOK {
+		t.Fatalf("new HS512 temp token rejected during overlap: code=%d err=%v", code, err)
+	}
+	if _, err := parseEitherTierToken(legacyFull); err != nil {
+		t.Fatalf("legacy full token must parse for revocation during overlap: %v", err)
+	}
+	if _, err := parseEitherTierToken(newFull); err != nil {
+		t.Fatalf("new full token must parse for revocation during overlap: %v", err)
+	}
+
+	// Retire legacy Ed25519 v1.
+	if err := RetireJWTKeyVersion(1); err != nil {
+		t.Fatalf("retiring legacy v1 failed: %v", err)
+	}
+
+	// After retirement, EdDSA tokens must fail while HS512 tokens continue working.
+	if _, err := runHandlerWithBearer(fullMW, legacyFull); err == nil {
+		t.Fatal("legacy EdDSA full token must be rejected after v1 retirement")
+	}
+	if _, err := runHandlerWithBearer(mfaMW, legacyTemp); err == nil {
+		t.Fatal("legacy EdDSA temp token must be rejected after v1 retirement")
+	}
+	if code, err := runHandlerWithBearer(fullMW, newFull); err != nil || code != http.StatusOK {
+		t.Fatalf("HS512 full token rejected after v1 retirement: code=%d err=%v", code, err)
+	}
+	if code, err := runHandlerWithBearer(mfaMW, newTemp); err != nil || code != http.StatusOK {
+		t.Fatalf("HS512 temp token rejected after v1 retirement: code=%d err=%v", code, err)
 	}
 }
 

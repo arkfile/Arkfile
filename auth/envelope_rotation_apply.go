@@ -80,7 +80,7 @@ func ApplyEnvelopeMasterRotation(opts ApplyEnvelopeMasterRotationOptions) (crypt
 	if err := LoadJWTFullKeys(); err != nil {
 		return stats, fmt.Errorf("failed to load JWT verification keys: %w", err)
 	}
-	payload, err := VerifyEnvelopeRotationMandate(opts.Mandate, GetJWTFullPublicKey())
+	payload, err := VerifyEnvelopeRotationMandateAnyKey(opts.Mandate, GetJWTFullVerificationKeys())
 	if err != nil {
 		return stats, err
 	}

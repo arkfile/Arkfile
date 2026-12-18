@@ -371,6 +371,7 @@ func RegisterRoutes() {
 	// SECURITY: These endpoints are ONLY for development and testing
 	if isDevTestAdminAPIEnabled() {
 		mfaProtectedGroup.POST("/api/dev-test/sessions/shift-self", ShiftOwnSessionClocks)
+		mfaProtectedGroup.POST("/api/dev-test/shares/expire-self", ExpireOwnShare)
 
 		// Same stack as adminGroup; dev-test endpoints must not skip any layer.
 		devTestAdminGroup := Echo.Group("/api/admin/dev-test")
@@ -396,6 +397,9 @@ func RegisterRoutes() {
 		devTestAdminGroup.POST("/registration-throttle/reset", AdminResetRegistrationThrottle)
 		devTestAdminGroup.POST("/flood-guard/reset", AdminResetFloodGuard)
 		devTestAdminGroup.POST("/sessions/shift", AdminShiftSessionClocks)
+		devTestAdminGroup.POST("/totp-replay/reset", AdminResetTOTPReplay)
+		devTestAdminGroup.POST("/shares/expire", AdminExpireShare)
+		devTestAdminGroup.POST("/share-enumeration/reset", AdminResetShareEnumeration)
 	}
 }
 

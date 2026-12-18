@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/ed25519"
+	"crypto/rand"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -127,7 +128,7 @@ func TestGenerateFullAccessToken(t *testing.T) {
 			// Full tokens must validate against the full-tier public key,
 			// not the temp-tier public key.
 			token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
-				if _, ok := token.Method.(*jwt.SigningMethodEd25519); !ok {
+				if token.Method.Alg() != jwt.SigningMethodHS512.Alg() {
 					return nil, jwt.ErrSignatureInvalid
 				}
 				return GetJWTFullPublicKey(), nil
@@ -236,7 +237,7 @@ func mintFullToken(t *testing.T, username string, expiry time.Duration) string {
 // mintCustomToken creates a JWT with caller-controlled claims and signer.
 // Used by negative tests to forge audience/key combinations the production
 // code paths cannot produce.
-func mintCustomToken(t *testing.T, claims *Claims, signer ed25519.PrivateKey) string {
+func mintCustomToken(t *testing.T, claims *Claims, signer any) string {
 	t.Helper()
 	if claims.Issuer == "" {
 		claims.Issuer = Issuer
@@ -250,7 +251,16 @@ func mintCustomToken(t *testing.T, claims *Claims, signer ed25519.PrivateKey) st
 	if claims.ID == "" {
 		claims.ID = "test-token-id"
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	var method jwt.SigningMethod
+	switch signer.(type) {
+	case []byte:
+		method = jwt.SigningMethodHS512
+	case ed25519.PrivateKey:
+		method = jwt.SigningMethodEdDSA
+	default:
+		t.Fatalf("unsupported test signer type %T", signer)
+	}
+	token := jwt.NewWithClaims(method, claims)
 	tokenString, err := token.SignedString(signer)
 	assert.NoError(t, err)
 	return tokenString
@@ -438,7 +448,9 @@ func TestJWTMiddleware_RejectsForgedAudience(t *testing.T) {
 		return c.String(http.StatusOK, "should not reach here")
 	})
 
-	_, attackerKey, _ := ed25519.GenerateKey(nil)
+	attackerKey := make([]byte, jwtHS512KeySize)
+	_, err := rand.Read(attackerKey)
+	require.NoError(t, err)
 	crafted := mintCustomToken(t, &Claims{
 		Username: "mallory",
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -451,7 +463,7 @@ func TestJWTMiddleware_RejectsForgedAudience(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
-	err := handler(c)
+	err = handler(c)
 	assert.Error(t, err, "signature verification must reject attacker-signed tokens")
 }
 

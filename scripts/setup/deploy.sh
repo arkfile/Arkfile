@@ -80,7 +80,7 @@ for artifact in $REQUIRED_ARTIFACT_DIRS; do
         echo -e "${RED}[X] Required build artifact directory missing: ${BUILD_DIR}/${artifact}${NC}"
         exit 1
     fi
-    cp -r "${BUILD_DIR}/${artifact}" "${BASE_DIR}/"
+    cp -r --remove-destination "${BUILD_DIR}/${artifact}" "${BASE_DIR}/"
 done
 for artifact in $OPTIONAL_ARTIFACT_FILES; do
     if [ -f "${BUILD_DIR}/${artifact}" ]; then

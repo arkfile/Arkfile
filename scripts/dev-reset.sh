@@ -94,14 +94,16 @@ if [[ $REPLY != "NUKE" ]]; then
     exit 0
 fi
 
-echo
-echo -e "${YELLOW}Starting destruction in 5 seconds...${NC}"
-echo -e "${YELLOW}Press Ctrl+C now to abort!${NC}"
-for i in {5..1}; do
-    echo -ne "${RED}${i}...${NC}"
-    sleep 1
-done
-echo
+if [ "${ARKFILE_SKIP_COUNTDOWN:-false}" != "true" ]; then
+    echo
+    echo -e "${YELLOW}Starting destruction in 5 seconds...${NC}"
+    echo -e "${YELLOW}Press Ctrl+C now to abort!${NC}"
+    for i in {5..1}; do
+        echo -ne "${RED}${i}...${NC}"
+        sleep 1
+    done
+    echo
+fi
 echo -e "${RED}NUKING EVERYTHING!${NC}"
 echo
 
@@ -156,17 +158,24 @@ stop_service_if_running "rqlite"
 stop_service_if_running "caddy"
 
 # Kill any lingering processes
-print_status "INFO" "Killing any lingering processes..."
-pkill -f "arkfile" 2>/dev/null || true
-pkill -f "weed" 2>/dev/null || true
-pkill -f "rqlited" 2>/dev/null || true
-sleep 2
-
-# Force kill if still running
-if pgrep -f "arkfile\|weed\|rqlited" > /dev/null; then
-    print_status "WARNING" "Force killing remaining processes..."
-    pkill -9 -f "arkfile\|weed\|rqlited" 2>/dev/null || true
-    sleep 1
+if pgrep -f "/opt/arkfile/bin/|weed|rqlited" > /dev/null; then
+    print_status "INFO" "Killing any lingering processes..."
+    pkill -f "/opt/arkfile/bin/" 2>/dev/null || true
+    pkill -f "weed" 2>/dev/null || true
+    pkill -f "rqlited" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8; do
+        if ! pgrep -f "/opt/arkfile/bin/|weed|rqlited" > /dev/null; then
+            break
+        fi
+        sleep 0.25
+    done
+    if pgrep -f "/opt/arkfile/bin/|weed|rqlited" > /dev/null; then
+        print_status "WARNING" "Force killing remaining processes..."
+        pkill -9 -f "/opt/arkfile/bin/" 2>/dev/null || true
+        pkill -9 -f "weed" 2>/dev/null || true
+        pkill -9 -f "rqlited" 2>/dev/null || true
+        sleep 0.5
+    fi
 fi
 
 print_status "SUCCESS" "All services stopped"
@@ -663,14 +672,14 @@ fi
 
 # Wait for SeaweedFS S3 gateway to be ready
 print_status "INFO" "Waiting for SeaweedFS S3 gateway to be ready..."
-max_attempts=20
+max_attempts=160
 attempt=0
 while [ $attempt -lt $max_attempts ]; do
     if curl -s http://localhost:9332/status >/dev/null 2>&1; then
         print_status "SUCCESS" "SeaweedFS S3 gateway is ready on port 9332"
         break
     fi
-    sleep 2
+    sleep 0.25
     attempt=$((attempt + 1))
 done
 
@@ -685,7 +694,6 @@ print_status "INFO" "Starting rqlite..."
 systemctl start rqlite
 systemctl enable rqlite
 
-sleep 2
 if systemctl is-active --quiet rqlite; then
     print_status "SUCCESS" "rqlite started"
 else
@@ -695,14 +703,14 @@ fi
 
 # Wait for rqlite to be ready
 print_status "INFO" "Waiting for rqlite to establish leadership..."
-max_attempts=30
+max_attempts=240
 attempt=0
 while [ $attempt -lt $max_attempts ]; do
     if curl -u "dev-user:${RQLITE_PASSWORD}" http://localhost:4001/status 2>/dev/null | grep -q '"ready":true'; then
         print_status "SUCCESS" "rqlite is ready and established as leader"
         break
     fi
-    sleep 2
+    sleep 0.25
     attempt=$((attempt + 1))
 done
 
@@ -716,7 +724,6 @@ print_status "INFO" "Starting Arkfile application..."
 systemctl start arkfile
 systemctl enable arkfile
 
-sleep 2
 if systemctl is-active --quiet arkfile; then
     print_status "SUCCESS" "Arkfile started"
 else
@@ -731,14 +738,14 @@ echo "============================="
 
 # Wait for Arkfile to be ready
 print_status "INFO" "Waiting for Arkfile to start and be ready..."
-max_attempts=15
+max_attempts=180
 attempt=0
 while [ $attempt -lt $max_attempts ]; do
     if curl -sk https://localhost:8443/readyz 2>/dev/null | grep -q '"status":"ready"'; then
         print_status "SUCCESS" "Arkfile is running and all dependencies ready"
         break
     fi
-    sleep 3
+    sleep 0.25
     attempt=$((attempt + 1))
 done
 

@@ -74,17 +74,15 @@ func getUserRevocationTimeCached(db *sql.DB, username string) (time.Time, error)
 // post-OPAQUE temp tokens and post-TOTP full tokens. Audience is NOT enforced
 // here -- revocation should accept any otherwise-valid Arkfile JWT.
 func parseEitherTierToken(tokenString string) (*jwt.Token, error) {
-	parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}))
-
 	// Try full-tier first (the common case), accepting any version in the
 	// verification set so logout works across a key rotation overlap.
-	token, err := parseEdDSAAnyKey(parser, tokenString, GetJWTFullVerificationKeys())
+	token, err := parseJWTAnyKey(tokenString, GetJWTFullVerificationKeys())
 	if err == nil && token.Valid {
 		return token, nil
 	}
 
 	// Fall back to temp-tier.
-	token2, err2 := parseEdDSAAnyKey(parser, tokenString, GetJWTTempVerificationKeys())
+	token2, err2 := parseJWTAnyKey(tokenString, GetJWTTempVerificationKeys())
 	if err2 == nil && token2.Valid {
 		return token2, nil
 	}

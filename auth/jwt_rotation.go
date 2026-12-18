@@ -1,25 +1,26 @@
 package auth
 
 import (
-	"crypto/rand"
 	"fmt"
-	"io"
 	"strconv"
 
 	"github.com/arkfile/Arkfile/crypto"
 )
 
-// JWTRotationResult reports the active versions after a rotation.
+// JWTRotationResult reports the active versions and algorithms after a rotation.
 type JWTRotationResult struct {
-	TempVersion int `json:"temp_version"`
-	FullVersion int `json:"full_version"`
+	TempVersion   int    `json:"temp_version"`
+	FullVersion   int    `json:"full_version"`
+	TempAlgorithm string `json:"temp_algorithm"`
+	FullAlgorithm string `json:"full_algorithm"`
 }
 
-// RotateJWTSigningKeys generates the next version for both the temp and full
-// signing tiers, points each active-version metadata row at the new version,
-// and reloads the in-memory key rings so the new keys take effect immediately.
-// Previous versions remain in the verification set for the overlap window so
-// that tokens already issued continue to validate until they expire.
+// RotateJWTSigningKeys generates the next HS512 (HMAC-SHA512) version for both
+// the temp and full signing tiers, points each active-version metadata row at
+// the new version, and reloads the in-memory key rings so the new keys take
+// effect immediately. Previous versions (including legacy Ed25519 keys) remain
+// in the verification set for the overlap window so that tokens already issued
+// continue to validate until they expire.
 func RotateJWTSigningKeys() (JWTRotationResult, error) {
 	var result JWTRotationResult
 
@@ -41,8 +42,15 @@ func RotateJWTSigningKeys() (JWTRotationResult, error) {
 		return result, fmt.Errorf("rotation stored but in-memory reload failed: %w", err)
 	}
 
+	tempAlg, fullAlg, err := ActiveJWTKeyAlgorithms()
+	if err != nil {
+		return result, fmt.Errorf("rotation stored but active algorithms could not be read: %w", err)
+	}
+
 	result.TempVersion = tempVersion
 	result.FullVersion = fullVersion
+	result.TempAlgorithm = tempAlg
+	result.FullAlgorithm = fullAlg
 	return result, nil
 }
 
@@ -56,11 +64,11 @@ func rotateJWTTier(km *crypto.KeyManager, keyIDPrefix, activeVersionKeyID string
 		next = versions[len(versions)-1] + 1
 	}
 
-	seed := make([]byte, 32)
-	if _, err := io.ReadFull(rand.Reader, seed); err != nil {
-		return 0, fmt.Errorf("failed to generate new JWT signing seed: %w", err)
+	raw, err := generateJWTHS512KeyBytes()
+	if err != nil {
+		return 0, fmt.Errorf("failed to generate new JWT signing key: %w", err)
 	}
-	if err := km.StoreKey(keyIDPrefix+strconv.Itoa(next), jwtKeyType, seed); err != nil {
+	if err := km.StoreKey(keyIDPrefix+strconv.Itoa(next), jwtKeyType, raw); err != nil {
 		return 0, fmt.Errorf("failed to store new JWT signing key: %w", err)
 	}
 	if err := km.StoreKey(activeVersionKeyID, jwtKeyType, []byte(strconv.Itoa(next))); err != nil {

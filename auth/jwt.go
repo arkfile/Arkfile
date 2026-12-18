@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -114,7 +113,7 @@ func GenerateTemporaryMFATokenForLogin(username, loginKind string) (string, time
 		},
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	token := jwt.NewWithClaims(GetJWTTempSigningMethod(), claims)
 	tokenString, err := token.SignedString(GetJWTTempPrivateKey())
 	return tokenString, expirationTime, err
 }
@@ -145,7 +144,7 @@ func GenerateTemporaryResetTokenForLogin(username, loginKind string) (string, ti
 		},
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	token := jwt.NewWithClaims(GetJWTTempSigningMethod(), claims)
 	tokenString, err := token.SignedString(GetJWTTempPrivateKey())
 	return tokenString, expirationTime, err
 }
@@ -178,7 +177,7 @@ func GenerateReregistrationTokenForLogin(username, loginKind string) (string, ti
 		},
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	token := jwt.NewWithClaims(GetJWTTempSigningMethod(), claims)
 	tokenString, err := token.SignedString(GetJWTTempPrivateKey())
 	return tokenString, expirationTime, err
 }
@@ -223,27 +222,27 @@ func GenerateFullAccessTokenForSession(username, familyID, loginKind string, ses
 		},
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	token := jwt.NewWithClaims(GetJWTFullSigningMethod(), claims)
 	tokenString, err := token.SignedString(GetJWTFullPrivateKey())
 	return tokenString, expirationTime, err
 }
 
-// parseTokenWithAudience builds a ParseTokenFunc that validates the Ed25519
+// parseTokenWithAudience builds a ParseTokenFunc that validates the JWT
 // signature against any currently accepted verification key for the tier AND
 // enforces the expected audience claim. The key set is resolved per request
 // via keysGetter so that a rotation (which adds a new active key and keeps the
 // previous one for the overlap window) takes effect without re-wiring the
 // middleware. Either failure mode produces a generic 401; the caller cannot
 // distinguish "wrong signature" from "wrong audience" by error shape.
-func parseTokenWithAudience(keysGetter func() []ed25519.PublicKey, expectedAudience string) func(c echo.Context, auth string) (interface{}, error) {
+func parseTokenWithAudience(keysGetter func() []JWTVerificationKey, expectedAudience string) func(c echo.Context, auth string) (interface{}, error) {
 	return func(_ echo.Context, tokenString string) (interface{}, error) {
-		parser := jwt.NewParser(
-			jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
+		token, err := parseJWTAnyKey(
+			tokenString,
+			keysGetter(),
 			jwt.WithAudience(expectedAudience),
 			jwt.WithIssuer(Issuer),
 			jwt.WithExpirationRequired(),
 		)
-		token, err := parseEdDSAAnyKey(parser, tokenString, keysGetter())
 		if err != nil {
 			return nil, err
 		}
@@ -254,15 +253,38 @@ func parseTokenWithAudience(keysGetter func() []ed25519.PublicKey, expectedAudie
 	}
 }
 
-// parseEdDSAAnyKey attempts to parse and validate the token against each
-// provided public key, returning on the first success. It returns the last
-// error encountered if no key validates.
-func parseEdDSAAnyKey(parser *jwt.Parser, tokenString string, pubKeys []ed25519.PublicKey) (*jwt.Token, error) {
+func validMethodsForKeys(keys []JWTVerificationKey) []string {
+	methods := make([]string, 0, len(keys))
+	for _, k := range keys {
+		alg := k.Method.Alg()
+		if !slices.Contains(methods, alg) {
+			methods = append(methods, alg)
+		}
+	}
+	return methods
+}
+
+// parseJWTAnyKey attempts to parse and validate the token against each
+// provided verification key, returning on the first success. Only signing
+// algorithms present in keys are accepted, and each candidate key only
+// verifies tokens declaring its matching algorithm.
+func parseJWTAnyKey(tokenString string, keys []JWTVerificationKey, opts ...jwt.ParserOption) (*jwt.Token, error) {
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("no JWT verification keys available")
+	}
+	parserOpts := make([]jwt.ParserOption, 0, len(opts)+1)
+	parserOpts = append(parserOpts, jwt.WithValidMethods(validMethodsForKeys(keys)))
+	parserOpts = append(parserOpts, opts...)
+	parser := jwt.NewParser(parserOpts...)
+
 	var lastErr error
-	for _, pk := range pubKeys {
-		pkCopy := pk
+	for _, k := range keys {
+		candidate := k
 		token, err := parser.ParseWithClaims(tokenString, &Claims{}, func(t *jwt.Token) (interface{}, error) {
-			return pkCopy, nil
+			if t.Method.Alg() != candidate.Method.Alg() {
+				return nil, jwt.ErrSignatureInvalid
+			}
+			return candidate.Key, nil
 		})
 		if err == nil && token.Valid {
 			return token, nil
@@ -357,26 +379,26 @@ func MFAResetJWTMiddleware() echo.MiddlewareFunc {
 		},
 		ParseTokenFunc: func(_ echo.Context, auth string) (interface{}, error) {
 			tokenString := stripBearerPrefix(auth)
-			parser := jwt.NewParser(
-				jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
+
+			if fullToken, err := parseJWTAnyKey(
+				tokenString,
+				GetJWTFullVerificationKeys(),
 				jwt.WithIssuer(Issuer),
 				jwt.WithExpirationRequired(),
-			)
-
-			if fullToken, err := parseEdDSAAnyKey(parser, tokenString, GetJWTFullVerificationKeys()); err == nil && fullToken.Valid {
+			); err == nil && fullToken.Valid {
 				claims, ok := fullToken.Claims.(*Claims)
 				if ok && !claims.RequiresMFA && slices.Contains(claims.Audience, AudienceAPI) {
 					return fullToken, nil
 				}
 			}
 
-			resetParser := jwt.NewParser(
-				jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
+			if resetToken, err := parseJWTAnyKey(
+				tokenString,
+				GetJWTTempVerificationKeys(),
 				jwt.WithAudience(AudienceReset),
 				jwt.WithIssuer(Issuer),
 				jwt.WithExpirationRequired(),
-			)
-			if resetToken, err := parseEdDSAAnyKey(resetParser, tokenString, GetJWTTempVerificationKeys()); err == nil && resetToken.Valid {
+			); err == nil && resetToken.Valid {
 				return resetToken, nil
 			}
 
@@ -398,21 +420,21 @@ func MFAVerifyJWTMiddleware() echo.MiddlewareFunc {
 		},
 		ParseTokenFunc: func(_ echo.Context, auth string) (interface{}, error) {
 			tokenString := stripBearerPrefix(auth)
-			mfaParser := jwt.NewParser(
-				jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
+			if mfaToken, err := parseJWTAnyKey(
+				tokenString,
+				GetJWTTempVerificationKeys(),
 				jwt.WithAudience(AudienceMFA),
 				jwt.WithIssuer(Issuer),
 				jwt.WithExpirationRequired(),
-			)
-			if mfaToken, err := parseEdDSAAnyKey(mfaParser, tokenString, GetJWTTempVerificationKeys()); err == nil && mfaToken.Valid {
+			); err == nil && mfaToken.Valid {
 				return mfaToken, nil
 			}
-			fullParser := jwt.NewParser(
-				jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
+			fullToken, err := parseJWTAnyKey(
+				tokenString,
+				GetJWTFullVerificationKeys(),
 				jwt.WithIssuer(Issuer),
 				jwt.WithExpirationRequired(),
 			)
-			fullToken, err := parseEdDSAAnyKey(fullParser, tokenString, GetJWTFullVerificationKeys())
 			if err != nil || !fullToken.Valid {
 				return nil, fmt.Errorf("invalid token")
 			}

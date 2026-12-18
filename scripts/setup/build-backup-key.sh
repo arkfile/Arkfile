@@ -175,10 +175,15 @@ build_arkfile_backup_key() {
 
     info "Building arkfile-backup-key (CGO_ENABLED=0 static offline tool, version $(resolve_build_version), commit $(resolve_git_commit))..."
 
+    local rebuild_flag=""
+    if [ "$PRODUCTION_BUILD" = "true" ]; then
+        rebuild_flag="-a"
+    fi
+
     # Invoke Go directly in this shell so CGO_ENABLED=0 survives sudo without env reset.
     # Always build from verified vendor/ so offline/airgapped builds never touch the network.
     # shellcheck disable=SC2086
-    if ! "$GO_BINARY" build -a -mod=vendor $repro_flags -ldflags "$cli_ldflags" -o "$BACKUP_KEY_BUILD_BIN" ./cmd/arkfile-backup-key; then
+    if ! "$GO_BINARY" build $rebuild_flag -mod=vendor $repro_flags -ldflags "$cli_ldflags" -o "$BACKUP_KEY_BUILD_BIN" ./cmd/arkfile-backup-key; then
         die "go build ./cmd/arkfile-backup-key failed"
     fi
 

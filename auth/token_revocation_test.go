@@ -89,13 +89,16 @@ func createTestTokenWithTier(t *testing.T, username, tokenID string, expiry time
 			Audience:  []string{audience},
 		},
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	var method jwt.SigningMethod
 	var signer interface{}
 	if tempTier {
+		method = GetJWTTempSigningMethod()
 		signer = GetJWTTempPrivateKey()
 	} else {
+		method = GetJWTFullSigningMethod()
 		signer = GetJWTFullPrivateKey()
 	}
+	token := jwt.NewWithClaims(method, claims)
 	tokenString, err := token.SignedString(signer)
 	require.NoError(t, err)
 	return tokenString
@@ -138,7 +141,7 @@ func TestRevokeToken(t *testing.T) {
 			Audience:  []string{AudienceAPI},
 		}, // No ID
 	}
-	tokenNoJTI := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claimsNoJTI)
+	tokenNoJTI := jwt.NewWithClaims(GetJWTFullSigningMethod(), claimsNoJTI)
 	tokenStringNoJTI, _ := tokenNoJTI.SignedString(GetJWTFullPrivateKey())
 	err = RevokeToken(db, tokenStringNoJTI, "test")
 	assert.Error(t, err, "Should error when token has no JTI")
@@ -362,7 +365,7 @@ func TestTokenRevocationMiddleware(t *testing.T) {
 		ExpiresAt: jwt.NewNumericDate(expiry),
 		Audience:  []string{AudienceAPI},
 	}}
-	tokenNoJTI := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claimsNoJTI)
+	tokenNoJTI := jwt.NewWithClaims(GetJWTFullSigningMethod(), claimsNoJTI)
 	tokenStringNoJTI, _ := tokenNoJTI.SignedString(GetJWTFullPrivateKey())
 
 	// Revoke the specific token
@@ -464,7 +467,7 @@ func TestTokenRevocationMiddleware_UserWideRevocation(t *testing.T) {
 			Audience:  []string{AudienceAPI},
 		},
 	}
-	jwtToken := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	jwtToken := jwt.NewWithClaims(GetJWTFullSigningMethod(), claims)
 	tokenString, err := jwtToken.SignedString(GetJWTFullPrivateKey())
 	require.NoError(t, err)
 
@@ -541,7 +544,7 @@ func TestTokenRevocationMiddleware_JWTIssuedAfterRevocation(t *testing.T) {
 			Audience:  []string{AudienceAPI},
 		},
 	}
-	jwtToken := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	jwtToken := jwt.NewWithClaims(GetJWTFullSigningMethod(), claims)
 	tokenString, err := jwtToken.SignedString(GetJWTFullPrivateKey())
 	require.NoError(t, err)
 
@@ -582,7 +585,7 @@ func TestRevokeAllUserJWTTokens_EnforcesMiddleware(t *testing.T) {
 			Audience:  []string{AudienceAPI},
 		},
 	}
-	jwtToken := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	jwtToken := jwt.NewWithClaims(GetJWTFullSigningMethod(), claims)
 	tokenString, err := jwtToken.SignedString(GetJWTFullPrivateKey())
 	require.NoError(t, err)
 
@@ -619,7 +622,7 @@ func runUserWideRevocationCheck(t *testing.T, username string, revokedAt time.Ti
 	require.NoError(t, err)
 	InvalidateUserRevocationCache(username)
 
-	tokenString, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(GetJWTFullPrivateKey())
+	tokenString, err := jwt.NewWithClaims(GetJWTFullSigningMethod(), claims).SignedString(GetJWTFullPrivateKey())
 	require.NoError(t, err)
 	parsedToken, _, err := new(jwt.Parser).ParseUnverified(tokenString, &Claims{})
 	require.NoError(t, err)
