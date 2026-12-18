@@ -4,6 +4,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 val Depth1 = Color(0xFF060D1A)
@@ -35,4 +36,7 @@ fun arkfileColors() = darkColorScheme(
 fun arkfileTypography() = Typography(
     bodyLarge = TextStyle(fontSize = 16.sp, color = Foam1),
     bodyMedium = TextStyle(fontSize = 14.sp, color = Foam1),
+    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.1.sp),
+    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp),
+    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp),
 )

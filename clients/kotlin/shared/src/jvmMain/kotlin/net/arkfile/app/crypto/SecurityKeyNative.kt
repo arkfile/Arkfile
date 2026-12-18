@@ -14,10 +14,12 @@ object SecurityKeyNative {
             if (loaded) {
                 return
             }
-            val configured = System.getProperty("arkfile.fido.path")
-                ?: System.getenv("ARKFILE_FIDO_PATH")
-            val path = configured ?: defaultPath()
-            val file = File(path)
+            val file = bundledOrDevLibrary(
+                "libarkfile_fido.so",
+                "arkfile.fido.path",
+                "ARKFILE_FIDO_PATH",
+                defaultPath(),
+            )
             if (!file.isFile) {
                 throw IllegalStateException("Security key library not found at ${file.absolutePath}")
             }

@@ -2,6 +2,24 @@ package net.arkfile.app.crypto
 
 import java.io.File
 
+internal fun bundledOrDevLibrary(fileName: String, property: String, envName: String, devPath: String): File {
+    val configured = System.getProperty(property) ?: System.getenv(envName)
+    if (!configured.isNullOrBlank()) {
+        val chosen = File(configured)
+        if (chosen.isFile) {
+            return chosen
+        }
+    }
+    val resources = System.getProperty("compose.application.resources.dir")
+    if (!resources.isNullOrBlank()) {
+        val bundled = File(resources, fileName)
+        if (bundled.isFile) {
+            return bundled
+        }
+    }
+    return File(devPath)
+}
+
 object NativeLengths {
     const val USER_RECORD = 256
     const val SHARED_SECRET = 64
@@ -31,10 +49,12 @@ object ArkfileNative {
             if (loaded) {
                 return
             }
-            val configured = System.getProperty("arkfile.native.path")
-                ?: System.getenv("ARKFILE_NATIVE_PATH")
-            val path = configured ?: defaultNativePath()
-            val file = File(path)
+            val file = bundledOrDevLibrary(
+                "libarkfile_native.so",
+                "arkfile.native.path",
+                "ARKFILE_NATIVE_PATH",
+                defaultNativePath(),
+            )
             if (!file.isFile) {
                 throw NativeCryptoException("Native library not found at ${file.absolutePath}")
             }

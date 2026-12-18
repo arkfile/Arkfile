@@ -1,5 +1,6 @@
 import org.gradle.api.tasks.JavaExec
 import org.gradle.jvm.toolchain.JavaLanguageVersion
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
     id("org.jetbrains.kotlin.jvm")
@@ -20,18 +21,48 @@ dependencies {
     implementation(libs.coroutines.swing)
 }
 
+val linuxNativeSo = rootProject.extra["linuxNativeSo"] as File
+val linuxFidoSo = rootProject.extra["linuxFidoSo"] as File
+val packagedResources = layout.buildDirectory.dir("packaged-resources")
+
+val stagePackagedResources = tasks.register<Copy>("stagePackagedResources") {
+    dependsOn(rootProject.tasks.named("buildLinuxNative"))
+    from(provider {
+        listOf(linuxNativeSo, linuxFidoSo).filter { it.isFile }
+    })
+    into(packagedResources.map { it.dir("linux-x64") })
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE
+}
+
+val packagingJdk = File(System.getenv("ARKFILE_KOTLIN_BUILD_DIR") ?: "/tmp/arkfile-kotlin-build").resolve("jdk-21")
+
 compose.desktop {
     application {
         mainClass = "net.arkfile.app.MainKt"
+        if (packagingJdk.resolve("bin/jpackage").isFile) {
+            javaHome = packagingJdk.absolutePath
+        }
         nativeDistributions {
+            targetFormats(TargetFormat.AppImage)
             packageName = "Arkfile"
-            description = "Arkfile"
+            packageVersion = "0.1.0"
+            description = "Arkfile alpha"
+            vendor = "Arkfile"
+            appResourcesRootDir.set(packagedResources)
+            linux {
+                shortcut = true
+            }
         }
     }
 }
 
-val linuxNativeSo = rootProject.extra["linuxNativeSo"] as File
-val linuxFidoSo = rootProject.extra["linuxFidoSo"] as File
+tasks.matching {
+    it.name == "prepareAppResources" ||
+        it.name == "packageReleaseAppImage" ||
+        it.name == "createReleaseDistributable"
+}.configureEach {
+    dependsOn(stagePackagedResources)
+}
 
 afterEvaluate {
     tasks.named<JavaExec>("run") {

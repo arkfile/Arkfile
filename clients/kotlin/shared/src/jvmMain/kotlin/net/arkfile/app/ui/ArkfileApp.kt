@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDecoration
@@ -1784,7 +1785,7 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
                     shape = RoundedCornerShape(6.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-                ) { Text("Register", fontWeight = FontWeight.Bold, maxLines = 1) }
+                ) { Text("Register", color = Color.Black, fontWeight = FontWeight.Bold, maxLines = 1) }
                 OutlinedButton(
                     onClick = {
                         model.registering = false
@@ -1797,7 +1798,7 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
                     border = BorderStroke(2.dp, Current2),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Foam1),
-                ) { Text("Login", fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                ) { Text("Login", fontWeight = FontWeight.Bold, maxLines = 1) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
                 Button(
@@ -1807,7 +1808,7 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
                     shape = RoundedCornerShape(6.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Current2, contentColor = Depth1),
-                ) { Text("Open a shared file", color = Depth1, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1) }
+                ) { Text("Open a shared file", color = Depth1, fontWeight = FontWeight.Bold, maxLines = 1) }
                 Button(
                     onClick = { scope.launch { model.verifyLocalFile() } },
                     enabled = !model.busy,
@@ -1815,7 +1816,7 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
                     shape = RoundedCornerShape(6.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Phosphor, contentColor = Depth1),
-                ) { Text("Verify a local file", color = Depth1, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1) }
+                ) { Text("Verify a local file", color = Depth1, fontWeight = FontWeight.Bold, maxLines = 1) }
             }
         }
         if (model.status.isNotEmpty()) {
@@ -2164,7 +2165,13 @@ private fun LoginPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
         modifier = Modifier.fillMaxWidth().height(44.dp),
         shape = RoundedCornerShape(6.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-    ) { Text(if (model.registering) "Register" else "Login", fontWeight = FontWeight.Bold) }
+    ) {
+        Text(
+            if (model.registering) "Register" else "Login",
+            color = if (model.registering) Color.Black else Foam1,
+            fontWeight = FontWeight.Bold,
+        )
+    }
     OutlinedButton(
         onClick = { model.screen = Screen.Home },
         enabled = !model.busy,
