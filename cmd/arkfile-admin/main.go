@@ -28,6 +28,7 @@ NETWORK COMMANDS (Admin API - localhost only):
     recover-mfa       Self-service MFA recovery with a backup code (path B)
     logout            Clear admin session
     list-users        List all users
+    list-sessions     List open login sessions
     approve-user      Approve user account
     unapprove-user    Revoke approval and force-logout a user (terminates all active sessions)
     set-approval-policy   Set instance-wide auto-approval policy (live, no restart)
@@ -221,6 +222,11 @@ func main() {
 	case "list-users":
 		if err := handleListUsersCommand(client, adminConfig, args); err != nil {
 			logError("List users failed: %v", err)
+			os.Exit(1)
+		}
+	case "list-sessions":
+		if err := handleListSessionsCommand(client, adminConfig, args); err != nil {
+			logError("List sessions failed: %v", err)
 			os.Exit(1)
 		}
 	case "approve-user":

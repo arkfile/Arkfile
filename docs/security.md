@@ -345,6 +345,8 @@ Admin functions are reachable only through `arkfile-admin` run on the server it 
 
 Admin access comes only from the account's `is_admin` flag. `ADMIN_USERNAMES` is a deployment check and blocks the dev admin name in production; it does not grant access.
 
+`arkfile-admin list-sessions` lists login families that have not been closed. One account can appear more than once. Status is `active`, `admin`, `idle`, or `absolute`. Expected expiration is the earlier of the idle limit and the absolute limit. The listing does not include refresh-token hashes or address-derived identifiers, and it does not close a family that is already past its limit.
+
 A flagged admin re-registers only through `arkfile-admin login` on the server. The public login gives a flagged admin the same generic failure as any bad login, so it does not reveal admin usernames, and the public re-registration routes refuse admin accounts. An admin who loses access to the server cannot recover admin access through the web app.
 
 ### Access Control and Rate Limiting

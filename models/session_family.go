@@ -87,6 +87,92 @@ func nullableDatabaseTime(value sql.NullString) (*time.Time, error) {
 	return &parsed, nil
 }
 
+// OpenSession is one login family that has not been closed yet.
+// Status is active, admin, idle, or absolute. Listing does not close the row.
+type OpenSession struct {
+	Username           string
+	FamilyID           string
+	LoginKind          string
+	Status             string
+	SessionStartedAt   time.Time
+	LastUserActivity   time.Time
+	ExpectedExpiration time.Time
+}
+
+// ListOpenSessions returns login families whose ended_at is still empty.
+// An empty username returns every open family. The idle clock uses the same
+// in-memory activity time as request checks. This does not end a family that
+// is already past its idle or absolute limit.
+func ListOpenSessions(db *sql.DB, username string, now time.Time) ([]OpenSession, error) {
+	query := `SELECT family_id, username, login_kind, session_started_at, last_user_activity
+		    FROM session_families
+		   WHERE ended_at IS NULL`
+	args := []interface{}{}
+	if username != "" {
+		query += ` AND username = ?`
+		args = append(args, username)
+	}
+	query += ` ORDER BY username ASC, session_started_at ASC`
+
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	sessions := make([]OpenSession, 0)
+	for rows.Next() {
+		var (
+			familyID         string
+			rowUsername      string
+			loginKind        sql.NullString
+			sessionStartedAt string
+			lastUserActivity string
+		)
+		if err := rows.Scan(&familyID, &rowUsername, &loginKind, &sessionStartedAt, &lastUserActivity); err != nil {
+			return nil, err
+		}
+		started, err := parseDatabaseTime(sessionStartedAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse session_started_at: %w", err)
+		}
+		persisted, err := parseDatabaseTime(lastUserActivity)
+		if err != nil {
+			return nil, fmt.Errorf("parse last_user_activity: %w", err)
+		}
+		lastActivity := effectiveLastUserActivity(familyID, persisted)
+		kind := loginKind.String
+		idleAt := lastActivity.Add(SessionIdleLimitFor(kind))
+		absoluteAt := SessionAbsoluteExpiry(started, kind)
+		expected := idleAt
+		if absoluteAt.Before(expected) {
+			expected = absoluteAt
+		}
+		status := "active"
+		if kind == LoginKindAdmin {
+			status = "admin"
+		}
+		if !now.Before(absoluteAt) {
+			status = "absolute"
+		} else if !now.Before(idleAt) {
+			status = "idle"
+		}
+		sessions = append(sessions, OpenSession{
+			Username:           rowUsername,
+			FamilyID:           familyID,
+			LoginKind:          kind,
+			Status:             status,
+			SessionStartedAt:   started,
+			LastUserActivity:   lastActivity,
+			ExpectedExpiration: expected,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return sessions, nil
+}
+
 func GetSessionFamily(db *sql.DB, familyID string) (*SessionFamily, error) {
 	var (
 		family                SessionFamily

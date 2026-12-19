@@ -281,6 +281,7 @@ func RegisterRoutes() {
 
 	// User management - admin endpoints
 	adminGroup.GET("/users", ListUsers)
+	adminGroup.GET("/sessions", AdminListSessions)
 	adminGroup.POST("/users/:username/approve", ApproveUser)
 	adminGroup.GET("/users/:username/status", AdminGetUserStatus)
 	adminGroup.PUT("/users/:username/storage", UpdateUserStorageLimit)

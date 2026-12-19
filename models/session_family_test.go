@@ -138,3 +138,46 @@ func TestBackfillSessionFamiliesIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	assert.WithinDuration(t, migrationTime, family.LastUserActivity, time.Millisecond)
 }
+
+func TestListOpenSessionsReportsIdleAndOmitsEnded(t *testing.T) {
+	db := setupTestDB_RefreshToken(t)
+	defer db.Close()
+
+	active, err := CreateRefreshSession(db, "alice", "")
+	require.NoError(t, err)
+	second, err := CreateRefreshSession(db, "alice", "")
+	require.NoError(t, err)
+	idle, err := CreateRefreshSession(db, "carol", "")
+	require.NoError(t, err)
+	ended, err := CreateRefreshSession(db, "bob", "")
+	require.NoError(t, err)
+
+	now := time.Now()
+	require.NoError(t, ShiftSessionFamilyClocks(db, idle.FamilyID, now, SessionIdleLimit+time.Minute, 0))
+	_, err = EndSessionFamily(db, ended.FamilyID, SessionEndReasonLogout, now)
+	require.NoError(t, err)
+
+	sessions, err := ListOpenSessions(db, "", now)
+	require.NoError(t, err)
+	require.Len(t, sessions, 3)
+
+	byFamily := map[string]OpenSession{}
+	for _, session := range sessions {
+		byFamily[session.FamilyID] = session
+	}
+	require.Contains(t, byFamily, active.FamilyID)
+	require.Contains(t, byFamily, second.FamilyID)
+	require.Equal(t, "active", byFamily[active.FamilyID].Status)
+	require.Equal(t, "idle", byFamily[idle.FamilyID].Status)
+	require.False(t, byFamily[idle.FamilyID].ExpectedExpiration.After(now))
+	_, stillOpen := byFamily[ended.FamilyID]
+	require.False(t, stillOpen)
+
+	family, err := GetSessionFamily(db, idle.FamilyID)
+	require.NoError(t, err)
+	require.Nil(t, family.EndedAt)
+
+	filtered, err := ListOpenSessions(db, "alice", now)
+	require.NoError(t, err)
+	require.Len(t, filtered, 2)
+}

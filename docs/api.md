@@ -333,6 +333,7 @@ All admin endpoints require JWT authentication with admin privileges.
 | Method | Path | Purpose | Auth |
 |--------|------|---------|------|
 | GET | `/api/admin/users` | List all users | Admin |
+| GET | `/api/admin/sessions` | List open login sessions. Optional `username` query limits the list to one account | Admin |
 | POST | `/api/admin/users/:username/approve` | Approve a pending user | Admin |
 | GET | `/api/admin/users/:username/status` | Get user approval status | Admin |
 | PUT | `/api/admin/users/:username/storage` | Update user storage limit | Admin |

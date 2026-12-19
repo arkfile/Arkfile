@@ -53,7 +53,7 @@ type AdminUserStatusResponse struct {
 	Exists   bool                   `json:"exists"`
 	Username string                 `json:"username,omitempty"`
 	User     *AdminUserInfo         `json:"user,omitempty"`
-	MFA      *AdminMFAStatus       `json:"mfa,omitempty"`
+	MFA      *AdminMFAStatus        `json:"mfa,omitempty"`
 	OPAQUE   *AdminOPAQUEStatus     `json:"opaque,omitempty"`
 	Tokens   *AdminTokenStatus      `json:"tokens,omitempty"`
 	Billing  *AdminBillingStatus    `json:"billing,omitempty"`
@@ -654,6 +654,39 @@ func UpdateUser(c echo.Context) error {
 	}
 
 	return JSONResponse(c, http.StatusOK, "User updated successfully", nil)
+}
+
+// AdminListSessions lists login families that have not been closed.
+// Optional query username limits the list to one account. The response
+// contains no refresh-token hashes and no address-derived identifiers.
+func AdminListSessions(c echo.Context) error {
+	username := strings.TrimSpace(c.QueryParam("username"))
+	sessions, err := models.ListOpenSessions(database.DB, username, time.Now())
+	if err != nil {
+		logging.ErrorLogger.Printf("Failed to list open sessions: %v", err)
+		return JSONError(c, http.StatusInternalServerError, "Failed to list sessions")
+	}
+
+	users := make(map[string]struct{})
+	rows := make([]map[string]interface{}, 0, len(sessions))
+	for _, session := range sessions {
+		users[session.Username] = struct{}{}
+		rows = append(rows, map[string]interface{}{
+			"username":            session.Username,
+			"family_id":           session.FamilyID,
+			"login_kind":          session.LoginKind,
+			"status":              session.Status,
+			"session_started_at":  session.SessionStartedAt.UTC().Format(time.RFC3339),
+			"last_user_activity":  session.LastUserActivity.UTC().Format(time.RFC3339),
+			"expected_expiration": session.ExpectedExpiration.UTC().Format(time.RFC3339),
+		})
+	}
+
+	return JSONResponse(c, http.StatusOK, "Sessions retrieved", map[string]interface{}{
+		"sessions":      rows,
+		"session_count": len(rows),
+		"user_count":    len(users),
+	})
 }
 
 // ListUsers returns a list of all users

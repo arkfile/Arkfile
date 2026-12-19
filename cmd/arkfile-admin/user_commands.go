@@ -843,4 +843,88 @@ EXAMPLES:
 	return nil
 }
 
+func handleListSessionsCommand(client *HTTPClient, config *AdminConfig, args []string) error {
+	fs := flag.NewFlagSet("list-sessions", flag.ExitOnError)
+	usernameFlag := fs.String("username", "", "Only list sessions for this username")
+	jsonOutput := fs.Bool("json", false, "Output as JSON")
+
+	fs.Usage = func() {
+		fmt.Printf(`Usage: arkfile-admin list-sessions [--username USER] [--json]
+
+List login sessions that have not been closed. One account can appear more
+than once when it is signed in from more than one browser, CLI, or app.
+Expected expiration is the earlier of the idle limit and the absolute limit.
+
+FLAGS:
+    --username USER     Only list sessions for this username
+    --json              Output as JSON
+    --help              Show this help message
+
+EXAMPLES:
+    arkfile-admin list-sessions
+    arkfile-admin list-sessions --username alice
+    arkfile-admin list-sessions --json
+`)
+	}
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	session, err := requireAdminSession(config)
+	if err != nil {
+		return err
+	}
+
+	path := "/api/admin/sessions"
+	if *usernameFlag != "" {
+		path += "?username=" + *usernameFlag
+	}
+	resp, err := client.makeRequest("GET", path, nil, session.AccessToken)
+	if err != nil {
+		return fmt.Errorf("failed to list sessions: %w", err)
+	}
+
+	if *jsonOutput {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(resp.Data)
+	}
+
+	sessionsRaw, _ := resp.Data["sessions"].([]interface{})
+	if len(sessionsRaw) == 0 {
+		fmt.Println("No open sessions")
+		return nil
+	}
+
+	fmt.Printf("%-24s %-10s %-21s %-21s %-21s %s\n", "USERNAME", "STATUS", "STARTED", "LAST ACTIVITY", "EXPECTED EXPIRATION", "FAMILY")
+	users := make(map[string]struct{})
+	for _, raw := range sessionsRaw {
+		row, ok := raw.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("invalid session list response")
+		}
+		username := safeString(row, "username")
+		users[username] = struct{}{}
+		fmt.Printf("%-24s %-10s %-21s %-21s %-21s %s\n",
+			username,
+			safeString(row, "status"),
+			formatSessionTime(safeString(row, "session_started_at")),
+			formatSessionTime(safeString(row, "last_user_activity")),
+			formatSessionTime(safeString(row, "expected_expiration")),
+			safeString(row, "family_id"),
+		)
+	}
+	fmt.Printf("\n%d open sessions, %d users\n", len(sessionsRaw), len(users))
+	return nil
+}
+
+func formatSessionTime(value string) string {
+	parsed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return value
+	}
+	return parsed.UTC().Format("2006-01-02 15:04:05")
+}
+
 // handleListFilesCommand lists files owned by a specific user
