@@ -78,6 +78,28 @@ tasks.matching { it.name == "createReleaseDistributable" }.configureEach {
     }
 }
 
+val publishAlphaScript = (rootProject.extra["repoRoot"] as File).resolve("scripts/setup/publish-kotlin-alpha.sh")
+val alphaAppImageName = "Arkfile-0.1.0-alpha-linux-x86_64.AppImage"
+
+tasks.register("publishAlphaAppImage") {
+    group = "distribution"
+    description = "Copy the alpha AppImage and its SHA-256 into clients/releases/alpha"
+    dependsOn("packageReleaseAppImage")
+    val appImageDir = layout.buildDirectory.dir("compose/binaries/main/appimage")
+    inputs.dir(appImageDir)
+    doLast {
+        val built = appImageDir.get().asFile.walkTopDown().firstOrNull { it.isFile && it.name.endsWith(".AppImage") }
+            ?: throw GradleException("packageReleaseAppImage did not produce an AppImage")
+        exec {
+            commandLine("bash", publishAlphaScript.absolutePath, built.absolutePath, alphaAppImageName)
+        }
+    }
+}
+
+tasks.matching { it.name == "packageReleaseAppImage" }.configureEach {
+    finalizedBy("publishAlphaAppImage")
+}
+
 afterEvaluate {
     tasks.named<JavaExec>("run") {
         val launcher = javaToolchains.launcherFor {

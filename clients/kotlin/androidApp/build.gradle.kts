@@ -65,3 +65,31 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders"
 tasks.matching { it.name.contains("NativeLibs") }.configureEach {
     dependsOn(stageAndroidNative)
 }
+
+val alphaVersionName = android.defaultConfig.versionName.orEmpty()
+val publishAlphaScript = (rootProject.extra["repoRoot"] as File).resolve("scripts/setup/publish-kotlin-alpha.sh")
+
+tasks.register("publishAlphaApk") {
+    group = "distribution"
+    description = "Copy the alpha debug APK and its SHA-256 into clients/releases/alpha"
+    dependsOn("assembleDebug")
+    onlyIf { alphaVersionName.contains("alpha") }
+    val apk = layout.buildDirectory.file("outputs/apk/debug/androidApp-debug.apk")
+    inputs.file(apk)
+    doLast {
+        exec {
+            commandLine(
+                "bash",
+                publishAlphaScript.absolutePath,
+                apk.get().asFile.absolutePath,
+                "Arkfile-$alphaVersionName-android-arm64-v8a.apk",
+            )
+        }
+    }
+}
+
+tasks.named("assembleDebug") {
+    if (alphaVersionName.contains("alpha")) {
+        finalizedBy("publishAlphaApk")
+    }
+}
