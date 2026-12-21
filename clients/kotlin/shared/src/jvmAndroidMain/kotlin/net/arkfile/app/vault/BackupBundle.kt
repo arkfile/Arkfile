@@ -53,9 +53,11 @@ data class ManifestProblem(val name: String, val reason: String, val detail: Str
     }
 }
 
-fun sha256File(file: File): String {
+fun sha256File(file: File): String = sha256Source(file.asSource())
+
+fun sha256Source(source: PickedSource): String {
     val digest = MessageDigest.getInstance("SHA-256")
-    file.inputStream().use { input ->
+    source.open().use { input ->
         val buf = ByteArray(1024 * 1024)
         while (true) {
             val n = input.read(buf)
@@ -68,53 +70,52 @@ fun sha256File(file: File): String {
     return digest.digest().toHex()
 }
 
-fun readBundleHead(file: File): BundleHead {
-    if (!file.isFile) {
-        throw IllegalArgumentException("${file.name} is not a regular file")
-    }
-    file.inputStream().use { input ->
+fun readBundleHead(file: File): BundleHead = readBundleHead(file.asSource())
+
+fun readBundleHead(source: PickedSource): BundleHead {
+    source.open().use { input ->
         val fixed = readExact(input, HEADER_FIXED)
         val magic = fixed.copyOfRange(0, 4).toString(Charsets.US_ASCII)
         if (magic != BUNDLE_MAGIC) {
-            throw IllegalArgumentException("${file.name} is not an Arkfile backup")
+            throw IllegalArgumentException("${source.name} is not an Arkfile backup")
         }
         val version = ((fixed[4].toInt() and 0xff) shl 8) or (fixed[5].toInt() and 0xff)
         if (version != BUNDLE_VERSION) {
-            throw IllegalArgumentException("${file.name} uses backup version $version")
+            throw IllegalArgumentException("${source.name} uses backup version $version")
         }
         val jsonLength = ((fixed[6].toInt() and 0xff) shl 24) or
             ((fixed[7].toInt() and 0xff) shl 16) or
             ((fixed[8].toInt() and 0xff) shl 8) or
             (fixed[9].toInt() and 0xff)
         if (jsonLength <= 0 || jsonLength > MAX_HEADER) {
-            throw IllegalArgumentException("${file.name} has a bad backup header")
+            throw IllegalArgumentException("${source.name} has a bad backup header")
         }
         val meta = manifestJson.parseToJsonElement(readExact(input, jsonLength).toString(Charsets.UTF_8)).let {
-            it as? JsonObject ?: throw IllegalArgumentException("${file.name} has a bad backup header")
+            it as? JsonObject ?: throw IllegalArgumentException("${source.name} has a bad backup header")
         }
         val metaVersion = meta.longish("version").toInt()
         if (metaVersion != version) {
-            throw IllegalArgumentException("${file.name} has a mismatched backup version")
+            throw IllegalArgumentException("${source.name} has a mismatched backup version")
         }
         val fileId = meta.string("file_id").orEmpty()
         if (fileId.isEmpty() || fileId.contains('/') || fileId.contains('\\')) {
-            throw IllegalArgumentException("${file.name} is missing a file id")
+            throw IllegalArgumentException("${source.name} is missing a file id")
         }
         val sizeBytes = meta.longish("size_bytes")
         val chunkCount = meta.longish("chunk_count")
         if (sizeBytes <= 0L || chunkCount <= 0L) {
-            throw IllegalArgumentException("${file.name} has an incomplete backup header")
+            throw IllegalArgumentException("${source.name} has an incomplete backup header")
         }
         val headerBytes = HEADER_FIXED + jsonLength
         val padded = meta.longish("padded_size")
         val payload = if (padded > 0L) padded else sizeBytes
-        if (file.length() < headerBytes + payload) {
-            throw IllegalArgumentException("${file.name} is shorter than its header declares")
+        if (source.length >= 0L && source.length < headerBytes + payload) {
+            throw IllegalArgumentException("${source.name} is shorter than its header declares")
         }
-        if (padded > 0L && (padded < sizeBytes || file.length() != headerBytes + padded)) {
-            throw IllegalArgumentException("${file.name} length does not match its header")
+        if (padded > 0L && (padded < sizeBytes || (source.length >= 0L && source.length != headerBytes + padded))) {
+            throw IllegalArgumentException("${source.name} length does not match its header")
         }
-        validateBundleMeta(file.name, meta, sizeBytes, chunkCount)
+        validateBundleMeta(source.name, meta, sizeBytes, chunkCount)
         return BundleHead(
             version = version,
             fileId = fileId,
@@ -129,8 +130,10 @@ fun readBundleHead(file: File): BundleHead {
     }
 }
 
-fun bundleMetaObject(file: File): JsonObject {
-    file.inputStream().use { input ->
+fun bundleMetaObject(file: File): JsonObject = bundleMetaObject(file.asSource())
+
+fun bundleMetaObject(source: PickedSource): JsonObject {
+    source.open().use { input ->
         val fixed = readExact(input, HEADER_FIXED)
         val jsonLength = ((fixed[6].toInt() and 0xff) shl 24) or
             ((fixed[7].toInt() and 0xff) shl 16) or
@@ -147,13 +150,24 @@ suspend fun decryptBackup(
     customPassword: ByteArray?,
     onStatus: suspend (String) -> Unit,
 ): File {
-    val head = readBundleHead(file)
-    val meta = bundleMetaObject(file)
+    val saved = decryptBackup(file.asSource(), directory.asFolder(), accountKey, customPassword, onStatus)
+    return File(directory, saved)
+}
+
+suspend fun decryptBackup(
+    source: PickedSource,
+    folder: LocalFolder,
+    accountKey: ByteArray,
+    customPassword: ByteArray?,
+    onStatus: suspend (String) -> Unit,
+): String {
+    val head = readBundleHead(source)
+    val meta = bundleMetaObject(source)
     if (head.owner.isEmpty()) {
-        throw IllegalArgumentException("${file.name} is missing its owner")
+        throw IllegalArgumentException("${source.name} is missing its owner")
     }
     if (head.passwordType != "account" && head.passwordType != "custom") {
-        throw IllegalArgumentException("${file.name} uses an unknown password type")
+        throw IllegalArgumentException("${source.name} uses an unknown password type")
     }
     val envelope = base64ToBytes(meta.string("encrypted_fek").orEmpty())
     val kek = if (head.passwordType == "custom") {
@@ -181,21 +195,21 @@ suspend fun decryptBackup(
         val name = decryptMeta(meta, accountKey, head, "encrypted_filename", "filename_nonce", AAD_FIELD_FILENAME)
             ?: head.fileId
         val expected = decryptMeta(meta, accountKey, head, "encrypted_sha256sum", "sha256sum_nonce", AAD_FIELD_SHA256)
-            ?: throw IllegalArgumentException("${file.name} is missing its SHA-256")
-        val dest = reserveDownloadName(directory, name)
+            ?: throw IllegalArgumentException("${source.name} is missing its SHA-256")
+        val dest = folder.reserve(name)
         val chunkSize = if (head.chunkSize > 0L) head.chunkSize else CryptoFloors.chunking.plaintextChunkSizeBytes.toLong()
         val overhead = CryptoFloors.chunking.aes.overheadBytes.toLong()
         val full = chunkSize + overhead
-        dest.streamUnlessFailed { out ->
+        dest.write { out ->
             val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
+            source.open().use { input ->
                 skipFully(input, head.headerBytes.toLong())
                 var remaining = head.sizeBytes
                 for (index in 0L until head.chunkCount) {
-                    onStatus("Decrypting ${file.name} chunk ${index + 1} of ${head.chunkCount}...")
+                    onStatus("Decrypting ${source.name} chunk ${index + 1} of ${head.chunkCount}...")
                     val encLen = if (index == head.chunkCount - 1L) remaining else full
                     if (encLen <= 0L || encLen > Int.MAX_VALUE) {
-                        throw IllegalArgumentException("${file.name} has a bad chunk layout")
+                        throw IllegalArgumentException("${source.name} has a bad chunk layout")
                     }
                     remaining -= encLen
                     val encrypted = readExact(input, encLen.toInt())
@@ -214,7 +228,7 @@ suspend fun decryptBackup(
                 throw IllegalStateException("The backup does not match its stored SHA-256")
             }
         }
-        return dest
+        return dest.name
     } finally {
         fek.scrub()
     }
@@ -222,21 +236,25 @@ suspend fun decryptBackup(
 
 fun createBackupManifest(directory: File): List<ManifestProblem> {
     requireRealDirectory(directory)
+    return createBackupManifest(directory.asFolder())
+}
+
+fun createBackupManifest(folder: LocalFolder): List<ManifestProblem> {
     val problems = mutableListOf<ManifestProblem>()
     val entries = mutableListOf<JsonObject>()
-    for (file in bundleCandidates(directory)) {
+    for (source in folder.listBackupSources()) {
         val head = try {
-            readBundleHead(file)
+            readBundleHead(source)
         } catch (err: Exception) {
-            problems += ManifestProblem(file.name, "malformed_bundle", err.message ?: "unreadable")
+            problems += ManifestProblem(source.name, "malformed_bundle", err.message ?: "unreadable")
             continue
         }
         entries += buildJsonObject {
-            put("bundle_name", file.name)
+            put("bundle_name", source.name)
             put("file_id", head.fileId)
             put("bundle_version", head.version)
-            put("bundle_size_bytes", file.length())
-            put("sha256", sha256File(file))
+            put("bundle_size_bytes", source.length)
+            put("sha256", sha256Source(source))
         }
     }
     if (problems.isNotEmpty()) {
@@ -249,18 +267,19 @@ fun createBackupManifest(directory: File): List<ManifestProblem> {
             entries.sortedBy { it.string("bundle_name").orEmpty() }.forEach { add(it) }
         }
     }
-    val dest = File(directory, MANIFEST_NAME)
-    dest.writeText(manifestJson.encodeToString(JsonObject.serializer(), body))
+    folder.writeText(MANIFEST_NAME, manifestJson.encodeToString(JsonObject.serializer(), body))
     return emptyList()
 }
 
 fun checkBackupManifest(directory: File): List<ManifestProblem> {
     requireRealDirectory(directory)
-    val manifestFile = File(directory, MANIFEST_NAME)
-    if (!manifestFile.isFile) {
-        throw IllegalArgumentException("No $MANIFEST_NAME in this folder")
-    }
-    val root = manifestJson.parseToJsonElement(manifestFile.readText()) as? JsonObject
+    return checkBackupManifest(directory.asFolder())
+}
+
+fun checkBackupManifest(folder: LocalFolder): List<ManifestProblem> {
+    val manifestText = folder.readText(MANIFEST_NAME)
+        ?: throw IllegalArgumentException("No $MANIFEST_NAME in this folder")
+    val root = manifestJson.parseToJsonElement(manifestText) as? JsonObject
         ?: throw IllegalArgumentException("Manifest is not valid JSON")
     if (root.string("format") != MANIFEST_FORMAT || root.longish("version").toInt() != MANIFEST_VERSION) {
         throw IllegalArgumentException("Unsupported manifest format")
@@ -278,17 +297,17 @@ fun checkBackupManifest(directory: File): List<ManifestProblem> {
         if (!names.add(name)) {
             throw IllegalArgumentException("Manifest lists $name more than once")
         }
-        val file = File(directory, name)
-        if (!file.isFile) {
+        val source = folder.source(name)
+        if (source == null) {
             problems += ManifestProblem(name, "missing_bundle")
             continue
         }
-        if (file.length() != entry.longish("bundle_size_bytes")) {
+        if (source.length >= 0L && source.length != entry.longish("bundle_size_bytes")) {
             problems += ManifestProblem(name, "changed_bundle", "length differs")
             continue
         }
         val head = try {
-            readBundleHead(file)
+            readBundleHead(source)
         } catch (err: Exception) {
             problems += ManifestProblem(name, "malformed_bundle", err.message ?: "unreadable")
             continue
@@ -297,23 +316,23 @@ fun checkBackupManifest(directory: File): List<ManifestProblem> {
             problems += ManifestProblem(name, "changed_bundle", "file id or version differs")
             continue
         }
-        val digest = sha256File(file)
+        val digest = sha256Source(source)
         if (!digest.equals(entry.string("sha256").orEmpty(), ignoreCase = true)) {
             problems += ManifestProblem(name, "changed_bundle", "SHA-256 differs")
         }
     }
-    for (file in bundleCandidates(directory)) {
-        if (file.name !in names) {
+    for (source in folder.listBackupSources()) {
+        if (source.name !in names) {
             val readable = try {
-                readBundleHead(file)
+                readBundleHead(source)
                 true
             } catch (_: Exception) {
                 false
             }
             problems += if (readable) {
-                ManifestProblem(file.name, "unlisted_bundle")
+                ManifestProblem(source.name, "unlisted_bundle")
             } else {
-                ManifestProblem(file.name, "malformed_bundle")
+                ManifestProblem(source.name, "malformed_bundle")
             }
         }
     }

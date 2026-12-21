@@ -1,7 +1,6 @@
 package net.arkfile.app.http
 
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
@@ -20,7 +19,6 @@ import java.net.InetAddress
 import java.net.URI
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
-import java.time.Duration
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.TrustManager
@@ -131,27 +129,31 @@ class ArkfileHttp(rawOrigin: String) {
     }
 
     suspend fun getOctetToFile(path: String, dest: File, authenticated: Boolean = true) {
+        try {
+            dest.outputStream().use { out ->
+                getOctetToStream(path, out, authenticated)
+            }
+        } catch (err: Exception) {
+            dest.delete()
+            throw err
+        }
+    }
+
+    suspend fun getOctetToStream(path: String, dest: java.io.OutputStream, authenticated: Boolean = true) {
         val response = sendRaw(HttpMethod.Get, path, null, emptyMap(), authenticated, longTransfer = true)
         if (response.status.value !in 200..299) {
             throw parse(response)
         }
         val channel = response.bodyAsChannel()
         val buffer = ByteArray(1024 * 1024)
-        try {
-            dest.outputStream().use { out ->
-                while (!channel.isClosedForRead) {
-                    val n = channel.readAvailable(buffer)
-                    if (n == -1) {
-                        break
-                    }
-                    if (n > 0) {
-                        out.write(buffer, 0, n)
-                    }
-                }
+        while (!channel.isClosedForRead) {
+            val n = channel.readAvailable(buffer)
+            if (n == -1) {
+                break
             }
-        } catch (err: Exception) {
-            dest.delete()
-            throw err
+            if (n > 0) {
+                dest.write(buffer, 0, n)
+            }
         }
     }
 
@@ -412,23 +414,7 @@ class ArkfileHttp(rawOrigin: String) {
             endpointIdentificationAlgorithm = if (loopback) "" else "HTTPS"
         }
         applyNamedGroups(params)
-        return HttpClient(Java) {
-            expectSuccess = false
-            install(HttpTimeout) {
-                connectTimeoutMillis = 15_000
-                requestTimeoutMillis = 30_000
-                socketTimeoutMillis = 60_000
-            }
-            engine {
-                protocolVersion = java.net.http.HttpClient.Version.HTTP_1_1
-                config {
-                    sslContext(ssl)
-                    sslParameters(params)
-                    connectTimeout(Duration.ofSeconds(15))
-                    followRedirects(java.net.http.HttpClient.Redirect.NEVER)
-                }
-            }
-        }
+        return net.arkfile.app.Platform.bridge.createHttpClient(ssl, params, loopback)
     }
 
     companion object {
@@ -517,7 +503,7 @@ fun JsonObject.string(key: String): String? {
     return primitive.content
 }
 
-private object LoopbackTrust : X509TrustManager {
+internal object LoopbackTrust : X509TrustManager {
     override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
     override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
     override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()

@@ -47,7 +47,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     if (sodium_init() < 0) {
         return JNI_ERR;
     }
-    return JNI_VERSION_1_8;
+    return JNI_VERSION_1_6;
 }
 
 static void throw_type(JNIEnv *env, const char *class_name, const char *message) {

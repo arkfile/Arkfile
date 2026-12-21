@@ -24,6 +24,8 @@ private const val MIN_WINDOW_WIDTH = 720
 private const val MIN_WINDOW_HEIGHT = 520
 
 fun main() = application {
+    net.arkfile.app.crypto.SecurityKeys.ceremony = net.arkfile.app.crypto.DesktopSecurityKeys
+    Platform.bridge = DesktopPlatform()
     val model = AppModel()
     val fitted = homeWindowPlacement()
     Window(

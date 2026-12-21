@@ -1,7 +1,9 @@
 import java.time.Duration
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("org.jetbrains.kotlin.multiplatform")
+    id("com.android.kotlin.multiplatform.library")
     id("org.jetbrains.kotlin.plugin.serialization")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.compose")
@@ -10,18 +12,44 @@ plugins {
 kotlin {
     jvmToolchain(21)
     jvm()
+    android {
+        namespace = "net.arkfile.app.shared"
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
+        minSdk = 28
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
     sourceSets {
-        val jvmMain by getting {
+        val jvmAndroidMain by creating {
+            dependsOn(commonMain.get())
             dependencies {
                 implementation(libs.compose.runtime)
                 implementation(libs.compose.foundation)
                 implementation(libs.compose.material3)
                 implementation(libs.compose.ui)
                 implementation(libs.coroutines.core)
-                implementation(libs.coroutines.swing)
                 implementation(libs.serialization.json)
                 implementation(libs.ktor.client.core)
+            }
+        }
+        val jvmMain by getting {
+            dependsOn(jvmAndroidMain)
+            dependencies {
+                implementation(libs.coroutines.swing)
                 implementation(libs.ktor.client.java)
+            }
+        }
+        val androidMain by getting {
+            dependsOn(jvmAndroidMain)
+            dependencies {
+                implementation(libs.coroutines.android)
+                implementation(libs.ktor.client.okhttp)
+                implementation("androidx.documentfile:documentfile:1.1.0")
             }
         }
         val jvmTest by getting {
@@ -49,7 +77,7 @@ val syncCryptoParams = tasks.register<Copy>("syncCryptoParams") {
     into(cryptoParams)
 }
 
-kotlin.sourceSets.getByName("jvmMain").resources.srcDir(syncCryptoParams)
+kotlin.sourceSets.getByName("jvmAndroidMain").resources.srcDir(syncCryptoParams)
 
 tasks.named<Test>("jvmTest") {
     dependsOn(rootProject.tasks.named("buildLinuxNative"))

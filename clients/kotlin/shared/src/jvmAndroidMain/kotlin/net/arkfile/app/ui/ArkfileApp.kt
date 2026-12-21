@@ -45,7 +45,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.font.FontFamily
@@ -56,17 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import java.awt.Toolkit
-import java.awt.datatransfer.StringSelection
-import java.io.ByteArrayInputStream
-import java.io.File
-import java.util.Base64
-import javax.imageio.ImageIO
-import javax.swing.JFileChooser
-import javax.swing.SwingUtilities
-import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,11 +95,14 @@ import net.arkfile.app.vault.checkBackupManifest
 import net.arkfile.app.vault.createBackupManifest
 import net.arkfile.app.vault.decryptBackup
 import net.arkfile.app.vault.readBundleHead
-import net.arkfile.app.vault.sha256File
+import net.arkfile.app.vault.sha256Source
 import net.arkfile.app.vault.CreatedShare
 import net.arkfile.app.vault.HostMismatch
 import net.arkfile.app.vault.ShareRow
 import net.arkfile.app.vault.VaultService
+import net.arkfile.app.vault.LocalFolder
+import net.arkfile.app.vault.PickedSource
+import net.arkfile.app.Platform
 import net.arkfile.app.http.ApiException
 import net.arkfile.app.http.ArkfileHttp
 import net.arkfile.app.http.string
@@ -193,10 +185,10 @@ class AppModel {
     private val stopTransfer = AtomicBoolean(false)
     private var secretWait: CompletableDeferred<String?>? = null
     private var downloadRest = listOf<VaultFile>()
-    private var downloadDirectory: File? = null
+    private var downloadDirectory: LocalFolder? = null
     private var exportRest = listOf<VaultFile>()
-    private var exportDirectory: File? = null
-    private var uploadRest = listOf<File>()
+    private var exportDirectory: LocalFolder? = null
+    private var uploadRest = listOf<PickedSource>()
     private var uploadCustom: ByteArray? = null
     private var uploadHint: String? = null
     private var uploadTagList: List<String> = emptyList()
@@ -628,7 +620,12 @@ class AppModel {
         }
         if (busy) return
         status = ""
-        val chosen = chooseFiles()
+        Platform.bridge.beginExternalHandoff()
+        val chosen = try {
+            Platform.bridge.chooseFiles()
+        } finally {
+            Platform.bridge.endExternalHandoff()
+        }
         if (chosen.isEmpty()) return
         val custom = if (useCustom) customPassword else ""
         if (useCustom) {
@@ -754,7 +751,7 @@ class AppModel {
         }
         if (busy) return
         status = ""
-        val directory = chooseFile(directories = true) ?: return
+        val directory = chooseFolder() ?: return
         downloadDirectory = directory
         downloadRest = listOf(file)
         stopTransfer.set(false)
@@ -774,7 +771,7 @@ class AppModel {
         }
         if (busy) return
         status = ""
-        val directory = chooseFile(directories = true) ?: return
+        val directory = chooseFolder() ?: return
         downloadDirectory = directory
         downloadRest = files
         stopTransfer.set(false)
@@ -861,7 +858,7 @@ class AppModel {
             screen = Screen.Locked
             return
         }
-        val directory = downloadDirectory ?: chooseFile(directories = true) ?: run {
+        val directory = downloadDirectory ?: chooseFolder() ?: run {
             key.scrub()
             return
         }
@@ -991,7 +988,7 @@ class AppModel {
     }
 
     suspend fun receiveShare(allowOtherHost: Boolean) {
-        val directory = chooseFile(directories = true) ?: return
+        val directory = chooseFolder() ?: return
         val http = session?.http ?: ArkfileHttp(serverUrl.trim())
         service.refreshPolicy(http)
         if (busy) return
@@ -1010,7 +1007,7 @@ class AppModel {
             }
             hostWarning = null
             screen = if (session == null) Screen.Home else Screen.Vault
-            status = "Saved ${saved.name}"
+            status = "Saved $saved"
         } catch (err: HostMismatch) {
             hostWarning = err.host
             status = ""
@@ -1068,7 +1065,7 @@ class AppModel {
         }
         if (busy) return
         status = ""
-        val directory = chooseFile(directories = true) ?: return
+        val directory = chooseFolder() ?: return
         exportDirectory = directory
         exportRest = files
         stopTransfer.set(false)
@@ -1104,7 +1101,7 @@ class AppModel {
                         ) { report(it) }
                     }
                     exportRest = rest
-                    status = "Saved ${saved.name}"
+                    status = "Saved $saved"
                 } catch (err: Exception) {
                     error = "${file.name}: ${err.userMessage()}"
                     status = queueNote("Stopped.", rest)
@@ -1149,10 +1146,10 @@ class AppModel {
     suspend fun verifyLocalFile() {
         if (busy) return
         status = ""
-        val file = chooseFile(directories = false) ?: return
+        val file = chooseSource() ?: return
         busy = true
         try {
-            val digest = withContext(Dispatchers.IO) { sha256File(file) }
+            val digest = withContext(Dispatchers.IO) { sha256Source(file) }
             verifiedHash = "${file.name}\n$digest"
             status = ""
         } catch (err: Exception) {
@@ -1165,7 +1162,7 @@ class AppModel {
     suspend fun writeManifest() {
         if (busy) return
         status = ""
-        val directory = chooseFile(directories = true) ?: return
+        val directory = chooseFolder() ?: return
         busy = true
         error = null
         try {
@@ -1186,7 +1183,7 @@ class AppModel {
     suspend fun checkManifest() {
         if (busy) return
         status = ""
-        val directory = chooseFile(directories = true) ?: return
+        val directory = chooseFolder() ?: return
         busy = true
         error = null
         try {
@@ -1204,13 +1201,14 @@ class AppModel {
     }
 
     suspend fun openBackupFile() {
-        val file = chooseFile(directories = false) ?: return
-        openBackups(listOf(file), file.parentFile)
+        val file = chooseSource() ?: return
+        val directory = chooseFolder() ?: return
+        openBackups(listOf(file), directory)
     }
 
     suspend fun openBackupFolder() {
-        val directory = chooseFile(directories = true) ?: return
-        val files = directory.listFiles()?.filter { it.isFile && it.name.endsWith(".arkbackup", ignoreCase = true) }.orEmpty()
+        val directory = chooseFolder() ?: return
+        val files = directory.listBackupSources()
         if (files.isEmpty()) {
             error = "That folder has no .arkbackup files."
             return
@@ -1218,7 +1216,7 @@ class AppModel {
         openBackups(files, directory)
     }
 
-    private suspend fun openBackups(files: List<File>, directory: File) {
+    private suspend fun openBackups(files: List<PickedSource>, directory: LocalFolder) {
         if (busy) return
         busy = true
         error = null
@@ -1261,7 +1259,7 @@ class AppModel {
                     val saved = withContext(Dispatchers.IO) {
                         decryptBackup(file, directory, key, custom) { report(it) }
                     }
-                    status = "Saved ${saved.name}"
+                    status = "Saved $saved"
                 } catch (err: Exception) {
                     problems += "${file.name}: ${err.userMessage()}"
                 } finally {
@@ -1286,7 +1284,7 @@ class AppModel {
         }
     }
 
-    private suspend fun keyForBundle(file: File, head: net.arkfile.app.vault.BundleHead, derived: MutableList<ByteArray>): ByteArray? {
+    private suspend fun keyForBundle(file: PickedSource, head: net.arkfile.app.vault.BundleHead, derived: MutableList<ByteArray>): ByteArray? {
         val sessionKey = copyAccountKey()
         if (sessionKey != null) {
             val works = withContext(Dispatchers.Default) { bundleKeyWorks(file, sessionKey) }
@@ -1320,7 +1318,7 @@ class AppModel {
         return null
     }
 
-    private fun bundleKeyWorks(file: File, key: ByteArray): Boolean {
+    private fun bundleKeyWorks(file: PickedSource, key: ByteArray): Boolean {
         return try {
             val head = readBundleHead(file)
             val meta = net.arkfile.app.vault.bundleMetaObject(file)
@@ -2102,26 +2100,7 @@ private fun openExternal(url: String) {
     } catch (_: Exception) {
         return
     }
-    Thread {
-        val commands = listOf(
-            listOf("xdg-open", safe),
-            listOf("gio", "open", safe),
-        )
-        for (command in commands) {
-            val started = runCatching {
-                ProcessBuilder(command)
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                    .redirectError(ProcessBuilder.Redirect.DISCARD)
-                    .start()
-            }.isSuccess
-            if (started) {
-                return@Thread
-            }
-        }
-        runCatching {
-            java.awt.Desktop.getDesktop().browse(java.net.URI(safe))
-        }
-    }.start()
+    Platform.bridge.openExternal(safe)
 }
 
 private data class HomeFeature(val title: String, val body: String, val phosphor: Boolean)
@@ -2991,27 +2970,23 @@ private fun HostWarningDialog(model: AppModel, scope: kotlinx.coroutines.Corouti
 }
 
 private fun copyText(value: String) {
-    Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(value), null)
+    Platform.bridge.copyText(value, sensitive = true)
 }
 
 private fun qrBitmap(dataUri: String): androidx.compose.ui.graphics.ImageBitmap? {
-    val encoded = dataUri.substringAfter("base64,", "")
-    if (encoded.isEmpty()) {
-        return null
-    }
-    return try {
-        val image = ImageIO.read(ByteArrayInputStream(Base64.getDecoder().decode(encoded))) ?: return null
-        image.toComposeImageBitmap()
-    } catch (_: Exception) {
-        null
-    }
+    return Platform.bridge.decodeQr(dataUri)
 }
 
 private suspend fun saveBackupCodes(codes: List<String>) {
     if (codes.isEmpty()) {
         return
     }
-    val dest = chooseSaveFile("arkfile-backup-codes.txt") ?: return
+    Platform.bridge.beginExternalHandoff()
+    val dest = try {
+        Platform.bridge.createDocument("arkfile-backup-codes.txt")
+    } finally {
+        Platform.bridge.endExternalHandoff()
+    } ?: return
     val content = buildString {
         appendLine("ARKFILE MFA BACKUP CODES")
         appendLine("------------------------")
@@ -3028,48 +3003,32 @@ private suspend fun saveBackupCodes(codes: List<String>) {
         appendLine("[!] WARNING: Keep these codes secret!")
     }
     withContext(Dispatchers.IO) {
-        dest.writeText(content)
-    }
-}
-
-private suspend fun chooseSaveFile(suggested: String): File? = suspendCancellableCoroutine { cont ->
-    SwingUtilities.invokeLater {
-        val chooser = JFileChooser()
-        chooser.selectedFile = File(suggested)
-        val result = chooser.showSaveDialog(null)
-        val chosen = if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
-        if (cont.isActive) {
-            cont.resume(chosen)
+        dest.write { out ->
+            val bytes = content.toByteArray(Charsets.UTF_8)
+            try {
+                out.write(bytes)
+            } finally {
+                bytes.fill(0)
+            }
         }
     }
 }
 
-private suspend fun chooseFiles(): List<File> = suspendCancellableCoroutine { cont ->
-    SwingUtilities.invokeLater {
-        val chooser = JFileChooser()
-        chooser.isMultiSelectionEnabled = true
-        chooser.fileSelectionMode = JFileChooser.FILES_ONLY
-        val result = chooser.showOpenDialog(null)
-        val chosen = if (result == JFileChooser.APPROVE_OPTION) {
-            chooser.selectedFiles?.toList().orEmpty().ifEmpty { listOfNotNull(chooser.selectedFile) }
-        } else {
-            emptyList()
-        }
-        if (cont.isActive) {
-            cont.resume(chosen)
-        }
+private suspend fun chooseFolder(): LocalFolder? {
+    Platform.bridge.beginExternalHandoff()
+    return try {
+        Platform.bridge.chooseFolder()
+    } finally {
+        Platform.bridge.endExternalHandoff()
     }
 }
 
-private suspend fun chooseFile(directories: Boolean): File? = suspendCancellableCoroutine { cont ->
-    SwingUtilities.invokeLater {
-        val chooser = JFileChooser()
-        chooser.fileSelectionMode = if (directories) JFileChooser.DIRECTORIES_ONLY else JFileChooser.FILES_ONLY
-        val result = if (directories) chooser.showOpenDialog(null) else chooser.showOpenDialog(null)
-        val chosen = if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
-        if (cont.isActive) {
-            cont.resume(chosen)
-        }
+private suspend fun chooseSource(): PickedSource? {
+    Platform.bridge.beginExternalHandoff()
+    return try {
+        Platform.bridge.chooseFile()
+    } finally {
+        Platform.bridge.endExternalHandoff()
     }
 }
 
@@ -3261,17 +3220,8 @@ private fun Exception.userMessage(): String {
     return message ?: "Something went wrong"
 }
 
-private fun serverUrlFile(): File {
-    val dir = File(System.getProperty("user.home"), ".config/arkfile")
-    return File(dir, "desktop-server-url")
-}
-
 private fun readServerUrl(): String {
-    val saved = try {
-        serverUrlFile().readText().trim()
-    } catch (_: Exception) {
-        ""
-    }
+    val saved = Platform.bridge.readSetting("server-url")?.trim().orEmpty()
     return saved.ifEmpty { "https://localhost:8443" }
 }
 
@@ -3288,32 +3238,18 @@ private fun readableBytes(size: Long): String {
     return String.format("%.1f %s", value, unit)
 }
 
-private fun accountKeyHoursFile(): File = File(serverUrlFile().parentFile, "desktop-account-key-hours")
-
 private fun readAccountKeyHours(): Int {
     return try {
-        accountKeyHoursFile().readText().trim().toInt().coerceIn(1, 4)
+        Platform.bridge.readSetting("account-key-hours")?.trim()?.toInt()?.coerceIn(1, 4) ?: 1
     } catch (_: Exception) {
         1
     }
 }
 
 private fun writeAccountKeyHours(hours: Int) {
-    try {
-        val file = accountKeyHoursFile()
-        file.parentFile?.mkdirs()
-        file.writeText(hours.coerceIn(1, 4).toString())
-    } catch (_: Exception) {
-        // Remembering the unlock window is optional.
-    }
+    Platform.bridge.writeSetting("account-key-hours", hours.coerceIn(1, 4).toString())
 }
 
 private fun saveServerUrl(url: String) {
-    try {
-        val file = serverUrlFile()
-        file.parentFile?.mkdirs()
-        file.writeText(url)
-    } catch (_: Exception) {
-        // Remembering the server URL is optional.
-    }
+    Platform.bridge.writeSetting("server-url", url)
 }

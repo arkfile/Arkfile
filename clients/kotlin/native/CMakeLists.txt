@@ -7,7 +7,11 @@ endif()
 if(NOT ARKFILE_STAGED)
     message(FATAL_ERROR "ARKFILE_STAGED is required")
 endif()
-if(NOT JAVA_HOME)
+if(ARKFILE_ANDROID)
+    if(NOT JNI_INCLUDE)
+        message(FATAL_ERROR "JNI_INCLUDE is required for the Android build")
+    endif()
+elseif(NOT JAVA_HOME)
     message(FATAL_ERROR "JAVA_HOME is required")
 endif()
 
@@ -65,9 +69,15 @@ set_source_files_properties(${ARGON2_SOURCES} PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/argon2_blake2_prefix.h"
 )
 
+if(ARKFILE_ANDROID)
+    target_include_directories(arkfile_native PRIVATE ${JNI_INCLUDE})
+else()
+    target_include_directories(arkfile_native PRIVATE
+        ${JAVA_HOME}/include
+        ${JAVA_HOME}/include/linux
+    )
+endif()
 target_include_directories(arkfile_native PRIVATE
-    ${JAVA_HOME}/include
-    ${JAVA_HOME}/include/linux
     ${SODIUM_INCLUDE}
     ${ARKFILE_STAGED}/liboprf
     ${ARKFILE_STAGED}/libopaque
@@ -77,12 +87,18 @@ target_include_directories(arkfile_native PRIVATE
 )
 
 target_compile_options(arkfile_native PRIVATE ${ARKFILE_C_FLAGS})
-target_link_libraries(arkfile_native PRIVATE ${SODIUM_LIBRARY} pthread)
+target_link_libraries(arkfile_native PRIVATE ${SODIUM_LIBRARY})
+if(NOT ARKFILE_ANDROID)
+    target_link_libraries(arkfile_native PRIVATE pthread)
+endif()
 target_link_options(arkfile_native PRIVATE
     -Wl,-z,relro,-z,now
     -Wl,--exclude-libs,ALL
     -Wl,--no-undefined
 )
+if(ARKFILE_ANDROID)
+    target_link_options(arkfile_native PRIVATE -Wl,-z,max-page-size=16384)
+endif()
 if(ARKFILE_SANITIZE)
     target_link_options(arkfile_native PRIVATE
         -fsanitize=address,undefined

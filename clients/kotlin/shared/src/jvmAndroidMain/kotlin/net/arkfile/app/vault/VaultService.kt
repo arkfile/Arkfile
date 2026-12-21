@@ -79,21 +79,33 @@ class VaultService(
         onStatus: suspend (String) -> Unit,
         stop: () -> Boolean = { false },
     ) {
-        val length = file.length()
+        upload(file.asSource(), accountKey, customPassword, hint, tags, onStatus, stop)
+    }
+
+    suspend fun upload(
+        source: PickedSource,
+        accountKey: ByteArray,
+        customPassword: ByteArray?,
+        hint: String?,
+        tags: List<String> = emptyList(),
+        onStatus: suspend (String) -> Unit,
+        stop: () -> Boolean = { false },
+    ) {
+        val length = source.length
         if (length <= 0L) {
             throw IllegalArgumentException("Empty files are not uploaded")
         }
         val account = accountKey.privateCopy()
         val chunkSize = ActiveCrypto.chunkBytes.toLong()
         try {
-        uploadWithKey(file, account, length, chunkSize, customPassword, hint, tags, onStatus, stop)
+        uploadWithKey(source, account, length, chunkSize, customPassword, hint, tags, onStatus, stop)
         } finally {
             account.scrub()
         }
     }
 
     private suspend fun uploadWithKey(
-        file: File,
+        source: PickedSource,
         accountKey: ByteArray,
         length: Long,
         chunkSize: Long,
@@ -107,7 +119,7 @@ class VaultService(
             throw TransferStopped()
         }
         onStatus("Hashing the file...")
-        val (digest, counted) = hashFile(file, chunkSize)
+        val (digest, counted) = hashSource(source, chunkSize)
         if (stop()) {
             throw TransferStopped()
         }
@@ -131,7 +143,7 @@ class VaultService(
                 deriveCustomKey(customPassword, salt)
             }
             try {
-                val filename = encryptMetadataField(file.name, accountKey, fileId, AAD_FIELD_FILENAME, username)
+                val filename = encryptMetadataField(source.name, accountKey, fileId, AAD_FIELD_FILENAME, username)
                 val sha = encryptMetadataField(digest, accountKey, fileId, AAD_FIELD_SHA256, username)
                 val hintPair = if (passwordType == "custom" && !hint.isNullOrBlank()) {
                     encryptMetadataField(hint, accountKey, fileId, AAD_FIELD_PASSWORD_HINT, username)
@@ -168,7 +180,7 @@ class VaultService(
                     val sessionId = init.string("session_id")
                         ?: throw IllegalStateException("Upload did not return a session")
                     try {
-                        streamUpload(file, chunkSize, length, fek, fileId, sessionId, onStatus, stop)
+                        streamUpload(source, chunkSize, length, fek, fileId, sessionId, onStatus, stop)
                     } catch (err: Exception) {
                         try {
                             http.delete("/api/uploads/$sessionId")
@@ -202,9 +214,19 @@ class VaultService(
         customPassword: ByteArray?,
         onStatus: suspend (String) -> Unit,
     ) {
+        download(fileId, directory.asFolder(), accountKey, customPassword, onStatus)
+    }
+
+    suspend fun download(
+        fileId: String,
+        folder: LocalFolder,
+        accountKey: ByteArray,
+        customPassword: ByteArray?,
+        onStatus: suspend (String) -> Unit,
+    ) {
         val account = accountKey.privateCopy()
         try {
-            downloadWithKey(fileId, directory, account, customPassword, onStatus)
+            downloadWithKey(fileId, folder, account, customPassword, onStatus)
         } finally {
             account.scrub()
         }
@@ -212,7 +234,7 @@ class VaultService(
 
     private suspend fun downloadWithKey(
         fileId: String,
-        directory: File,
+        folder: LocalFolder,
         accountKey: ByteArray,
         customPassword: ByteArray?,
         onStatus: suspend (String) -> Unit,
@@ -238,8 +260,8 @@ class VaultService(
                 ?: fileId
             val expected = decryptField(meta, "encrypted_sha256sum", "sha256sum_nonce", AAD_FIELD_SHA256, accountKey, fileId)
             val chunks = meta.longValue("chunk_count") ?: meta.longValue("total_chunks") ?: 1L
-            val dest = reserveDownloadName(directory, name)
-            dest.streamUnlessFailed { out ->
+            val dest = folder.reserve(name)
+            dest.write { out ->
                 val digest = MessageDigest.getInstance("SHA-256")
                 for (index in 0 until chunks) {
                     onStatus("Downloading chunk ${index + 1} of $chunks...")
@@ -271,7 +293,11 @@ class VaultService(
     }
 
     suspend fun sha256Of(file: File): String {
-        return hashFile(file, CryptoFloors.chunking.plaintextChunkSizeBytes.toLong()).first
+        return sha256Of(file.asSource())
+    }
+
+    suspend fun sha256Of(source: PickedSource): String {
+        return hashSource(source, CryptoFloors.chunking.plaintextChunkSizeBytes.toLong()).first
     }
 
     suspend fun delete(fileId: String) {
@@ -279,15 +305,22 @@ class VaultService(
     }
 
     suspend fun exportBackup(fileId: String, directory: File, suggestedName: String, onStatus: suspend (String) -> Unit): File {
+        val saved = exportBackup(fileId, directory.asFolder(), suggestedName, onStatus)
+        return File(directory, saved)
+    }
+
+    suspend fun exportBackup(fileId: String, folder: LocalFolder, suggestedName: String, onStatus: suspend (String) -> Unit): String {
         onStatus("Exporting $suggestedName...")
-        val dest = reserveDownloadName(directory, suggestedName)
+        val dest = folder.reserve(suggestedName)
         try {
-            http.getOctetToFile("/api/files/$fileId/export", dest)
+            dest.write { out ->
+                http.getOctetToStream("/api/files/$fileId/export", out)
+            }
         } catch (err: Exception) {
-            dest.delete()
+            dest.discard()
             throw err
         }
-        return dest
+        return dest.name
     }
 
     suspend fun changeTags(
@@ -505,6 +538,17 @@ class VaultService(
         allowOtherHost: Boolean,
         onStatus: suspend (String) -> Unit,
     ): File {
+        val saved = receiveShare(rawInput, password, directory.asFolder(), allowOtherHost, onStatus)
+        return File(directory, saved)
+    }
+
+    suspend fun receiveShare(
+        rawInput: String,
+        password: String,
+        folder: LocalFolder,
+        allowOtherHost: Boolean,
+        onStatus: suspend (String) -> Unit,
+    ): String {
         val parsed = parseShareTarget(rawInput, http.origin)
         if (parsed.hostDiffers && !allowOtherHost) {
             throw HostMismatch(parsed.host ?: "another server")
@@ -542,9 +586,9 @@ class VaultService(
                 http.getOctetJson("/api/public/shares/${parsed.id}/metadata", mapOf("X-Share-Ticket" to ticket))
             }
             val chunks = meta.longValue("chunk_count") ?: 1L
-            val dest = reserveDownloadName(directory, contents.filename.ifBlank { "download" })
+            val dest = folder.reserve(contents.filename.ifBlank { "download" })
             var started = false
-            dest.streamUnlessFailed { out ->
+            dest.write { out ->
                 val digest = MessageDigest.getInstance("SHA-256")
                 for (index in 0 until chunks) {
                     onStatus("Downloading shared chunk ${index + 1} of $chunks...")
@@ -563,7 +607,7 @@ class VaultService(
                     throw IllegalStateException("The shared file does not match its stored SHA-256")
                 }
             }
-            return dest
+            return dest.name
         } finally {
             fek.scrub()
         }
@@ -608,7 +652,7 @@ class VaultService(
     }
 
     private suspend fun streamUpload(
-        file: File,
+        source: PickedSource,
         chunkSize: Long,
         length: Long,
         fek: ByteArray,
@@ -620,7 +664,7 @@ class VaultService(
         val total = chunkCountFor(length, chunkSize)
         var seen = 0L
         var index = 0L
-        file.inputStream().use { input ->
+        source.open().use { input ->
             while (seen < length) {
                 if (stop()) {
                     throw TransferStopped()
@@ -705,10 +749,10 @@ class TransferStopped : Exception("Upload cancelled")
 
 class ShareGone : IllegalStateException("This share is no longer valid.")
 
-private suspend fun hashFile(file: File, chunkSize: Long): Pair<String, Long> {
+private suspend fun hashSource(source: PickedSource, chunkSize: Long): Pair<String, Long> {
     val digest = MessageDigest.getInstance("SHA-256")
     var counted = 0L
-    file.inputStream().use { input ->
+    source.open().use { input ->
         val buf = ByteArray(minOf(chunkSize, Int.MAX_VALUE.toLong()).toInt())
         while (true) {
             val n = input.read(buf)

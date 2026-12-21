@@ -49,16 +49,20 @@ object ArkfileNative {
             if (loaded) {
                 return
             }
-            val file = bundledOrDevLibrary(
-                "libarkfile_native.so",
-                "arkfile.native.path",
-                "ARKFILE_NATIVE_PATH",
-                defaultNativePath(),
-            )
-            if (!file.isFile) {
-                throw NativeCryptoException("Native library not found at ${file.absolutePath}")
+            if (System.getProperty("arkfile.android") == "true") {
+                System.loadLibrary("arkfile_native")
+            } else {
+                val file = bundledOrDevLibrary(
+                    "libarkfile_native.so",
+                    "arkfile.native.path",
+                    "ARKFILE_NATIVE_PATH",
+                    defaultNativePath(),
+                )
+                if (!file.isFile) {
+                    throw NativeCryptoException("Native library not found at ${file.absolutePath}")
+                }
+                System.load(file.absolutePath)
             }
-            System.load(file.absolutePath)
             loaded = true
         }
     }
