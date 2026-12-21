@@ -110,7 +110,7 @@ cp -a "$REPO_ROOT/vendor_c/jedisct1/libsodium/." "$STAGE/libsodium/"
 SODIUM_CFLAGS="-O2 -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2"
 SODIUM_CONFIG=(--enable-static --disable-shared)
 if [ "$SANITIZE" -eq 1 ]; then
-    SODIUM_CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all"
+    SODIUM_CFLAGS="-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -mno-direct-extern-access"
     SODIUM_CONFIG+=(--disable-asm)
 fi
 

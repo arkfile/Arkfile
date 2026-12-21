@@ -87,6 +87,7 @@ import net.arkfile.app.crypto.base64ToBytes
 import net.arkfile.app.crypto.deriveAccountKey
 import net.arkfile.app.crypto.fileHasAllTags
 import net.arkfile.app.crypto.parseAndAddTags
+import net.arkfile.app.crypto.parseAndCanonicalizeTags
 import net.arkfile.app.crypto.parseFilterTags
 import net.arkfile.app.crypto.plaintextLength
 import net.arkfile.app.crypto.registerSecurityKey
@@ -144,6 +145,7 @@ class AppModel {
     var useCustom by mutableStateOf(false)
     var customPassword by mutableStateOf("")
     var hint by mutableStateOf("")
+    var uploadTags by mutableStateOf("")
     var shares by mutableStateOf<List<ShareRow>>(emptyList())
     var shareTarget by mutableStateOf<VaultFile?>(null)
     var sharePassword by mutableStateOf("")
@@ -197,6 +199,7 @@ class AppModel {
     private var uploadRest = listOf<File>()
     private var uploadCustom: ByteArray? = null
     private var uploadHint: String? = null
+    private var uploadTagList: List<String> = emptyList()
     private val keyGuard = Any()
 
     fun noteActivity() {
@@ -523,6 +526,7 @@ class AppModel {
         uploadCustom?.scrub()
         uploadCustom = null
         uploadHint = null
+        uploadTagList = emptyList()
         uploadRest = emptyList()
         downloadRest = emptyList()
         exportRest = emptyList()
@@ -656,6 +660,17 @@ class AppModel {
         customPassword = ""
         uploadHint = if (useCustom) hint else null
         hint = ""
+        uploadTagList = if (uploadTags.isBlank()) {
+            emptyList()
+        } else {
+            try {
+                parseAndCanonicalizeTags(uploadTags)
+            } catch (err: Exception) {
+                error = err.message ?: "Those tags are not valid."
+                return
+            }
+        }
+        uploadTags = ""
         uploadRest = chosen
         stopTransfer.set(false)
         continueUploads()
@@ -688,6 +703,7 @@ class AppModel {
                             key,
                             uploadCustom,
                             uploadHint,
+                            uploadTagList,
                             { report(it) },
                             { stopTransfer.get() },
                         )
@@ -715,6 +731,7 @@ class AppModel {
                 uploadCustom?.scrub()
                 uploadCustom = null
                 uploadHint = null
+                uploadTagList = emptyList()
             }
             busy = false
             transferring = uploadRest.isNotEmpty() || downloadRest.isNotEmpty() || customDownload != null || exportRest.isNotEmpty()
@@ -830,6 +847,7 @@ class AppModel {
         uploadCustom?.scrub()
         uploadCustom = null
         uploadHint = null
+        uploadTagList = emptyList()
         customDownload = null
         transferring = false
         status = "Transfer cancelled."
@@ -1633,7 +1651,7 @@ class AppModel {
     }
 }
 
-enum class Screen { Home, Login, Totp, SetupPrompt, Setup, SecurityKey, Vault, Locked, Receive, Document, Account, Billing }
+enum class Screen { Home, Login, Totp, SetupPrompt, Setup, SecurityKey, Vault, Locked, Receive, LocalTools, Document, Account, Billing }
 
 @Composable
 fun ArkfileApp(model: AppModel) {
@@ -1732,6 +1750,7 @@ fun ArkfileApp(model: AppModel) {
                     Screen.Vault -> VaultPane(model, scope, scroll)
                     Screen.Locked -> LockedPane(model, scope)
                     Screen.Receive -> ReceivePane(model, scope)
+                    Screen.LocalTools -> LocalToolsPane(model, scope)
                     Screen.Document -> Unit
                     Screen.Account -> AccountPane(model, scope)
                     Screen.Billing -> BillingPane(model, scope)
@@ -1759,7 +1778,7 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
             fontSize = 60.sp,
             fontWeight = FontWeight.ExtraBold,
             letterSpacing = 4.8.sp,
-            modifier = Modifier.padding(top = 28.dp),
+            modifier = Modifier.padding(top = 12.dp),
         )
         Text(
             "PRIVATE FILE VAULT",
@@ -1767,10 +1786,10 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 2.2.sp,
-            modifier = Modifier.padding(top = 8.dp, bottom = 22.dp),
+            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
         )
         Column(
-            modifier = Modifier.width(400.dp).padding(bottom = 20.dp),
+            modifier = Modifier.width(400.dp).padding(bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
@@ -1808,15 +1827,19 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
                     shape = RoundedCornerShape(6.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Current2, contentColor = Depth1),
-                ) { Text("Open a shared file", color = Depth1, fontWeight = FontWeight.Bold, maxLines = 1) }
+                ) { Text("Open Shared File", color = Depth1, fontWeight = FontWeight.Bold, maxLines = 1) }
                 Button(
-                    onClick = { scope.launch { model.verifyLocalFile() } },
+                    onClick = {
+                        model.error = null
+                        model.status = ""
+                        model.screen = Screen.LocalTools
+                    },
                     enabled = !model.busy,
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(6.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Phosphor, contentColor = Depth1),
-                ) { Text("Verify a local file", color = Depth1, fontWeight = FontWeight.Bold, maxLines = 1) }
+                ) { Text("Local File Tools", color = Depth1, fontWeight = FontWeight.Bold, maxLines = 1) }
             }
         }
         if (model.status.isNotEmpty()) {
@@ -1827,7 +1850,7 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
             modifier = Modifier
                 .widthIn(max = 1080.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 8.dp),
+                .padding(horizontal = 24.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -1845,14 +1868,14 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
             Modifier
                 .widthIn(max = 1080.dp)
                 .fillMaxWidth()
-                .padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
+                .padding(start = 24.dp, end = 24.dp, bottom = 12.dp),
         ) {
             val columns = when {
                 maxWidth < 560.dp -> 1
                 maxWidth < 860.dp -> 2
                 else -> 3
             }
-            Column(verticalArrangement = Arrangement.spacedBy(22.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 homeFeatures.chunked(columns).forEach { row ->
                     FeatureRow(row, Modifier.fillMaxWidth())
                 }
@@ -1864,7 +1887,7 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
 
 @Composable
 private fun Waterline() {
-    Canvas(Modifier.fillMaxWidth().height(64.dp).background(Foam1)) {
+    Canvas(Modifier.fillMaxWidth().height(48.dp).background(Foam1)) {
         val w = size.width
         val h = size.height
         fun wave(color: androidx.compose.ui.graphics.Color, crest: Float, dip: Float) {
@@ -1978,7 +2001,7 @@ private fun SiteFooter(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 28.dp)
+            .padding(top = if (poster) 10.dp else 28.dp)
             .background(Depth2),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -1987,9 +2010,14 @@ private fun SiteFooter(
             modifier = Modifier
                 .widthIn(max = 1080.dp)
                 .fillMaxWidth()
-                .padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 32.dp),
+                .padding(
+                    start = 24.dp,
+                    end = 24.dp,
+                    top = if (poster) 12.dp else 22.dp,
+                    bottom = if (poster) 14.dp else 32.dp,
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (poster) 6.dp else 10.dp),
         ) {
             if (poster) {
                 FlowRow(
@@ -2543,6 +2571,14 @@ private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope,
             enabled = !model.busy,
         )
     }
+    OutlinedTextField(
+        value = model.uploadTags,
+        onValueChange = { model.uploadTags = it },
+        label = { Text("Tags for this upload, comma separated") },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        enabled = filesOpen && !model.busy,
+    )
     Row(verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked = model.uploadAnyway, onCheckedChange = { model.uploadAnyway = it }, enabled = filesOpen && !model.busy)
         Text("Upload anyway when the plaintext SHA-256 is already in the vault", color = Foam1)
@@ -2823,6 +2859,72 @@ private fun ReceivePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScop
         enabled = !model.busy,
         modifier = Modifier.fillMaxWidth().height(36.dp),
     ) { Text("Back", color = Foam1) }
+}
+
+@Composable
+private fun LocalToolsPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    Text("Local File Tools", color = Salt, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+    Text("These checks stay on this computer. They do not need a login.", color = Foam2)
+    Column(
+        modifier = Modifier.width(400.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
+            Button(
+                onClick = { scope.launch { model.verifyLocalFile() } },
+                enabled = !model.busy,
+                modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(6.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Phosphor, contentColor = Depth1),
+            ) { Text("Verify a local file", color = Depth1, fontWeight = FontWeight.Bold, maxLines = 1) }
+            Button(
+                onClick = { scope.launch { model.openBackupFile() } },
+                enabled = !model.busy,
+                modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(6.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Current2, contentColor = Depth1),
+            ) { Text("Open backup", color = Depth1, fontWeight = FontWeight.Bold, maxLines = 1) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
+            Button(
+                onClick = { scope.launch { model.openBackupFolder() } },
+                enabled = !model.busy,
+                modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(6.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
+            ) { Text("Open backup folder", color = Depth1, fontWeight = FontWeight.Bold, maxLines = 1) }
+            Button(
+                onClick = { scope.launch { model.writeManifest() } },
+                enabled = !model.busy,
+                modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(6.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Current1, contentColor = Salt),
+            ) { Text("Write manifest", color = Salt, fontWeight = FontWeight.Bold, maxLines = 1) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
+            Button(
+                onClick = { scope.launch { model.checkManifest() } },
+                enabled = !model.busy,
+                modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(6.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Foam2, contentColor = Depth1),
+            ) { Text("Check manifest", color = Depth1, fontWeight = FontWeight.Bold, maxLines = 1) }
+            OutlinedButton(
+                onClick = { model.screen = if (model.session == null) Screen.Home else Screen.Vault },
+                enabled = !model.busy,
+                modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(2.dp, Foam1),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Foam1),
+            ) { Text("Back", fontWeight = FontWeight.SemiBold, maxLines = 1) }
+        }
+    }
 }
 
 @Composable

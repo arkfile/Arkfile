@@ -34,14 +34,15 @@ val stagePackagedResources = tasks.register<Copy>("stagePackagedResources") {
     duplicatesStrategy = DuplicatesStrategy.INCLUDE
 }
 
-val packagingJdk = File(System.getenv("ARKFILE_KOTLIN_BUILD_DIR") ?: "/tmp/arkfile-kotlin-build").resolve("jdk-21")
+val packagingJdk = listOf(
+    File(System.getenv("ARKFILE_KOTLIN_BUILD_DIR") ?: "/tmp/arkfile-kotlin-build").resolve("jdk-21"),
+    File("/usr/lib/jvm/java-21-openjdk-amd64"),
+).first { it.resolve("bin/jpackage").isFile }
 
 compose.desktop {
     application {
         mainClass = "net.arkfile.app.MainKt"
-        if (packagingJdk.resolve("bin/jpackage").isFile) {
-            javaHome = packagingJdk.absolutePath
-        }
+        javaHome = packagingJdk.absolutePath
         nativeDistributions {
             targetFormats(TargetFormat.AppImage)
             packageName = "Arkfile"
@@ -62,6 +63,19 @@ tasks.matching {
         it.name == "createReleaseDistributable"
 }.configureEach {
     dependsOn(stagePackagedResources)
+}
+
+tasks.matching { it.name == "createReleaseDistributable" }.configureEach {
+    doLast {
+        val resources = layout.buildDirectory.dir("compose/binaries/main-release/app/Arkfile/lib/app/resources").get().asFile
+        resources.mkdirs()
+        listOf(linuxNativeSo, linuxFidoSo).forEach { library ->
+            if (!library.isFile) {
+                throw GradleException("Missing ${library.absolutePath}")
+            }
+            library.copyTo(resources.resolve(library.name), overwrite = true)
+        }
+    }
 }
 
 afterEvaluate {

@@ -75,6 +75,7 @@ class VaultService(
         accountKey: ByteArray,
         customPassword: ByteArray?,
         hint: String?,
+        tags: List<String> = emptyList(),
         onStatus: suspend (String) -> Unit,
         stop: () -> Boolean = { false },
     ) {
@@ -85,7 +86,7 @@ class VaultService(
         val account = accountKey.privateCopy()
         val chunkSize = ActiveCrypto.chunkBytes.toLong()
         try {
-        uploadWithKey(file, account, length, chunkSize, customPassword, hint, onStatus, stop)
+        uploadWithKey(file, account, length, chunkSize, customPassword, hint, tags, onStatus, stop)
         } finally {
             account.scrub()
         }
@@ -98,6 +99,7 @@ class VaultService(
         chunkSize: Long,
         customPassword: ByteArray?,
         hint: String?,
+        tags: List<String>,
         onStatus: suspend (String) -> Unit,
         stop: () -> Boolean,
     ) {
@@ -136,6 +138,11 @@ class VaultService(
                 } else {
                     null
                 }
+                val tagPair = if (tags.isEmpty()) {
+                    null
+                } else {
+                    encryptMetadataField(serializeTags(tags), accountKey, fileId, AAD_FIELD_TAGS, username)
+                }
                 val envelope = wrapFek(fek, kek, salt, passwordType, fileId)
                 val body = buildJsonObject {
                     put("file_id", JsonPrimitive(fileId))
@@ -150,6 +157,10 @@ class VaultService(
                     if (hintPair != null) {
                         put("encrypted_password_hint", JsonPrimitive(hintPair.first))
                         put("password_hint_nonce", JsonPrimitive(hintPair.second))
+                    }
+                    if (tagPair != null) {
+                        put("encrypted_tags", JsonPrimitive(tagPair.first))
+                        put("tags_nonce", JsonPrimitive(tagPair.second))
                     }
                 }
                 try {

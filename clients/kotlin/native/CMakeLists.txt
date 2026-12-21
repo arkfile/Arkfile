@@ -36,6 +36,7 @@ if(ARKFILE_SANITIZE)
         -fno-omit-frame-pointer
         -fsanitize=address,undefined
         -fno-sanitize-recover=all
+        -mno-direct-extern-access
     )
 endif()
 
