@@ -33,7 +33,7 @@ Then run the following:
 
 - Optional parity check with a standalone-built client (after `sudo bash scripts/setup/build-client.sh`): `./scripts/testing/e2e-test.sh --client-path /opt/arkfile-cli/arkfile-client`
 
-- Register a new user, e.g. `USERNAME00`, locally in the browser via: https://localhost:8443/ [Get Started]
+- Register a new user, e.g. `username00`, locally in the browser via: https://localhost:8443/ [Register]
 
 - Approve the new user using the `arkfile-admin` Go CLI tool:
 
@@ -62,13 +62,13 @@ Administrative privileges active
 ```
 /opt/arkfile/bin/arkfile-admin \
   --server-url https://localhost:8443 --tls-insecure \
-  approve-user --username USERNAME00 --storage "5GB"
+  approve-user --username username00 --storage "5GB"
 ```
 
 Example output:
 
 ```
-User USERNAME00 approved successfully
+User username00 approved successfully
 Storage limit set to: 5.0 GB
 ```
 
@@ -76,12 +76,13 @@ Storage limit set to: 5.0 GB
 
 - Alternatively, try logging in using `arkfile-client`:
 
-- Log in as USERNAME00
+- Log in as username00
 
 ```
 printf 'MyFancyP@ssw0rd-123\n' | /opt/arkfile/bin/arkfile-client \
   --server-url https://localhost:8443 --tls-insecure \
-  login --username USERNAME00 \
+  login --username username00 \
+  --password-stdin \
   --non-interactive \
   --totp-code 012345
 ```
@@ -89,15 +90,15 @@ printf 'MyFancyP@ssw0rd-123\n' | /opt/arkfile/bin/arkfile-client \
 Example output:
 
 ```
-Login successful for user: USERNAME00
+Login successful for user: username00
 Session expires: 2026-05-05 17:05:05
 ```
 
-- List files for USERNAME00
+- List files for username00
 
 ```
 /opt/arkfile/bin/arkfile-client \
-  --server-url https://localhost:8443 --tls-insecure
+  --server-url https://localhost:8443 --tls-insecure \
   list-files
 ```
 
@@ -147,11 +148,20 @@ The system uses rqlite, a distributed SQLite database, for all metadata storage.
 
 ## Deployment Methods
 
-Arkfile provides three deployment scripts for different use cases:
+Arkfile provides four deployment entrypoints for initial setup and three matching update scripts for applying code changes to an existing deployment without touching data, keys, or configuration. Install the host prerequisites (Go 1.27.5+, system packages, and Bun 1.3.14) listed under **Production Deployment -> Prerequisites** below before running any full-stack deploy script.
+
+| Workflow | First-time setup | Later updates (preserves data) | Notes |
+|----------|------------------|--------------------------------|-------|
+| Local dev / testing | `sudo ./scripts/dev-reset.sh` | Re-run `dev-reset.sh` (destructive) | Wipes all data and keys; seeds `arkfile-dev-admin` |
+| Local / LAN self-hosted | `sudo bash scripts/local-deploy.sh --admin-username <name>` | `sudo bash scripts/local-update.sh` | Self-signed TLS on port 8443, no Caddy, admin bootstrap |
+| Test / staging VPS | `sudo bash scripts/test-deploy.sh --domain <domain> --admin-username <name>` | `sudo bash scripts/test-update.sh` | Caddy + Let's Encrypt (DNS-01 via deSEC), admin bootstrap |
+| Production VPS | `sudo bash scripts/prod-deploy.sh --domain <domain> --admin-username <name>` | `sudo bash scripts/prod-update.sh` | Caddy + Let's Encrypt (DNS-01 via deSEC), admin bootstrap |
+
+Never run `local-deploy.sh`, `test-deploy.sh`, or `prod-deploy.sh` to update a populated deployment. Those scripts are for first-time provisioning (and prompt for explicit `REINSTALL` confirmation to wipe if an existing deployment is detected). Always use `local-update.sh`, `test-update.sh`, or `prod-update.sh` for upgrades.
 
 ### dev-reset.sh (Development)
 
-**Best for:** Local development and iterative testing
+**Best for:** Local development and iterative end-to-end testing.
 
 Requires Bun 1.3.x (last Zig-built line, currently 1.3.14) already installed on the host. See Local Dev Test Setup above.
 
@@ -160,58 +170,118 @@ sudo ./scripts/dev-reset.sh
 ```
 
 **What you get:**
-- Working HTTPS interface at https://localhost:8443
-- Local SeaweedFS storage (S3 gateway on port 9332, localhost only)
-- Single-node rqlite database
-- All cryptographic keys generated fresh
-- Dev admin user (`arkfile-dev-admin`) auto-created
-- Ready for immediate testing with `e2e-test.sh`
+- Working HTTPS interface at `https://localhost:8443`
+- Local SeaweedFS storage (S3 gateway on `127.0.0.1:9332`)
+- Single-node rqlite database (`127.0.0.1:4001`, user `dev-user`)
+- Fresh cryptographic keys, debug mode, WASM trace logging, and `ADMIN_DEV_TEST_API_ENABLED=true`
+- Dev admin user (`arkfile-dev-admin`) auto-created and ready for `e2e-test.sh`
 
-### local-deploy.sh (Self-Hosted Single Node)
+### local-deploy.sh (Local / LAN Self-Hosted)
 
-**Best for:** Personal/small-team self-hosted deployments
+**Best for:** Personal or small-team self-hosted deployments on a local machine or LAN without a public domain or Caddy.
 
 ```bash
-sudo ./scripts/local-deploy.sh
+sudo bash scripts/local-deploy.sh \
+  --admin-username <name> \
+  --admin-contact <email> \
+  --legal-entity-name "<operator name>"
 ```
+
+**Key options:**
+- `--admin-username <name>` (required) -- username for the initial admin bootstrap (10-50 chars, lowercase letters/digits/`_` `-` `.` `,`)
+- `--admin-contact <contact>` -- contact shown to users and on Terms/Privacy pages (recommended)
+- `--legal-entity-name <name>` -- legal operator name shown on Terms and Privacy pages
+- `--storage-backend <type>` -- default `local-seaweedfs`; also supports `wasabi`, `backblaze`, `vultr`, `hetzner`, `ionos`, `cloudflare-r2`, `aws-s3`, and `generic-s3` (credentials are prompted interactively when an external backend is chosen)
+- `--bind-address <ip>` -- bind address (default `0.0.0.0`), `--tls-port <port>` (default `8443`), `--http-port <port>` (default `8080`)
+- `--add-ip <ip>` -- repeatable extra IP added to the self-signed TLS certificate SANs (for example a LAN or tailnet IP)
+- `--force-rebuild-all` / `--force-rebuild-rqlite` -- force rebuilding cached C libraries or rqlite
 
 **What you get:**
-- Production-grade single-node deployment
-- SeaweedFS local storage with proper data directories
-- TLS certificates (self-signed or Let's Encrypt via Caddy)
-- Admin bootstrap flow for first admin account creation
-- Systemd services for all components
+- Production-like single-node deployment (debug mode off, WASM trace logging off, dev/test API disabled)
+- Direct HTTPS on port `8443` with a locally generated P-384 CA and self-signed certificate (no Caddy)
+- Local SeaweedFS storage (unless an external S3 backend was chosen) and single-node rqlite (`local-user`)
+- Systemd services (`arkfile`, `rqlite`, and `seaweedfs` when local) plus an admin bootstrap token at `/opt/arkfile/etc/keys/bootstrap-token.bin`
 
-### test-deploy.sh (Beta/Staging)
+### prod-deploy.sh and test-deploy.sh (Public VPS with Caddy)
 
-**Best for:** Beta testing, staging environments, pre-production validation
+**Best for:** Internet-facing production (`prod-deploy.sh`) or staging/test (`test-deploy.sh`) VPS deployments with a real domain and automated TLS via Caddy + Let's Encrypt (DNS-01 through deSEC). Both scripts share `scripts/setup/vps-first-deploy.sh` and differ only in their profile defaults (for example rqlite user `arkfile-db` vs `test-user` and SeaweedFS bucket `arkfile` vs `arkfile-test`).
+
+**Before running on a fresh VPS:**
+- Point your domain's DNS `A` record to the VPS's public IPv4 address (the script checks public IP vs resolved `A` record and aborts on mismatch)
+- Have a deSEC API token ready for DNS-01 ACME certificate issuance (do not pass `--desec-token` on the command line -- the script prompts for it securely after host checks)
+- Ensure TCP ports `80` and `443` are free
+- Have `ufw` (Debian/Ubuntu) or `firewalld` (RHEL/AlmaLinux/Rocky/Fedora) installed so the script can lock inbound traffic down to SSH, HTTP, and HTTPS -- or pass `--external-firewall-confirmed` if you enforce firewalling in your VPS provider's cloud firewall instead
 
 ```bash
-sudo ./scripts/test-deploy.sh
+# Production VPS first-time deployment (prompts interactively for deSEC token and any external S3 credentials):
+sudo bash scripts/prod-deploy.sh \
+  --domain arkfile.example.com \
+  --admin-username <name> \
+  --admin-contact <email> \
+  --legal-entity-name "<operator name>" \
+  --acme-email <email>
+
+# Staging / test VPS first-time deployment:
+sudo bash scripts/test-deploy.sh \
+  --domain test.example.com \
+  --admin-username <name>
 ```
+
+**Additional options:**
+- `--storage-backend <type>` -- default `local-seaweedfs`; also supports `wasabi`, `backblaze`, `vultr`, `hetzner`, `ionos`, `cloudflare-r2`, `aws-s3`, and `generic-s3` (the script prompts for bucket/endpoint/region/keys interactively)
+- `--acme-email <email>` -- email for Let's Encrypt expiry/account notices
+- `--external-firewall-confirmed` -- allow proceeding when neither `ufw` nor `firewalld` is installed locally because an external/cloud firewall is configured
+- `--force-rebuild-all` / `--force-rebuild-rqlite` -- force rebuilding cached C libraries or rqlite
 
 **What you get:**
-- Multi-user beta deployment
-- External DNS and TLS via Caddy
-- Comprehensive health checks and monitoring
-- Production-equivalent security configuration
+- Hardened production build (`ARKFILE_ENV=production`, `HOST=127.0.0.1`, debug mode off, WASM trace logging off, dev/test API disabled)
+- Pinned Caddy binary built with the deSEC DNS module (`xcaddy`), serving HTTPS on port `443` with Let's Encrypt DNS-01 certificates and blocking `/api/admin*` and `/api/bootstrap*` externally with 404
+- Local firewall rules (SSH/HTTP/HTTPS only) and SELinux contexts on RHEL-family hosts
+- Systemd services (`caddy`, `arkfile`, `rqlite`, and `seaweedfs` when using `local-seaweedfs`) and an admin bootstrap token at `/opt/arkfile/etc/keys/bootstrap-token.bin`
 
-### Manual Step-by-Step Setup
+### Admin Bootstrap (Required After First-Time Local, Test, or Prod Deploy)
 
-**Best for:** Custom configurations, learning the system
+First-time `local-deploy.sh`, `test-deploy.sh`, and `prod-deploy.sh` runs do not create an admin password automatically. Run all four steps directly on the server over localhost (admin and bootstrap routes refuse proxied or non-loopback connections):
 
 ```bash
-# Foundation setup (users, directories, keys)
-./scripts/setup/00-setup-foundation.sh
+# 1. Bootstrap the admin account using the generated token (replace <admin-username> and port if changed):
+sudo cat /opt/arkfile/etc/keys/bootstrap-token.bin | /opt/arkfile/bin/arkfile-admin \
+  --server-url https://localhost:8443 --tls-insecure \
+  bootstrap --token-stdin --username <admin-username>
 
-# Add services manually
-sudo ./scripts/setup/05-setup-seaweedfs.sh
-sudo ./scripts/setup/06-setup-rqlite-build.sh
+# 2. Enroll MFA for the admin account (TOTP or hardware security key; VPS default is TOTP):
+/opt/arkfile/bin/arkfile-admin \
+  --server-url https://localhost:8443 --tls-insecure \
+  setup-mfa
 
-# Build and deploy
-./scripts/setup/build.sh
-./scripts/setup/deploy.sh
+# 3. Confirm admin login works:
+/opt/arkfile/bin/arkfile-admin \
+  --server-url https://localhost:8443 --tls-insecure \
+  login --username <admin-username>
 ```
+
+4. Once admin login succeeds, disable bootstrap mode in `/opt/arkfile/etc/secrets.env` by setting `ARKFILE_FORCE_ADMIN_BOOTSTRAP=false`, then restart the service:
+
+```bash
+sudo systemctl restart arkfile
+```
+
+### Updating an Existing Deployment
+
+After pulling new code in the repository checkout on the host (or after editing `/opt/arkfile/etc/secrets.env`), run the update script that matches how the host was originally deployed. Update scripts rebuild binaries and frontend assets (and pinned Caddy on VPS hosts) and redeploy them in place without wiping rqlite data, storage objects, keys, or `secrets.env`:
+
+```bash
+# Existing local-deploy.sh host:
+sudo bash scripts/local-update.sh
+
+# Existing test-deploy.sh VPS:
+sudo bash scripts/test-update.sh
+
+# Existing prod-deploy.sh VPS:
+sudo bash scripts/prod-update.sh
+```
+
+Pass `--force-rebuild-all` if you want to discard cached C libraries and rebuild everything from scratch. Run `sudo /opt/arkfile/bin/arkfile-admin backup run` before a production update if encrypted system backups are enabled.
 
 ## CRITICAL PRODUCTION SECURITY NOTICE
 
@@ -222,12 +292,11 @@ The following accounts are **DEVELOPMENT ONLY** and are automatically blocked in
 - `dev-admin`
 
 ### Production Deployment Checklist
-- [ ] Set `ENVIRONMENT=production`
-- [ ] Update `ADMIN_USERNAMES` with production admin accounts only. This list does not grant admin access. The account's admin flag does
-- [ ] Sign in again with `arkfile-admin` on the server after deploying admin session confinement. Admin routes are not reachable through the public site
-- [ ] Remove all dev admin accounts from environment variables
-- [ ] Verify deployment scripts pass admin validation
-- [ ] Test admin functionality with production accounts
+- [ ] Confirm `ARKFILE_ENV=production` in `/opt/arkfile/etc/secrets.env`
+- [ ] Complete the admin bootstrap and MFA setup, then set `ARKFILE_FORCE_ADMIN_BOOTSTRAP=false` and restart `arkfile`
+- [ ] Confirm `ADMIN_USERNAMES` contains production admin accounts only (this is a deployment check that blocks dev-admin names; actual admin privilege comes from the account's `is_admin` flag)
+- [ ] Run `arkfile-admin` directly on the server over localhost (admin routes are blocked by Caddy and rejected unless received over a direct loopback connection)
+- [ ] Enable encrypted weekly system backups (`arkfile-backup.timer`) and pull `.arksysbackup` archives off-host regularly
 
 ## Production Deployment
 
@@ -239,14 +308,14 @@ The following accounts are **DEVELOPMENT ONLY** and are automatically blocked in
 - **High Load**: 8+ vCPU, 16GB+ RAM, 500GB+ NVMe storage
 
 **Operating System Support:**
-- **Linux**: Debian, Ubuntu, Alma/Rocky Linux, RHEL, Fedora, Alpine
-- **BSD**: FreeBSD, OpenBSD
-- **Architecture**: x86_64 (amd64)
+- **Supported deploy targets (Linux x86_64 with systemd)**: Debian, Ubuntu, AlmaLinux, Rocky Linux, RHEL, and Fedora
+- **Not supported by the full-stack systemd deploy scripts**: Alpine, FreeBSD, OpenBSD, macOS, and Windows (FreeBSD server work is tracked separately in `docs/wip/freebsd-dev.md`)
 
 **Network Requirements:**
-- **Ports**: 8080 (HTTP), 8443 (HTTPS/TLS), 4001 (rqlite, localhost only), 9332 (SeaweedFS S3, localhost only)
-- **Outbound**: Access to package repositories
-- **DNS**: Proper FQDN resolution for TLS certificates
+- **Public VPS (`prod-deploy.sh` / `test-deploy.sh`)**: TCP `80` and `443` exposed via Caddy; Arkfile binds `127.0.0.1:8443` (and `127.0.0.1:8080`), rqlite binds `127.0.0.1:4001`/`4002`, and local SeaweedFS binds `127.0.0.1:9332`/`9333`/`9334`/`18080`
+- **Local / LAN (`local-deploy.sh`)**: TCP `8443` (HTTPS, configurable via `--tls-port`) and `8080` (configurable via `--http-port`) on `--bind-address`; rqlite and SeaweedFS stay on `127.0.0.1`
+- **Outbound**: Access to OS package repositories, Go/Caddy/ACME endpoints, and any external S3 backend
+- **DNS (VPS)**: Domain `A` record pointing to the VPS public IPv4 address plus a deSEC token for DNS-01 TLS certificates
 
 ### Prerequisites
 
@@ -254,35 +323,11 @@ The following accounts are **DEVELOPMENT ONLY** and are automatically blocked in
 
 Arkfile requires Go 1.27.5 or later, which is the `go` line in `go.mod`. Distro packages are often older than that. Use the manual install below when `go version` reports anything earlier.
 
-**Option 1: Package Manager (Recommended)**
+**Option 1: Manual Install from go.dev (Recommended when distro Go is older than 1.27.5)**
 ```bash
-# Debian/Ubuntu
-sudo apt update && sudo apt install golang-go
-
-# Alpine Linux
-sudo apk add go
-
-# Alma/RHEL/Rocky Linux
-sudo dnf install golang
-
-# Fedora
-sudo dnf install golang
-
-# FreeBSD
-sudo pkg install go
-
-# OpenBSD
-sudo pkg_add go
-
-# Verify installation
-go version
-```
-
-**Option 2: Manual Install (Latest Version)**
-```bash
-# Install Go 1.27.5 or later (the `go` line in go.mod)
+# Install Go 1.27.5 or later (matches the `go` line in go.mod)
 wget https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
-sudo tar -C /usr/local -xzf go1.27.5.linux-amd64.tar.gz
+sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.27.5.linux-amd64.tar.gz
 
 # Add Go to PATH for manual installs
 echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.bashrc
@@ -292,7 +337,19 @@ source ~/.bashrc
 go version
 ```
 
-**Note:** Arkfile's build system automatically detects Go installations from package managers or manual installs. No PATH configuration needed for package manager installations.
+**Option 2: Distro Package Manager (only if the distro ships Go 1.27.5+)**
+```bash
+# Debian/Ubuntu
+sudo apt update && sudo apt install golang-go
+
+# RHEL / AlmaLinux / Rocky Linux / Fedora
+sudo dnf install golang
+
+# Verify installation
+go version
+```
+
+**Note:** Arkfile's deploy scripts automatically detect Go in `PATH`, `/usr/bin/go`, `/usr/local/bin/go`, and `/usr/local/go/bin/go`, and abort early if the version is older than `go.mod`.
 
 **System Dependencies:**
 ```bash
@@ -311,19 +368,12 @@ sudo dnf install -y \
   sqlite openssl ca-certificates \
   systemd-devel libatomic tar gzip
 
-# Fedora (python3 is already 3.10+)
+# RHEL 10 / AlmaLinux 10 / Rocky Linux 10 / Fedora (python3 is already 3.10+)
 sudo dnf install -y \
   curl wget git gcc gcc-c++ make cmake pkgconf perl python3 \
   autoconf automake libtool \
   sqlite openssl ca-certificates \
   systemd-devel libatomic tar gzip
-
-# Alpine Linux
-sudo apk add --no-cache \
-  curl wget git gcc musl-dev make cmake pkgconf-dev perl python3 \
-  autoconf automake libtool \
-  sqlite openssl ca-certificates \
-  eudev-dev libatomic linux-headers tar gzip
 ```
 
 libsodium is **vendored** under `vendor_c/jedisct1/libsodium` and built statically by `scripts/setup/build-libopaque.sh`. Do not install host `libsodium-dev` / `libsodium-devel` for Arkfile builds; a system shared libsodium can incorrectly end up as a dynamic CLI dependency when pkg-config is involved. Autotools (`autoconf`, `automake`, `libtool`) are required to build the vendored libsodium archive.
@@ -390,26 +440,34 @@ bun --version
 
 **Environment Configuration:**
 
-Arkfile uses environment variables loaded from `/opt/arkfile/etc/secrets.env`. The deployment scripts (`dev-reset.sh`, `local-deploy.sh`, `test-deploy.sh`) generate this file automatically with appropriate values.
+Arkfile uses environment variables loaded from `/opt/arkfile/etc/secrets.env`. The deployment scripts (`dev-reset.sh`, `local-deploy.sh`, `test-deploy.sh`, `prod-deploy.sh`) generate this file automatically with appropriate values.
 
-Key configuration variables:
+Key configuration variables (written by the deploy scripts):
 
 ```bash
-# Storage Configuration (Generic S3 with local SeaweedFS)
-STORAGE_PROVIDER=generic-s3
-S3_ENDPOINT=http://localhost:9332
-S3_ACCESS_KEY=arkfile-dev
-S3_SECRET_KEY=<randomly-generated>
-S3_BUCKET=arkfile-dev
-S3_REGION=us-east-1
-S3_FORCE_PATH_STYLE=true
-S3_USE_SSL=false
+# Storage Configuration (numbered provider slots; local SeaweedFS example)
+STORAGE_PROVIDER_1=generic-s3
+STORAGE_PROVIDER_1_ID=generic-s3:arkfile
+STORAGE_1_ENDPOINT=http://localhost:9332
+STORAGE_1_ACCESS_KEY=arkfile
+STORAGE_1_SECRET_KEY=<randomly-generated>
+STORAGE_1_BUCKET=arkfile
+STORAGE_1_REGION=us-east-1
+STORAGE_1_FORCE_PATH_STYLE=true
+STORAGE_1_USE_SSL=false
 
 # Database Configuration
 DATABASE_TYPE=rqlite
 RQLITE_ADDRESS=http://localhost:4001
 RQLITE_USERNAME=<configured-user>
 RQLITE_PASSWORD=<randomly-generated>
+
+# Application Identity (VPS example)
+ARKFILE_ENV=production
+HOST=127.0.0.1
+BASE_URL=https://arkfile.example.com
+CORS_ALLOWED_ORIGINS=https://arkfile.example.com
+ARKFILE_DOMAIN=arkfile.example.com
 
 # TLS Configuration
 TLS_ENABLED=true
@@ -432,7 +490,7 @@ SeaweedFS S3 credentials are also stored in `/opt/arkfile/etc/seaweedfs-s3.json`
 
 **Bitcoin and Monero Invoice Top-Ups (Bitcart):**
 
-Arkfile can create top-up invoices on a Bitcart instance that you run. Top-ups are off by default. See `docs/bitcart-setup.md` for the full operator guide: installing Bitcart on its own host, the store settings Arkfile depends on, verifying the token, and testing on a test network first. To enable them on an existing deployment, add these values to `secrets.env` and run the matching update script (`prod-update.sh`, `test-update.sh`, or `local-deploy.sh` for a local instance):
+Arkfile can create top-up invoices on a Bitcart instance that you run. Top-ups are off by default. See `docs/bitcart-setup.md` for the full operator guide: installing Bitcart on its own host, the store settings Arkfile depends on, verifying the token, and testing on a test network first. To enable them on an existing deployment, add these values to `secrets.env` and run the matching update script (`prod-update.sh`, `test-update.sh`, or `local-update.sh` for a local instance):
 
 ```bash
 ARKFILE_PAYMENTS_ENABLED=true
@@ -448,45 +506,45 @@ ARKFILE_BITCART_API_TOKEN=<token>
 ARKFILE_BITCART_STORE_ID=<store id>
 ```
 
-Both URLs must use HTTPS unless they point at loopback (`127.0.0.1`, `localhost`, `::1`). Startup fails with a clear error if any value is missing or invalid. Bitcart must be able to reach `https://<your Arkfile domain>/api/webhooks/bitcart`; Arkfile passes this URL on each invoice, so nothing needs to be configured in Bitcart for it. In the Bitcart store settings, set the store currency to USD, set the transaction speed to at least 1 confirmation (the default of 0 marks invoices complete on an unconfirmed payment), set the underpaid percentage to 0, and turn off both the email requirement and anonymous invoice creation. Arkfile credits only invoices that Bitcart marks complete, and refuses invoices whose on-chain payment methods require zero confirmations. After the update, run `arkfile-admin payments check` on the Arkfile server to confirm the token and store settings. The first start after this update migrates the `payment_invoices` table in place (adding the `confirming` status and the `last_checked_at` column); existing rows are kept.
+Both URLs must use HTTPS unless they point at loopback (`127.0.0.1`, `localhost`, `::1`). Startup fails with a clear error if any value is missing or invalid. Bitcart must be able to reach `https://<your Arkfile domain>/api/webhooks/bitcart`; Arkfile passes this URL on each invoice, so nothing needs to be configured in Bitcart for it. In the Bitcart store settings, set the store currency to USD, set the transaction speed to at least 1 confirmation (the default of 0 marks invoices complete on an unconfirmed payment), set the underpaid percentage to 0, and turn off both the email requirement and anonymous invoice creation. Arkfile credits only invoices that Bitcart marks complete, and refuses invoices whose on-chain payment methods require zero confirmations. After the update, sign in with `arkfile-admin login` and run `/opt/arkfile/bin/arkfile-admin --server-url https://localhost:8443 --tls-insecure payments check` on the Arkfile server to confirm the token and store settings. The first start after this update migrates the `payment_invoices` table in place (adding the `confirming` status and the `last_checked_at` column); existing rows are kept.
 
 `dev-reset.sh` enables top-ups against a local Bitcart mock (`scripts/testing/bitcart-mock.go` on `127.0.0.1:8989`) that `e2e-test.sh` starts and stops. Outside an e2e run, creating an invoice on a dev instance returns 502 unless you start the mock yourself with `go run scripts/testing/bitcart-mock.go`.
 
 **External S3 Provider Configuration:**
 
-For external S3-compatible providers, set `STORAGE_PROVIDER` and the appropriate credentials in `secrets.env`:
+When you pass `--storage-backend <type>` to `local-deploy.sh`, `test-deploy.sh`, or `prod-deploy.sh`, the script prompts for credentials and writes the numbered `STORAGE_PROVIDER_1` / `STORAGE_1_*` variables into `secrets.env`. Additional backends use `STORAGE_PROVIDER_2`, `STORAGE_2_*`, and so on:
 
 ```bash
 # Backblaze B2
-STORAGE_PROVIDER=backblaze
-BACKBLAZE_ENDPOINT=s3.us-west-002.backblazeb2.com
-BACKBLAZE_KEY_ID=your-access-key
-BACKBLAZE_APPLICATION_KEY=your-secret-key
-BACKBLAZE_BUCKET_NAME=your-bucket
+STORAGE_PROVIDER_1=backblaze
+STORAGE_PROVIDER_1_ID=backblaze:your-bucket
+STORAGE_1_ENDPOINT=s3.us-west-002.backblazeb2.com
+STORAGE_1_ACCESS_KEY=your-key-id
+STORAGE_1_SECRET_KEY=your-application-key
+STORAGE_1_BUCKET=your-bucket
+STORAGE_1_REGION=us-east-1
 
-# Amazon S3
-STORAGE_PROVIDER=aws-s3
-AWS_REGION=us-west-2
-AWS_ACCESS_KEY_ID=your-access-key-id
-AWS_SECRET_ACCESS_KEY=your-secret-access-key
-AWS_S3_BUCKET_NAME=your-s3-bucket
+# Amazon S3 / Wasabi / Vultr / Hetzner / IONOS
+STORAGE_PROVIDER_1=aws-s3
+STORAGE_PROVIDER_1_ID=aws-s3:your-s3-bucket
+STORAGE_1_REGION=us-west-2
+STORAGE_1_ACCESS_KEY=your-access-key-id
+STORAGE_1_SECRET_KEY=your-secret-access-key
+STORAGE_1_BUCKET=your-s3-bucket
 ```
 
 ## TLS Configuration
 
 ### Certificate Generation
 
-**Development Certificates:**
-```bash
-# Generate self-signed certificates (local/LAN)
-sudo ./scripts/setup/04-setup-tls-certs.sh
-```
+**Local / LAN Certificates:**
+`local-deploy.sh` and `dev-reset.sh` invoke `scripts/setup/04-setup-tls-certs.sh` automatically to create a local P-384 CA and self-signed server certificates.
 
 **Production Certificates:**
-Production VPS deployments use Caddy with Let's Encrypt (DNS-01 via deSEC) from `scripts/prod-deploy.sh` / `scripts/prod-update.sh`. Do not use the local self-signed TLS setup scripts for public domains.
+Production and test VPS deployments use Caddy with Let's Encrypt (DNS-01 via deSEC) configured by `scripts/prod-deploy.sh` / `scripts/prod-update.sh` (or `test-deploy.sh` / `test-update.sh`). Do not use `04-setup-tls-certs.sh` for public domains.
 ```bash
-# Example first-time production deploy (see AGENTS.md)
-sudo bash scripts/prod-deploy.sh --domain yourdomain.com --desec-token <token> --admin-username <name>
+# First-time production deploy (prompts interactively for the deSEC API token)
+sudo bash scripts/prod-deploy.sh --domain yourdomain.com --admin-username <name>
 ```
 
 ### Certificate Architecture
@@ -529,39 +587,31 @@ Both should connect. The same probe offering only `X25519` or only `P-256` shoul
 
 ### Post-Deployment Validation
 
-**Automated Validation:**
-```bash
-# Quick health check
-./scripts/maintenance/health-check.sh
-```
-
-**Manual Validation Steps:**
-
 1. **System Health:**
 ```bash
-# Check service status
-sudo systemctl status arkfile
-sudo systemctl status rqlite
+# Check service status (include caddy on VPS hosts; omit seaweedfs if using external S3)
+sudo systemctl status arkfile rqlite
 sudo systemctl status seaweedfs
+sudo systemctl status caddy
 
-# Verify health endpoint
-curl -sk https://localhost:8443/readyz | jq '.'
+# Verify readiness and liveness endpoints (use https://<your-domain>/readyz on VPS hosts)
+curl -sk https://localhost:8443/readyz
+curl -sk https://localhost:8443/healthz
 ```
 
 2. **Web Interface Access:**
-   - Navigate to `https://localhost:8443`
+   - Navigate to `https://localhost:8443` (local/LAN) or `https://<your-domain>` (VPS)
    - Verify page loads with "Private File Vault" title
    - Check browser console for JavaScript errors
 
 3. **User Registration Test:**
-   - Click "Get Started" on web interface
-   - Enter test credentials
-   - Verify registration success and password meets requirements
+   - Click "Register" on the web interface
+   - Enter test credentials and complete required MFA setup (TOTP or hardware security key)
+   - Verify registration succeeds and password meets requirements
 
 4. **File Operations Test:**
    - Upload a test file
-   - Verify file encryption (shows lock icon)
-   - Download and verify content matches original
+   - Download and verify the decrypted content and SHA-256 match the original
 
 ### Real-World User Flow Testing
 
@@ -599,12 +649,12 @@ echo "Hello Arkfile! Test file for validation." > ~/test-file.txt
 
 **Database Verification:**
 ```bash
-# Check user count
-curl -u "dev-user:$RQLITE_PASSWORD" \
+# Check user count (RQLITE_USERNAME is dev-user, local-user, test-user, or arkfile-db in /opt/arkfile/etc/secrets.env)
+curl -u "$RQLITE_USERNAME:$RQLITE_PASSWORD" \
   'http://localhost:4001/db/query?q=SELECT+COUNT(*)+FROM+users'
 ```
 
-**Storage Verification:**
+**Storage Verification (local SeaweedFS only):**
 ```bash
 # Check SeaweedFS S3 gateway status
 curl http://localhost:9332/status
@@ -615,10 +665,11 @@ ls -la /opt/arkfile/var/lib/seaweedfs/data/
 
 **Key Verification:**
 ```bash
-# Verify OPAQUE server keys
-ls -la /opt/arkfile/etc/keys/opaque/
+# Verify filesystem-isolated user-secret master key (mode 0400, owned by arkfile)
+sudo ls -la /opt/arkfile/etc/keys/user-secret-master.bin
 
-# JWT signing keys are stored in system_keys via KeyManager (not on-disk files)
+# OPAQUE server keys, JWT signing keys, EntityID master, and share ticket master
+# are stored envelope-encrypted in the system_keys rqlite table via KeyManager.
 ```
 
 ## Maintenance and Operations
@@ -627,8 +678,8 @@ ls -la /opt/arkfile/etc/keys/opaque/
 
 **Daily:**
 ```bash
-# Health check
-./scripts/maintenance/health-check.sh
+# Readiness check
+curl -sk https://localhost:8443/readyz
 
 # Check service logs
 sudo journalctl -u arkfile --since "24 hours ago"
@@ -643,7 +694,7 @@ sudo /opt/arkfile/bin/arkfile-admin backup list
 
 **Monthly:**
 ```bash
-# System updates
+# System updates (or sudo dnf upgrade on RHEL/Alma/Rocky/Fedora)
 sudo apt update && sudo apt upgrade
 
 # Check for dependency updates
@@ -742,20 +793,23 @@ sudo ss -tlnp | grep -E '8080|8443'
 
 **Database Connection Issues:**
 ```bash
-# Test rqlite connectivity
-curl http://localhost:4001/status
+# Test rqlite connectivity (use RQLITE_USERNAME and RQLITE_PASSWORD from /opt/arkfile/etc/secrets.env)
+curl -u "$RQLITE_USERNAME:$RQLITE_PASSWORD" http://localhost:4001/status
 
 # Check database service
 sudo systemctl status rqlite
 
 # Verify database permissions
-sudo -u arkfile ls -la /opt/arkfile/var/lib/rqlite/
+sudo -u arkfile ls -la /opt/arkfile/var/lib/database/data/
 ```
 
 **TLS Certificate Issues:**
 ```bash
-# Check certificate expiration
+# Check local certificate expiration (local/dev hosts)
 openssl x509 -in /opt/arkfile/etc/keys/tls/arkfile/server.crt -noout -dates
+
+# Check Caddy logs on VPS hosts
+sudo journalctl -u caddy --since "1 hour ago"
 
 # Test TLS connection
 openssl s_client -connect localhost:8443
@@ -763,7 +817,7 @@ openssl s_client -connect localhost:8443
 
 **File Upload/Download Issues:**
 ```bash
-# Check SeaweedFS service
+# Check SeaweedFS service (local storage only)
 sudo systemctl status seaweedfs
 
 # Verify storage is accessible
@@ -788,7 +842,7 @@ free -h
 **Database Performance:**
 ```bash
 # Check database size
-du -sh /opt/arkfile/var/lib/rqlite/
+du -sh /opt/arkfile/var/lib/database/data/
 ```
 
 ### Emergency Procedures
@@ -799,39 +853,36 @@ du -sh /opt/arkfile/var/lib/rqlite/
 sudo systemctl stop arkfile
 sudo systemctl start arkfile
 
-# Check service health
-./scripts/maintenance/health-check.sh
+# Verify service readiness
+curl -sk https://localhost:8443/readyz
 ```
 
-**Key Compromise Response:**
+**Key Rotation:**
 ```bash
-# Execute emergency procedures
-./scripts/maintenance/emergency-procedures.sh
-
-# User-secret master rotation -- see docs/security.md Key Rotation Procedures
+# Envelope master, user-secret master, and OPAQUE server key rotation runbooks:
+#   scripts/maintenance/rotate-envelope-master.sh
+#   scripts/maintenance/rotate-user-secret-master.sh
+#   scripts/maintenance/rotate-opaque-keys.sh
+# See docs/security.md (Key Rotation Procedures) before running any rotation.
 ```
 
-### Getting Help
+### Debug Information and File Locations
 
-**Debug Information:**
 ```bash
-# Check system health
-./scripts/maintenance/health-check.sh
-
-# Validate deployment
-./scripts/maintenance/validate-deployment.sh
-
-# Review logs
+# Service status and recent logs
+sudo systemctl status arkfile rqlite
 sudo journalctl -u arkfile --since "1 hour ago"
 ```
 
 **File Locations:**
-- **Binary**: `/opt/arkfile/bin/arkfile`
+- **Binaries**: `/opt/arkfile/bin/` (`arkfile`, `arkfile-client`, `arkfile-admin`, `arkfile-backup-key`)
 - **Configuration**: `/opt/arkfile/etc/secrets.env`
-- **S3 Auth**: `/opt/arkfile/etc/seaweedfs-s3.json`
-- **Keys**: `/opt/arkfile/etc/keys/`
-- **Data**: `/opt/arkfile/var/lib/`
-- **Logs**: `/opt/arkfile/var/log/`
+- **rqlite Auth**: `/opt/arkfile/etc/rqlite-auth.json`
+- **SeaweedFS S3 Auth**: `/opt/arkfile/etc/seaweedfs-s3.json` (local storage only)
+- **Keys**: `/opt/arkfile/etc/keys/` (including `user-secret-master.bin` and local TLS certificates)
+- **Database Data**: `/opt/arkfile/var/lib/database/data/`
+- **Local SeaweedFS Data**: `/opt/arkfile/var/lib/seaweedfs/data/`
+- **Logs**: `systemd` journal (`sudo journalctl -u arkfile`) and `/opt/arkfile/var/log/`
 
 ## Quick Reference
 
@@ -843,10 +894,9 @@ sudo systemctl {start|stop|restart|status} arkfile
 
 # Health checks
 curl -sk https://localhost:8443/readyz
-./scripts/maintenance/health-check.sh
+curl -sk https://localhost:8443/healthz
 
-# Security operations
-./scripts/maintenance/security-audit.sh
+# System backups
 sudo /opt/arkfile/bin/arkfile-admin backup status
 ```
 

@@ -534,11 +534,3 @@ Other list endpoints such as `/api/shares` may still use `limit` / `offset` wher
 
 The current API is **v1**.  
 Breaking changes will be announced in release notes; clients should pin a minor version via the `X-Arkfile-Version` header when that becomes available in future releases.
-
----
-
-## Support
-
-Questions, comments or bug reports? Email **arkfile [at] pm [dot] me** / **arkfile [at] tutanota [dot] com** or open an issue on GitHub.  
-
-Please avoid posting sensitive information in public issues.

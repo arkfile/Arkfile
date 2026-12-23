@@ -75,11 +75,15 @@ The script will:
 
 ---
 
-## Support
+## Contributing
 
-Questions, comments or bug reports? Email **arkfile[at]pm.me** / **arkfile[at]tutanota.com** or open an issue on GitHub.  
+Pull requests, documentation improvements, and packaging help are welcome under the repository's AGPLv3 license. For large changes or anything touching authentication, key derivation, share envelopes, or logging, please open a GitHub issue first to discuss the approach. See `docs/setup.md` for running `dev-reset.sh` and `e2e-test.sh`, and `AGENTS.md` for design constraints and the full `go test ./...` command.
 
-Please avoid posting sensitive information in public issues.
+## Support and Custom Deployments
+
+For questions, bug reports, or minor hardening suggestions, open a GitHub issue or email **arkfile[at]pm.me** / **arkfile[at]tutanota.com** (please avoid posting sensitive information in public issues). For severe security vulnerabilities, report privately as described in `SECURITY.md`.
+
+Organizations are free to self-host Arkfile under AGPLv3 using `docs/setup.md`. If your company wants paid help with a custom self-hosted deployment, storage or backup architecture, operator setup, or custom development, email us at one of the addresses above.
 
 ---
 

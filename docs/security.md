@@ -752,11 +752,3 @@ rqlite -H localhost:4001 \
 This security guide should be reviewed quarterly and updated based on emerging threats, security research, and operational experience.
 
 For setup instructions, see [Setup Guide](setup.md). For API integration, see [API Reference](api.md).
-
----
-
-## Support
-
-Questions, comments or bug reports? Email **arkfile [at] pm [dot] me** / **arkfile [at] tutanota [dot] com** or open an issue on GitHub.  
-
-Please avoid posting sensitive information in public issues.

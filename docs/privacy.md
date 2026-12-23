@@ -100,11 +100,3 @@ Encrypted file data is opaque to the storage provider; none of them receive decr
 ---
 
 A passive copy of the database and storage backend cannot read user files or passwords without client-side secrets. A live attacker who replaces the JavaScript or WASM served by the Arkfile origin can capture passwords, keys, and plaintext on the next browser use. An independently installed `arkfile-client` has a separate software-distribution trust boundary. See `docs/security.md`.
-
----
-
-## Support
-
-Questions, comments or bug reports? Email **arkfile [at] pm [dot] me** / **arkfile [at] tutanota [dot] com** or open an issue on GitHub.  
-
-Please avoid posting sensitive information in public issues.
