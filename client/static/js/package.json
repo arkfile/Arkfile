@@ -15,13 +15,11 @@
     "build:prod": "bun build src/app.ts --outdir dist --target browser --format iife --minify --drop=console.log --define ARKFILE_DEBUG_LOG=false && bun build src/sw-download.ts --outfile sw-download.js --target browser --format esm --minify --drop=console.log --define ARKFILE_DEBUG_LOG=false"
   },
   "devDependencies": {
-    "@types/zxcvbn": "4.4.5",
     "bun-types": "1.3.10",
     "typescript": "5.9.2"
   },
   "dependencies": {
-    "@noble/hashes": "2.3.0",
-    "@simplewebauthn/browser": "13.3.0",
-    "zxcvbn": "4.4.2"
+    "@noble/hashes": "2.5.1",
+    "@simplewebauthn/browser": "13.3.0"
   }
 }
