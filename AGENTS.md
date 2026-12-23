@@ -46,6 +46,8 @@ Prefer existing project dependencies and established patterns before adding new 
 
 Prefer proven cryptographic and systems patterns that preserve end-to-end encryption and the project's threat model. Do not invent novel protocols for authentication, key handling, sharing, or file encryption.
 
+Do not suggest new uses of 256-bit elliptic-curve algorithms such as Ed25519, X25519, P-256, secp256k1, or Ristretto255. Prefer post-quantum algorithms, hybrid post-quantum constructions, or stronger classical algorithms such as RSA-4096 or P-384, as appropriate for the use case. Existing in-app uses that cannot yet move, such as WebAuthn ES256 and OPAQUE, should be described as current constraints. See `docs/wip/post-quantum.md`.
+
 Do not replace a working, e2e-proven path with unfinished complexity. Cut over only when the replacement is complete and tested (unit coverage where applicable, and the relevant e2e path before treating the change as done).
 
 ## Key Tools for Development
