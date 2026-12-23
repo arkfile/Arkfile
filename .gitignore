@@ -207,7 +207,9 @@ clients/kotlin/**/build/
 clients/kotlin/local.properties
 clients/kotlin/**/jniLibs/
 *.apk
-!clients/releases/alpha/*.apk
+*.AppImage
+clients/releases/alpha/*.apk
+clients/releases/alpha/*.AppImage
 *.jks
 *.keystore
 *.p12

@@ -65,6 +65,7 @@ class ArkfileHttp(rawOrigin: String) {
             throw IllegalArgumentException("The server URL is missing a host")
         }
         host = parsedHost
+        AlphaGuards.refuseProduction(parsedHost)
         loopback = isLoopback(parsedHost)
         client = buildClient()
     }

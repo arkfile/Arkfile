@@ -179,6 +179,10 @@ class DesktopPlatform : PlatformBridge {
 
     override fun endExternalHandoff() {}
 
+    override fun beginTransferNotice() {}
+
+    override fun endTransferNotice() {}
+
     private fun settingsDir(): File = File(System.getProperty("user.home"), ".config/arkfile")
 
     private fun desktopSettingName(name: String): String = when (name) {

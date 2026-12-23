@@ -18,7 +18,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.ScrollState
@@ -87,6 +90,7 @@ import net.arkfile.app.crypto.privateCopy
 import net.arkfile.app.crypto.scrub
 import net.arkfile.app.crypto.utf8
 import net.arkfile.app.crypto.validateSharePassword
+import net.arkfile.app.crypto.SecurityKeys
 import net.arkfile.app.crypto.webAuthnLabelError
 import net.arkfile.app.crypto.validateCustomPassword
 import net.arkfile.app.vault.MANIFEST_NAME
@@ -309,6 +313,10 @@ class AppModel {
 
     suspend fun startSecurityKey() {
         val current = pending ?: return
+        if (!SecurityKeys.available()) {
+            error = "This device cannot use a security key. Use an authenticator app, or sign in with a backup code."
+            return
+        }
         if (busy) {
             return
         }
@@ -1445,6 +1453,10 @@ class AppModel {
 
     suspend fun beginAddKey() {
         val current = session ?: return
+        if (!SecurityKeys.available()) {
+            error = "This device cannot use a security key. Add an authenticator app instead."
+            return
+        }
         if (busy) return
         busy = true
         error = null
@@ -1642,7 +1654,11 @@ class AppModel {
     suspend fun replaceLostFactor() {
         val current = pending ?: return
         if (busy) return
-        val method = if (replaceSecurityKey || current.methods.none { it.type == "totp" }) "webauthn" else "totp"
+        val method = when {
+            !SecurityKeys.available() -> "totp"
+            replaceSecurityKey || current.methods.none { it.type == "totp" } -> "webauthn"
+            else -> "totp"
+        }
         busy = true
         error = null
         val code = recoveryCode
@@ -1699,6 +1715,13 @@ fun ArkfileApp(model: AppModel) {
             model.watchInvoice()
         }
     }
+    androidx.compose.runtime.LaunchedEffect(model.transferring) {
+        if (model.transferring) {
+            Platform.bridge.beginTransferNotice()
+        } else {
+            Platform.bridge.endTransferNotice()
+        }
+    }
     androidx.compose.runtime.LaunchedEffect(model.session?.username, model.session?.accountKey) {
         val current = model.session ?: return@LaunchedEffect
         if (current.accountKey == null) {
@@ -1713,7 +1736,7 @@ fun ArkfileApp(model: AppModel) {
         }
     }
     MaterialTheme(colorScheme = arkfileColors(), typography = arkfileTypography()) {
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().statusBarsPadding()) {
         ConfirmDeleteDialog(model, scope)
         ShareResultDialog(model)
         HostWarningDialog(model, scope)
@@ -1737,6 +1760,7 @@ fun ArkfileApp(model: AppModel) {
                             model.browserPrompt = null
                             return@Button
                         }
+                        Platform.bridge.beginExternalHandoff()
                         openExternal(safe)
                         model.browserPrompt = null
                     }) { Text("Open") }
@@ -1757,15 +1781,15 @@ fun ArkfileApp(model: AppModel) {
             )
         } else {
             val scroll = rememberScrollState()
-            Column(Modifier.fillMaxSize().background(Depth1)) {
+            Column(Modifier.fillMaxSize().background(Depth1).navigationBarsPadding().imePadding()) {
             if (model.screen == Screen.Vault) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    TextButton(onClick = { scope.launch { scroll.animateScrollTo(model.filesAnchor) } }) { Text("Files") }
-                    TextButton(onClick = { scope.launch { scroll.animateScrollTo(model.uploadAnchor) } }) { Text("Upload") }
-                    TextButton(onClick = { scope.launch { scroll.animateScrollTo(model.sharesAnchor) } }) { Text("Shares") }
+                    TextButton(onClick = { scope.launch { scroll.animateScrollTo(model.filesAnchor) } }, modifier = Modifier.height(44.dp)) { Text("Files") }
+                    TextButton(onClick = { scope.launch { scroll.animateScrollTo(model.uploadAnchor) } }, modifier = Modifier.height(44.dp)) { Text("Upload") }
+                    TextButton(onClick = { scope.launch { scroll.animateScrollTo(model.sharesAnchor) } }, modifier = Modifier.height(44.dp)) { Text("Shares") }
                 }
             }
             Column(
@@ -1811,6 +1835,8 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
         modifier = Modifier
             .fillMaxSize()
             .background(Depth1)
+            .navigationBarsPadding()
+            .imePadding()
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -1832,7 +1858,7 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
             modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
         )
         Column(
-            modifier = Modifier.width(400.dp).padding(bottom = 10.dp),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 400.dp).padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
@@ -2135,7 +2161,7 @@ private fun FooterLink(label: String, onClick: () -> Unit) {
         fontSize = 13.sp,
         fontWeight = FontWeight.Medium,
         textDecoration = TextDecoration.Underline,
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier.clickable(onClick = onClick).padding(vertical = 8.dp),
     )
 }
 
@@ -2145,6 +2171,7 @@ private fun openExternal(url: String) {
     } catch (_: Exception) {
         return
     }
+    Platform.bridge.beginExternalHandoff()
     Platform.bridge.openExternal(safe)
 }
 
@@ -2194,6 +2221,11 @@ private fun LoginPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
         singleLine = true,
         enabled = !model.busy,
     )
+    Text(
+        "On a phone, https://localhost:8443 is the phone itself unless adb reverse tcp:8443 tcp:8443 is running. Use the LAN address of a local server, or https://test.arkfile.net. This alpha client cannot connect to arkfile.net.",
+        color = Foam2,
+        fontSize = 13.sp,
+    )
     OutlinedTextField(
         value = model.username,
         onValueChange = { model.noteActivity(); model.username = it },
@@ -2236,7 +2268,7 @@ private fun LoginPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
 private fun TotpPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
     val methods = model.pending?.methods.orEmpty()
     val hasTotp = methods.any { it.type == "totp" }
-    val keys = methods.filter { it.type == "webauthn" }
+    val keys = if (SecurityKeys.available()) methods.filter { it.type == "webauthn" } else emptyList()
     Text(
         if (hasTotp) {
             "Enter the 6-digit code from your authenticator app."
@@ -2245,10 +2277,12 @@ private fun TotpPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
         },
         color = Foam1,
     )
-    if (!hasTotp && keys.isNotEmpty()) {
+    if (!hasTotp && methods.any { it.type == "webauthn" } && !SecurityKeys.available()) {
+        Text("This device cannot use a security key. Sign in with a backup code, then add an authenticator app.", color = Foam2)
+    } else if (!hasTotp && keys.isNotEmpty()) {
         Text("Select how you want to complete sign-in.", color = Foam2)
     }
-    var backup by remember { mutableStateOf(false) }
+    var backup by remember { mutableStateOf(!hasTotp && !SecurityKeys.available()) }
     if (hasTotp && !backup) {
         OutlinedTextField(
             value = model.code,
@@ -2261,7 +2295,7 @@ private fun TotpPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
         Button(
             onClick = { scope.launch { model.submitTotp(false) } },
             enabled = !model.busy,
-            modifier = Modifier.fillMaxWidth().height(36.dp),
+            modifier = Modifier.fillMaxWidth().height(44.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
         ) { Text("Verify") }
     }
@@ -2277,7 +2311,7 @@ private fun TotpPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
         Button(
             onClick = { scope.launch { model.submitTotp(true) } },
             enabled = !model.busy,
-            modifier = Modifier.fillMaxWidth().height(36.dp),
+            modifier = Modifier.fillMaxWidth().height(44.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
         ) { Text("Use backup code") }
     }
@@ -2287,26 +2321,28 @@ private fun TotpPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
             OutlinedButton(
                 onClick = { scope.launch { model.submitSecurityKey(method) } },
                 enabled = !model.busy,
-                modifier = Modifier.fillMaxWidth().height(36.dp),
+                modifier = Modifier.fillMaxWidth().height(44.dp),
             ) { Text(label, color = Foam1) }
         }
     }
-    OutlinedButton(
-        onClick = { backup = !backup; model.code = "" },
-        enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
-    ) {
-        Text(
-            when {
-                backup && hasTotp -> "Back to authenticator code"
-                backup -> "Back to security key"
-                else -> "Use a backup code"
-            },
-            color = Foam1,
-        )
+    if (hasTotp || keys.isNotEmpty()) {
+        OutlinedButton(
+            onClick = { backup = !backup; model.code = "" },
+            enabled = !model.busy,
+            modifier = Modifier.fillMaxWidth().height(44.dp),
+        ) {
+            Text(
+                when {
+                    backup && hasTotp -> "Back to authenticator code"
+                    backup && keys.isNotEmpty() -> "Back to security key"
+                    else -> "Use a backup code"
+                },
+                color = Foam1,
+            )
+        }
     }
     Text("Lost this factor? A backup code can replace it. Signing in with a backup code is the button above.", color = Foam2, fontSize = 13.sp)
-    if (hasTotp && keys.isNotEmpty()) {
+    if (hasTotp && keys.isNotEmpty() && SecurityKeys.available()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = model.replaceSecurityKey, onCheckedChange = { model.replaceSecurityKey = it }, enabled = !model.busy)
             Text("Replace the security key instead of the authenticator app", color = Foam1)
@@ -2323,12 +2359,12 @@ private fun TotpPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
     OutlinedButton(
         onClick = { scope.launch { model.replaceLostFactor() } },
         enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp),
     ) { Text("Replace lost factor", color = Foam1) }
     OutlinedButton(
         onClick = { scope.launch { model.logout() } },
         enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp),
     ) { Text("Cancel", color = Foam1) }
 }
 
@@ -2345,12 +2381,16 @@ private fun SetupPromptPane(model: AppModel, scope: kotlinx.coroutines.Coroutine
         enabled = !model.busy,
         onClick = { scope.launch { model.startSetup() } },
     )
-    ChoiceRow(
-        title = "Security key (WebAuthn)",
-        subtitle = "USB or NFC hardware key (YubiKey, Nitrokey, etc.).",
-        enabled = !model.busy,
-        onClick = { scope.launch { model.startSecurityKey() } },
-    )
+    if (SecurityKeys.available()) {
+        ChoiceRow(
+            title = "Security key (WebAuthn)",
+            subtitle = "USB or NFC hardware key (YubiKey, Nitrokey, etc.).",
+            enabled = !model.busy,
+            onClick = { scope.launch { model.startSecurityKey() } },
+        )
+    } else {
+        Text("This device cannot enroll a security key. Use an authenticator app.", color = Foam2)
+    }
     ChoiceRow(
         title = "Cancel",
         subtitle = null,
@@ -2422,13 +2462,13 @@ private fun SetupPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
         OutlinedButton(
             onClick = { scope.launch { saveBackupCodes(setup.backupCodes) } },
             enabled = !model.busy,
-            modifier = Modifier.fillMaxWidth().height(36.dp),
+            modifier = Modifier.fillMaxWidth().height(44.dp),
         ) { Text("Download Backup Codes", color = Foam1) }
     }
     Button(
         onClick = { model.codesSaved = true },
         enabled = !model.codesSaved && !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Current1, contentColor = Salt),
     ) { Text(if (model.codesSaved) "Codes saved" else "I Have Saved These Codes") }
     Text("Step 3: Verify Setup", color = Foam1)
@@ -2444,7 +2484,7 @@ private fun SetupPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
     Button(
         onClick = { scope.launch { model.finishSetup() } },
         enabled = model.codesSaved && !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
     ) { Text("Complete Registration") }
 }
@@ -2464,7 +2504,7 @@ private fun SecurityKeyPane(model: AppModel, scope: kotlinx.coroutines.Coroutine
         OutlinedButton(
             onClick = { scope.launch { saveBackupCodes(begun.backupCodes) } },
             enabled = !model.busy,
-            modifier = Modifier.fillMaxWidth().height(36.dp),
+            modifier = Modifier.fillMaxWidth().height(44.dp),
         ) { Text("Download Backup Codes", color = Foam1) }
     } else if (begun?.resume == true) {
         Text("Backup codes were shown earlier in this session. Check your saved copy.", color = Foam2)
@@ -2480,13 +2520,13 @@ private fun SecurityKeyPane(model: AppModel, scope: kotlinx.coroutines.Coroutine
     Button(
         onClick = { scope.launch { model.enrollSecurityKey() } },
         enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
     ) { Text("Register Security Key") }
     OutlinedButton(
         onClick = { scope.launch { model.logout() } },
         enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp),
     ) { Text("Cancel", color = Foam1) }
 }
 
@@ -2508,25 +2548,25 @@ private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope,
     Text("Account key stays unlocked for ${model.accountKeyHours} hour(s), or 15 minutes without activity.", color = Foam2, fontSize = 13.sp)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(1, 2, 3, 4).forEach { hours ->
-            OutlinedButton(onClick = { model.chooseAccountKeyHours(hours) }, enabled = !model.busy) {
+            OutlinedButton(onClick = { model.chooseAccountKeyHours(hours) }, enabled = !model.busy, modifier = Modifier.height(44.dp)) {
                 Text("${hours}h", color = if (model.accountKeyHours == hours) Biolum else Foam1)
             }
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { model.lock() }, enabled = session.accountKey != null) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { model.lock() }, enabled = session.accountKey != null, modifier = Modifier.height(44.dp)) {
             Text("Lock", color = Foam1)
         }
-        OutlinedButton(onClick = { scope.launch { model.logout() } }) {
+        OutlinedButton(onClick = { scope.launch { model.logout() } }, modifier = Modifier.height(44.dp)) {
             Text("Log out", color = Foam1)
         }
-        OutlinedButton(onClick = { scope.launch { model.loadAccount() } }, enabled = !model.busy) {
+        OutlinedButton(onClick = { scope.launch { model.loadAccount() } }, enabled = !model.busy, modifier = Modifier.height(44.dp)) {
             Text("Account", color = Foam1)
         }
-        OutlinedButton(onClick = { scope.launch { model.loadBilling() } }, enabled = !model.busy) {
+        OutlinedButton(onClick = { scope.launch { model.loadBilling() } }, enabled = !model.busy, modifier = Modifier.height(44.dp)) {
             Text("Billing", color = Foam1)
         }
-        OutlinedButton(onClick = { model.screen = Screen.Receive }, enabled = !model.busy) {
+        OutlinedButton(onClick = { model.screen = Screen.Receive }, enabled = !model.busy, modifier = Modifier.height(44.dp)) {
             Text("Open a share", color = Foam1)
         }
     }
@@ -2610,7 +2650,7 @@ private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope,
     Button(
         onClick = { scope.launch { model.uploadFiles() } },
         enabled = filesOpen && !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
     ) { Text("Upload files") }
     Text("Local checks", color = Foam1)
@@ -2688,20 +2728,20 @@ private fun FileCard(model: AppModel, scope: kotlinx.coroutines.CoroutineScope, 
             color = Foam2,
             fontSize = 13.sp,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { scope.launch { model.downloadFile(file) } }, enabled = filesOpen && !model.busy) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { scope.launch { model.downloadFile(file) } }, enabled = filesOpen && !model.busy, modifier = Modifier.height(44.dp)) {
                 Text("Download", color = Foam1)
             }
-            OutlinedButton(onClick = { model.shareTarget = if (model.shareTarget?.fileId == file.fileId) null else file }, enabled = filesOpen && !model.busy) {
+            OutlinedButton(onClick = { model.shareTarget = if (model.shareTarget?.fileId == file.fileId) null else file }, enabled = filesOpen && !model.busy, modifier = Modifier.height(44.dp)) {
                 Text("Share", color = Foam1)
             }
-            OutlinedButton(onClick = { model.confirmDelete = file }, enabled = filesOpen && !model.busy) {
+            OutlinedButton(onClick = { model.confirmDelete = file }, enabled = filesOpen && !model.busy, modifier = Modifier.height(44.dp)) {
                 Text("Delete", color = Coral)
             }
-            OutlinedButton(onClick = { showMeta = !showMeta }, enabled = !model.busy) {
+            OutlinedButton(onClick = { showMeta = !showMeta }, enabled = !model.busy, modifier = Modifier.height(44.dp)) {
                 Text(if (showMeta) "Hide details" else "Details", color = Foam1)
             }
-            OutlinedButton(onClick = { scope.launch { model.exportFile(file) } }, enabled = filesOpen && !model.busy) {
+            OutlinedButton(onClick = { scope.launch { model.exportFile(file) } }, enabled = filesOpen && !model.busy, modifier = Modifier.height(44.dp)) {
                 Text("Export", color = Foam1)
             }
         }
@@ -2842,13 +2882,13 @@ private fun LockedPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope
             scope.launch { model.unlock(entered) }
         },
         enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
     ) { Text("Unlock") }
     OutlinedButton(
         onClick = { scope.launch { model.logout() } },
         enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp),
     ) { Text("Log out", color = Foam1) }
 }
 
@@ -2875,13 +2915,13 @@ private fun ReceivePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScop
     Button(
         onClick = { scope.launch { model.receiveShare(allowOtherHost = false) } },
         enabled = !model.busy && !model.receiveBlocked,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
     ) { Text("Download shared file") }
     OutlinedButton(
         onClick = { model.screen = if (model.session == null) Screen.Home else Screen.Vault },
         enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(36.dp),
+        modifier = Modifier.fillMaxWidth().height(44.dp),
     ) { Text("Back", color = Foam1) }
 }
 
@@ -3129,7 +3169,9 @@ private fun AccountPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScop
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { scope.launch { model.beginAddTotp() } }, enabled = !model.busy) { Text("Add authenticator app", color = Foam1) }
-        OutlinedButton(onClick = { scope.launch { model.beginAddKey() } }, enabled = !model.busy) { Text("Add security key", color = Foam1) }
+        if (SecurityKeys.available()) {
+            OutlinedButton(onClick = { scope.launch { model.beginAddKey() } }, enabled = !model.busy) { Text("Add security key", color = Foam1) }
+        }
         OutlinedButton(onClick = { scope.launch { model.regenerateCodes() } }, enabled = !model.busy) { Text("Regenerate backup codes", color = Foam1) }
     }
     OutlinedButton(onClick = { model.confirmRevokeAll = true }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
@@ -3279,6 +3321,10 @@ private fun Exception.userMessage(): String {
 
 private fun readServerUrl(): String {
     val saved = Platform.bridge.readSetting("server-url")?.trim().orEmpty()
+    val host = runCatching { java.net.URI(saved).host }.getOrNull().orEmpty()
+    if (host.isNotEmpty() && net.arkfile.app.http.AlphaGuards.isProductionHost(host)) {
+        return "https://localhost:8443"
+    }
     return saved.ifEmpty { "https://localhost:8443" }
 }
 

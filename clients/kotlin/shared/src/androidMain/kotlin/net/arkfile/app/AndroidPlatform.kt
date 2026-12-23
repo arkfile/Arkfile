@@ -47,10 +47,14 @@ class AndroidPlatform(
 
     override suspend fun chooseFolder(): LocalFolder? {
         val uri = host.openFolder() ?: return null
-        context.contentResolver.takePersistableUriPermission(
-            uri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-        )
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (err: SecurityException) {
+            throw IllegalStateException("This folder cannot be kept open. Choose it again, or pick another folder.", err)
+        }
         val tree = DocumentFile.fromTreeUri(context, uri) ?: return null
         return SafFolder(context, tree)
     }
@@ -72,6 +76,7 @@ class AndroidPlatform(
     }
 
     override fun openExternal(url: String) {
+        beginExternalHandoff()
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
     }
@@ -141,11 +146,20 @@ class AndroidPlatform(
     }
 
     override fun beginExternalHandoff() {
-        host.handoff = true
+        host.beginHandoff()
     }
 
     override fun endExternalHandoff() {
-        host.handoff = false
+        host.endHandoff()
+    }
+
+    override fun beginTransferNotice() {
+        host.requestNotificationPermission()
+        host.startTransferNotice()
+    }
+
+    override fun endTransferNotice() {
+        host.stopTransferNotice()
     }
 
     private fun uriSource(uri: Uri): PickedSource {
@@ -174,7 +188,11 @@ class AndroidPlatform(
 }
 
 interface AndroidHost {
-    var handoff: Boolean
+    fun beginHandoff()
+    fun endHandoff()
+    fun startTransferNotice()
+    fun stopTransferNotice()
+    fun requestNotificationPermission()
     suspend fun openDocuments(multiple: Boolean): List<Uri>
     suspend fun openFolder(): Uri?
     suspend fun createDocument(suggestedName: String): Uri?

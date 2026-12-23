@@ -21,6 +21,8 @@ interface PlatformBridge {
     fun createHttpClient(ssl: SSLContext, params: SSLParameters, loopback: Boolean): HttpClient
     fun beginExternalHandoff()
     fun endExternalHandoff()
+    fun beginTransferNotice()
+    fun endTransferNotice()
 }
 
 object Platform {
