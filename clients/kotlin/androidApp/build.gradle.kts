@@ -77,18 +77,19 @@ tasks.register("publishAlphaApk") {
     val apk = layout.buildDirectory.file("outputs/apk/debug/androidApp-debug.apk")
     inputs.file(apk)
     doLast {
-        exec {
-            commandLine(
-                "bash",
-                publishAlphaScript.absolutePath,
-                apk.get().asFile.absolutePath,
-                "Arkfile-$alphaVersionName-android-arm64-v8a.apk",
-            )
+        val process = ProcessBuilder(
+            "bash",
+            publishAlphaScript.absolutePath,
+            apk.get().asFile.absolutePath,
+            "Arkfile-$alphaVersionName-android-arm64-v8a.apk",
+        ).inheritIO().start()
+        if (process.waitFor() != 0) {
+            throw GradleException("publish-kotlin-alpha.sh failed")
         }
     }
 }
 
-tasks.named("assembleDebug") {
+tasks.matching { it.name == "assembleDebug" }.configureEach {
     if (alphaVersionName.contains("alpha")) {
         finalizedBy("publishAlphaApk")
     }

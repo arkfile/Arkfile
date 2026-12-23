@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -523,6 +524,8 @@ class AppModel {
         downloadRest = emptyList()
         exportRest = emptyList()
         transferring = false
+        invoiceId = ""
+        invoiceNote = ""
         screen = Screen.Home
     }
 
@@ -1602,6 +1605,40 @@ class AppModel {
         }
     }
 
+    suspend fun watchInvoice() {
+        val current = session ?: return
+        val id = invoiceId
+        if (id.isEmpty()) {
+            return
+        }
+        val deadline = System.currentTimeMillis() + 2L * 60L * 60L * 1000L
+        while (session === current && invoiceId == id) {
+            try {
+                val status = withContext(Dispatchers.IO) { AccountDesk(current.http).invoiceState(id) }
+                invoiceNote = net.arkfile.app.account.describeInvoiceStatus(id, status)
+                if (net.arkfile.app.account.isFinalInvoiceStatus(status)) {
+                    return
+                }
+            } catch (err: ApiException) {
+                if (err.status == 401) {
+                    invoiceNote = "The session ended before this invoice finished."
+                    return
+                }
+                if (err.status == 404) {
+                    invoiceNote = "This invoice could not be found. No balance was credited."
+                    return
+                }
+            } catch (_: Exception) {
+                // A brief network failure leaves the last invoice note in place.
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                invoiceNote = "Stopped checking invoice $id. Use Refresh invoice to check again."
+                return
+            }
+            delay(5_000)
+        }
+    }
+
     suspend fun replaceLostFactor() {
         val current = pending ?: return
         if (busy) return
@@ -1657,6 +1694,11 @@ fun ArkfileApp(model: AppModel) {
     androidx.compose.runtime.LaunchedEffect(Unit) {
         model.watchIdle()
     }
+    androidx.compose.runtime.LaunchedEffect(model.invoiceId, model.session?.username) {
+        if (model.invoiceId.isNotEmpty() && model.session != null) {
+            model.watchInvoice()
+        }
+    }
     androidx.compose.runtime.LaunchedEffect(model.session?.username, model.session?.accountKey) {
         val current = model.session ?: return@LaunchedEffect
         if (current.accountKey == null) {
@@ -1671,6 +1713,7 @@ fun ArkfileApp(model: AppModel) {
         }
     }
     MaterialTheme(colorScheme = arkfileColors(), typography = arkfileTypography()) {
+        Box(Modifier.fillMaxSize()) {
         ConfirmDeleteDialog(model, scope)
         ShareResultDialog(model)
         HostWarningDialog(model, scope)
@@ -1683,7 +1726,7 @@ fun ArkfileApp(model: AppModel) {
         if (prompt != null) {
             AlertDialog(
                 onDismissRequest = { model.browserPrompt = null },
-                title = { Text("Open in web browser") },
+                title = { DialogTitle("Open in web browser") },
                 text = { Text("This link leaves Arkfile and opens in your web browser:\n$prompt") },
                 confirmButton = {
                     Button(onClick = {
@@ -1756,6 +1799,8 @@ fun ArkfileApp(model: AppModel) {
             }
             SiteFooter(model.serverUrl, poster = false, onOpenPage = { model.openDocument(it) }, onExternal = { model.browserPrompt = it })
             }
+        }
+        AlphaWarningBadge(Modifier.align(Alignment.TopStart).padding(12.dp))
         }
     }
 }
@@ -2911,7 +2956,7 @@ private fun ConfirmDeleteDialog(model: AppModel, scope: kotlinx.coroutines.Corou
     val file = model.confirmDelete ?: return
     AlertDialog(
         onDismissRequest = { if (!model.busy) model.confirmDelete = null },
-        title = { Text("Delete file") },
+        title = { DialogTitle("Delete file") },
         text = { Text("Delete ${file.name}? Export a backup first if you still need this file. This cannot be undone.") },
         confirmButton = {
             Button(
@@ -2931,7 +2976,7 @@ private fun ShareResultDialog(model: AppModel) {
     val created = model.createdShare ?: return
     AlertDialog(
         onDismissRequest = { model.createdShare = null },
-        title = { Text("Share ready") },
+        title = { DialogTitle("Share ready") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("The share password is shown once. Copy it before you close this dialog.", color = Foam1)
@@ -2955,7 +3000,7 @@ private fun HostWarningDialog(model: AppModel, scope: kotlinx.coroutines.Corouti
     val host = model.hostWarning ?: return
     AlertDialog(
         onDismissRequest = { model.hostWarning = null },
-        title = { Text("Different server") },
+        title = { DialogTitle("Different server") },
         text = { Text("This share link points at $host, which is not the server in the Server field. Download it anyway?") },
         confirmButton = {
             Button(onClick = {
@@ -3125,7 +3170,7 @@ private fun SecretDialog(model: AppModel) {
     val prompt = model.secretPrompt ?: return
     AlertDialog(
         onDismissRequest = { model.cancelSecret() },
-        title = { Text(prompt) },
+        title = { DialogTitle(prompt) },
         text = {
             OutlinedTextField(
                 value = model.secretEntry,
@@ -3146,7 +3191,7 @@ private fun VerifiedHashDialog(model: AppModel) {
     val value = model.verifiedHash ?: return
     AlertDialog(
         onDismissRequest = { model.verifiedHash = null },
-        title = { Text("SHA-256") },
+        title = { DialogTitle("SHA-256") },
         text = { Text(value, fontFamily = FontFamily.Monospace) },
         confirmButton = { Button(onClick = { model.verifiedHash = null }) { Text("Close") } },
         dismissButton = { TextButton(onClick = { copyText(value.substringAfter('\n')) }) { Text("Copy") } },
@@ -3158,7 +3203,7 @@ private fun RevokeAllDialog(model: AppModel, scope: kotlinx.coroutines.Coroutine
     if (!model.confirmRevokeAll) return
     AlertDialog(
         onDismissRequest = { model.confirmRevokeAll = false },
-        title = { Text("Revoke all sessions") },
+        title = { DialogTitle("Revoke all sessions") },
         text = { Text("This signs out every device, including this one.") },
         confirmButton = {
             Button(onClick = { scope.launch { model.revokeAllSessions() } }, colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Salt)) { Text("Revoke") }
@@ -3172,7 +3217,7 @@ private fun RemoveFactorDialog(model: AppModel, scope: kotlinx.coroutines.Corout
     if (model.removeFactorId == null) return
     AlertDialog(
         onDismissRequest = { model.removeFactorId = null },
-        title = { Text("Remove second factor") },
+        title = { DialogTitle("Remove second factor") },
         text = { Text("Removing a factor signs out every session. If it was your last factor, you will need to enroll a new one at the next sign-in.") },
         confirmButton = {
             Button(onClick = { scope.launch { model.removeFactor() } }, colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Salt)) { Text("Remove") }
@@ -3187,7 +3232,7 @@ private fun BackupCodesDialog(model: AppModel, scope: kotlinx.coroutines.Corouti
     if (codes.isEmpty()) return
     AlertDialog(
         onDismissRequest = {},
-        title = { Text("New backup codes") },
+        title = { DialogTitle("New backup codes") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("These replace every unused backup code. They are shown once.", color = Phosphor)
@@ -3201,6 +3246,18 @@ private fun BackupCodesDialog(model: AppModel, scope: kotlinx.coroutines.Corouti
             TextButton(onClick = { scope.launch { saveBackupCodes(codes) } }) { Text("Download") }
         },
     )
+}
+
+@Composable
+private fun DialogTitle(text: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, modifier = Modifier.weight(1f))
+        AlphaWarningBadge()
+    }
 }
 
 private fun passwordLabel(type: String): String = when (type) {

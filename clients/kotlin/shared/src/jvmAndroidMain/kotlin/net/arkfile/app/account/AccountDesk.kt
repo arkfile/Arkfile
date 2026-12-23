@@ -239,9 +239,27 @@ class AccountDesk(private val http: ArkfileHttp) {
     }
 
     suspend fun invoiceStatus(invoiceId: String): String {
-        val body = ArkfileHttp.unwrap(http.get("/api/billing/invoice/$invoiceId", authenticated = true))
-        val status = body.string("status").orEmpty()
-        val url = body.string("checkout_url").orEmpty()
-        return if (url.isEmpty()) "Invoice $invoiceId is $status." else "Invoice $invoiceId is $status."
+        return describeInvoiceStatus(invoiceId, invoiceState(invoiceId))
     }
+
+    suspend fun invoiceState(invoiceId: String): String {
+        val body = ArkfileHttp.unwrap(http.get("/api/billing/invoice/$invoiceId", authenticated = true))
+        return body.string("status").orEmpty()
+    }
+}
+
+fun isFinalInvoiceStatus(status: String): Boolean {
+    return status == "paid" || status == "expired" || status == "failed"
+}
+
+fun describeInvoiceStatus(invoiceId: String, status: String): String {
+    val detail = when (status) {
+        "pending" -> "Waiting for payment. Complete the payment on the payment page. This window updates automatically."
+        "confirming" -> "Payment detected. Waiting for network confirmation. This can take from a few minutes to about an hour. Your balance is credited automatically once the payment is confirmed."
+        "paid" -> "Payment confirmed. Your balance has been credited."
+        "expired" -> "This invoice expired before a payment was confirmed. No balance was credited. If you sent a payment after the invoice expired, contact the administrator."
+        "failed" -> "This invoice failed or was refunded. No balance was credited."
+        else -> "Checking payment status..."
+    }
+    return "Invoice $invoiceId is $status. $detail"
 }

@@ -7,6 +7,7 @@ import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import java.awt.Desktop
 import java.awt.Toolkit
+import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -81,7 +82,22 @@ class DesktopPlatform : PlatformBridge {
     }
 
     override fun copyText(value: String, sensitive: Boolean) {
-        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(value), null)
+        val clipboard = Toolkit.getDefaultToolkit().systemClipboard
+        clipboard.setContents(StringSelection(value), null)
+        if (!sensitive) {
+            return
+        }
+        Thread {
+            try {
+                Thread.sleep(120_000)
+                val current = clipboard.getData(DataFlavor.stringFlavor) as? String
+                if (current == value) {
+                    clipboard.setContents(StringSelection(""), null)
+                }
+            } catch (_: Exception) {
+                // Leaving the clipboard unchanged is safer than clearing a later copy.
+            }
+        }.start()
     }
 
     override fun openExternal(url: String) {
