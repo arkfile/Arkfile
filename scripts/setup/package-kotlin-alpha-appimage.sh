@@ -18,6 +18,12 @@ if [ ! -x "$APP_IMAGE/bin/Arkfile" ]; then
     echo "[X] Missing release app image: $APP_IMAGE"
     exit 1
 fi
+if [ ! -f "$APP_IMAGE/lib/runtime/lib/server/libjvm.so" ]; then
+    echo "[X] Missing packaged JVM runtime"
+    exit 1
+fi
+# Distro OpenJDK on this Debian 13 host needs GLIBC_2.38. Temurin 21 stays at or below 2.34.
+bash "$SCRIPT_DIR/check-glibc-floor.sh" "$APP_IMAGE/lib/runtime/lib/server/libjvm.so"
 mkdir -p "$APP_IMAGE/lib/app/resources"
 for library in libarkfile_native.so libarkfile_fido.so; do
     src="$TOOL_DIR/native/linux-x86_64/$library"
@@ -54,4 +60,10 @@ chmod +x "$APPDIR/AppRun"
 
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" "$APPDIR" "$OUT"
 chmod +x "$OUT"
+bash "$SCRIPT_DIR/check-glibc-floor.sh" \
+    "$APP_IMAGE/bin/Arkfile" \
+    "$APP_IMAGE/lib/runtime/lib/server/libjvm.so" \
+    "$APP_IMAGE/lib/app/libskiko-linux-x64.so" \
+    "$APP_IMAGE/lib/app/resources/libarkfile_native.so" \
+    "$APP_IMAGE/lib/app/resources/libarkfile_fido.so"
 bash "$SCRIPT_DIR/publish-kotlin-alpha.sh" "$OUT" "Arkfile-0.1.0-alpha-linux-x86_64.AppImage"

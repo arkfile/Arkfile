@@ -375,6 +375,7 @@ build_openssl() {
     (
         cd "$build_dir"
         # shellcheck disable=SC2086
+        CFLAGS="${CFLAGS:-} -O2 -std=gnu11 -fPIC" \
         "$OLDPWD/$OPENSSL_SRC/Configure" "$OPENSSL_TARGET" \
             --prefix="$FIDO_PREFIX" \
             --libdir=lib \
@@ -419,7 +420,7 @@ build_libcbor() {
         cd "$build_dir"
         cmake "$OLDPWD/$CBOR_SRC" \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_FLAGS="-O2 -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2" \
+            -DCMAKE_C_FLAGS="-O2 -std=gnu11 -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2" \
             -DBUILD_SHARED_LIBS=OFF \
             -DCMAKE_INSTALL_PREFIX="$FIDO_PREFIX" \
             -DCMAKE_INSTALL_LIBDIR=lib \
@@ -457,7 +458,7 @@ build_libfido2() {
         export PKG_CONFIG_PATH="$(fido_pkg_config_path)"
         cmake "$OLDPWD/$FIDO_SRC" \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_FLAGS="-O2 -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2" \
+            -DCMAKE_C_FLAGS="-O2 -std=gnu11 -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2" \
             -DBUILD_SHARED_LIBS=OFF \
             -DBUILD_EXAMPLES=OFF \
             -DBUILD_MANPAGES=OFF \

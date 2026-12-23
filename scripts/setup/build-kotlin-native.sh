@@ -50,32 +50,7 @@ require_pin() {
 }
 
 ensure_jdk() {
-    if [ -n "${JAVA_HOME:-}" ] && [ -f "${JAVA_HOME}/include/jni.h" ] && [ -x "${JAVA_HOME}/bin/java" ]; then
-        return 0
-    fi
-    if [ -x "$JDK_DIR/bin/java" ] && [ -f "$JDK_DIR/include/jni.h" ]; then
-        export JAVA_HOME="$JDK_DIR"
-        return 0
-    fi
-    echo "[INFO] Downloading Temurin JDK 21 for jni.h and the desktop runtime"
-    mkdir -p "$BUILD_ROOT"
-    local tarball="$BUILD_ROOT/temurin-21.tar.gz"
-    curl -fL --retry 3 -A "arkfile-kotlin-build" \
-        -o "$tarball" \
-        "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jdk/hotspot/normal/eclipse?project=jdk"
-    local unpack="$BUILD_ROOT/jdk-unpack"
-    rm -rf "$unpack"
-    mkdir -p "$unpack"
-    tar -xzf "$tarball" -C "$unpack"
-    local extracted
-    extracted="$(find "$unpack" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-    if [ -z "$extracted" ] || [ ! -x "$extracted/bin/java" ]; then
-        echo "[X] Temurin archive did not contain a JDK"
-        exit 1
-    fi
-    rm -rf "$JDK_DIR"
-    mv "$extracted" "$JDK_DIR"
-    rm -rf "$unpack" "$tarball"
+    bash "$SCRIPT_DIR/ensure-temurin-jdk21.sh"
     export JAVA_HOME="$JDK_DIR"
 }
 
@@ -165,6 +140,11 @@ if [ "$SANITIZE" -eq 0 ]; then
     init_fido_paths
     FIDO_SO="$TARGET_DIR/libarkfile_fido.so"
     FIDO_STAMP_PATH="$TARGET_DIR/.fido-stamp"
+    if ! fido_cache_valid; then
+        echo "[INFO] Building vendored FIDO stack for desktop security keys"
+        bash "$SCRIPT_DIR/build-libfido2.sh"
+        init_fido_paths
+    fi
     if [ ! -f "$FIDO_LIB" ]; then
         echo "[!] Vendored libfido2 is missing; security keys stay unavailable until scripts/setup/build-libfido2.sh has been run"
     else
@@ -173,6 +153,7 @@ if [ "$SANITIZE" -eq 0 ]; then
             "$REPO_ROOT/clients/kotlin/native/fido/CMakeLists.txt" \
             "$REPO_ROOT/clictap/fido_wrapper.c" \
             "$REPO_ROOT/clictap/fido_wrapper.h" \
+            "$REPO_ROOT/clictap/glibc_compat.c" \
             "$FIDO_LIB" | sha256sum | awk '{print $1}')"
         if [ ! -f "$FIDO_SO" ] || [ ! -f "$FIDO_STAMP_PATH" ] || [ "$(cat "$FIDO_STAMP_PATH")" != "$FIDO_HASH" ]; then
             echo "[INFO] Compiling libarkfile_fido"

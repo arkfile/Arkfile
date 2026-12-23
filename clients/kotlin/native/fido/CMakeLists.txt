@@ -18,6 +18,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_library(arkfile_fido SHARED
     ${CMAKE_CURRENT_LIST_DIR}/fido_jni.c
     ${ARKFILE_FIDO_WRAPPER}
+    ${CMAKE_CURRENT_LIST_DIR}/../../../../clictap/glibc_compat.c
 )
 
 get_filename_component(ARKFILE_FIDO_WRAPPER_DIR "${ARKFILE_FIDO_WRAPPER}" DIRECTORY)

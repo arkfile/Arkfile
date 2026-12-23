@@ -400,6 +400,7 @@ sudo bash scripts/setup/build-client.sh
 - Version output embeds release version and short git commit: `/opt/arkfile-cli/arkfile-client -V`
 - Prove parity after a normal `dev-reset` + e2e baseline: `bash scripts/testing/e2e-test.sh --client-path /opt/arkfile-cli/arkfile-client` (`arkfile-admin` always stays `/opt/arkfile/bin/arkfile-admin`; `--client-path` rejects `/tmp`).
 - Alpine, macOS, FreeBSD client, OpenBSD, and Windows client packaging are not covered by this Group A path yet. A green Devuan client build does not mean Arkfile server deploy on Devuan is supported. See `docs/wip/cli-builder.md`.
+- Unsigned alpha `arkfile-client` and `arkfile-admin` binaries for GitHub Releases are produced by `bash scripts/setup/package-cli-alpha.sh`. That script writes `clients/releases/alpha/arkfile-client-0.1.0-alpha-linux-x86_64`, `clients/releases/alpha/arkfile-admin-0.1.0-alpha-linux-x86_64`, and updates `SHA256SUMS`. These CLI binaries need glibc 2.34 or later plus `libudev.so.1` at runtime.
 
 **Standalone `arkfile-backup-key` build (static `CGO_ENABLED=0` offline tool):**
 

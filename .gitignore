@@ -210,6 +210,8 @@ clients/kotlin/**/jniLibs/
 *.AppImage
 clients/releases/alpha/*.apk
 clients/releases/alpha/*.AppImage
+clients/releases/alpha/arkfile-client-*
+clients/releases/alpha/arkfile-admin-*
 *.jks
 *.keystore
 *.p12

@@ -924,7 +924,7 @@ fido_platform_stamp() {
     fi
     compiler_target=$(cc -dumpmachine 2>/dev/null || echo unknown)
     compiler_version=$(cc -dumpfullversion -dumpversion 2>/dev/null || echo unknown)
-    echo "fido-v3:${BUILD_PLATFORM}:${openssl_target}:${compiler_target}:${compiler_version}:static-hardened:openssl-${OPENSSL_COMMIT}:libfido2-${LIBFIDO2_COMMIT}:libcbor-${LIBCBOR_COMMIT}:zlib-${ZLIB_COMMIT}"
+    echo "fido-v4:${BUILD_PLATFORM}:${openssl_target}:${compiler_target}:${compiler_version}:static-hardened-gnu11-glibc234:openssl-${OPENSSL_COMMIT}:libfido2-${LIBFIDO2_COMMIT}:libcbor-${LIBCBOR_COMMIT}:zlib-${ZLIB_COMMIT}"
 }
 
 fido_cache_valid() {

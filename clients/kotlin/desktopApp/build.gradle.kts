@@ -34,10 +34,14 @@ val stagePackagedResources = tasks.register<Copy>("stagePackagedResources") {
     duplicatesStrategy = DuplicatesStrategy.INCLUDE
 }
 
-val packagingJdk = listOf(
-    File(System.getenv("ARKFILE_KOTLIN_BUILD_DIR") ?: "/tmp/arkfile-kotlin-build").resolve("jdk-21"),
-    File("/usr/lib/jvm/java-21-openjdk-amd64"),
-).first { it.resolve("bin/jpackage").isFile }
+val packagingJdk = File(System.getenv("ARKFILE_KOTLIN_BUILD_DIR") ?: "/tmp/arkfile-kotlin-build").resolve("jdk-21")
+val ensureTemurinJdkScript = (rootProject.extra["repoRoot"] as File).resolve("scripts/setup/ensure-temurin-jdk21.sh")
+
+val ensureTemurinJdk = tasks.register<Exec>("ensureTemurinJdk") {
+    group = "distribution"
+    description = "Download Temurin JDK 21 used for the desktop AppImage runtime"
+    commandLine("bash", ensureTemurinJdkScript.absolutePath)
+}
 
 compose.desktop {
     application {
@@ -63,11 +67,17 @@ tasks.matching {
         it.name == "createReleaseDistributable"
 }.configureEach {
     dependsOn(stagePackagedResources)
+    dependsOn(ensureTemurinJdk)
 }
 
 tasks.matching {
     it.name == "createReleaseDistributable" || it.name == "packageReleaseAppImage"
 }.configureEach {
+    doFirst {
+        if (!packagingJdk.resolve("bin/jpackage").isFile) {
+            throw GradleException("Packaging requires Temurin JDK 21 at ${packagingJdk}. Run scripts/setup/ensure-temurin-jdk21.sh first. Distro OpenJDK is not used for the AppImage runtime.")
+        }
+    }
     doLast {
         val resources = layout.buildDirectory.dir("compose/binaries/main-release/app/Arkfile/lib/app/resources").get().asFile
         resources.mkdirs()
