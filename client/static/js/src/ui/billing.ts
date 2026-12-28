@@ -109,6 +109,9 @@ interface SubscriptionInfo {
   current_period_end?: string;
   cancel_at_period_end?: boolean;
   source?: string;
+  past_due_since?: string;
+  past_due_grace_days?: number;
+  uploads_blocked?: boolean;
 }
 
 interface SubscriptionPlan {
@@ -210,6 +213,14 @@ function renderCurrentSubscriptionSection(d: CreditsResponse): HTMLElement {
       : `Renews ${formatDate(sub.current_period_end)}`;
     wrap.appendChild(renew);
   }
+  if (sub.status === 'past_due') {
+    const grace = document.createElement('p');
+    const days = sub.past_due_grace_days && sub.past_due_grace_days > 0 ? sub.past_due_grace_days : 7;
+    grace.textContent = sub.uploads_blocked
+      ? 'Payment is past due and the grace period has ended. Uploads are blocked until the subscription is paid. You can still sign in and download.'
+      : `Payment is past due. Uploads stay available for ${days} days from the first failed payment. Update the payment method to keep the plan.`;
+    wrap.appendChild(grace);
+  }
   if (sub.source === 'bridge') {
     const updateBtn = document.createElement('button');
     updateBtn.type = 'button';
@@ -262,8 +273,12 @@ async function startSubscriptionCheckout(planId: string): Promise<void> {
     return;
   }
   const body = await resp.json();
-  const url = body.data?.checkout_url;
-  if (url) window.location.href = url;
+  const url = safeCheckoutURL(body.data?.checkout_url);
+  if (!url) {
+    showDismissDialog('Checkout', 'Could not start checkout.');
+    return;
+  }
+  window.location.href = url;
 }
 
 async function openSubscriptionPortal(): Promise<void> {
@@ -273,8 +288,12 @@ async function openSubscriptionPortal(): Promise<void> {
     return;
   }
   const body = await resp.json();
-  const url = body.data?.portal_url;
-  if (url) window.location.href = url;
+  const url = safeCheckoutURL(body.data?.portal_url);
+  if (!url) {
+    showDismissDialog('Billing', 'Could not open billing portal.');
+    return;
+  }
+  window.location.href = url;
 }
 
 function renderSubscribedUsageSection(d: CreditsResponse): HTMLElement {
@@ -547,12 +566,16 @@ export function describeInvoiceStatus(status: string): string {
   }
 }
 
-/** Only http(s) checkout links are rendered. */
+/** HTTPS checkout links are allowed. HTTP is allowed only on loopback. */
 export function safeCheckoutURL(raw: string | undefined): string | null {
   if (!raw) return null;
   try {
     const u = new URL(raw);
-    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
+    if (u.protocol === 'https:') return u.toString();
+    if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '::1')) {
+      return u.toString();
+    }
+    return null;
   } catch {
     return null;
   }
@@ -691,7 +714,7 @@ export async function resumePendingSubscriptionCheckout(): Promise<boolean> {
   if (content) {
     content.innerHTML = '<p>Confirming subscription...</p>';
   }
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 150; i++) {
     const resp = await authenticatedFetch('/api/subscriptions/me', { method: 'GET' });
     if (resp.ok) {
       const body = await resp.json();
@@ -710,7 +733,9 @@ export async function resumePendingSubscriptionCheckout(): Promise<boolean> {
     }
     await new Promise((r) => setTimeout(r, 2000));
   }
-  await loadBilling();
+  if (content) {
+    content.innerHTML = '<p>Still confirming subscription. Payment can take a few minutes to appear. You can leave this page open, or refresh Billing later.</p>';
+  }
   return true;
 }
 

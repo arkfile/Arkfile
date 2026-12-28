@@ -560,8 +560,9 @@ export class LoginManager {
       startAutoRefresh();
 
       try {
-        const { resumePendingBillingCheckout } = await import('../ui/billing.js');
+        const { resumePendingBillingCheckout, resumePendingSubscriptionCheckout } = await import('../ui/billing.js');
         await resumePendingBillingCheckout();
+        await resumePendingSubscriptionCheckout();
       } catch (err) {
         console.warn('Failed to resume pending billing checkout:', err);
       }

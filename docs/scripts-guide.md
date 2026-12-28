@@ -478,6 +478,16 @@ All scripts include comprehensive error handling:
 - File permissions are strictly enforced
 - Network operations are validated
 
+## Client and admin billing commands
+
+These commands talk to a running Arkfile server. They are not deploy scripts.
+
+`arkfile-client billing show` prints PAYG balance, usage, and top-up options. `arkfile-client billing top-up --amount USD` creates a Bitcart invoice when payments are enabled. Top-up is refused while a subscription is active.
+
+`arkfile-client subscription plans` lists public plans. `arkfile-client subscription status` shows the current plan. `arkfile-client subscription subscribe --plan PLAN_ID [--open-browser] [--wait]` starts paid checkout. `arkfile-client subscription portal [--open-browser]` opens paid-plan management. `--open-browser` accepts HTTPS URLs, and HTTP only on loopback.
+
+`arkfile-admin subscriptions list-plans` and `set-plan` manage the catalog. `show --user` inspects one account. `grant-gift-subscription` and `cancel-gift-subscription` manage complimentary plans and never call the Subscription Bridge. `sync --user` and `reconcile` refresh paid bridge state. There is no admin command that cancels a paid bridge subscription without a processor cancel.
+
 ## Getting Help
 
 - Each script supports `--help` flag

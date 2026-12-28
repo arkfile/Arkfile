@@ -322,6 +322,36 @@ When `ARKFILE_PAYMENTS_ENABLED=true`, `/api/credits` includes `payments: { enabl
 | POST | `/api/admin/credits/:username` | Adjust user's credits (add/subtract) | Admin |
 | PUT | `/api/admin/credits/:username` | Set user's credits to specific value | Admin |
 
+#### Subscriptions (Require MFA)
+
+When `ARKFILE_SUBSCRIPTIONS_ENABLED=true`, `/api/credits` includes `billing_mode` (`free`, `payg`, or `subscribed`) and a `subscription` object. Paid checkout and portal URLs also require `ARKFILE_SUBSCRIPTION_BRIDGE_ENABLED=true`. Arkfile stores only opaque `checkout_id` and `subscription_ref` values. Processor customer IDs, card data, and usernames never cross to the bridge.
+
+| Method | Path | Purpose | Auth |
+|--------|------|---------|------|
+| GET | `/api/subscriptions/plans` | List public subscription plans | MFA |
+| GET | `/api/subscriptions/me` | Get the current user's subscription and billing mode | MFA |
+| POST | `/api/subscriptions/checkout` | Start paid checkout for `{ "plan_id": "..." }` | MFA |
+| POST | `/api/subscriptions/portal` | Start the paid-subscription management portal | MFA |
+| POST | `/api/webhooks/subscription-bridge` | Receive HMAC-signed Subscription Bridge callbacks | Public |
+
+`POST /api/subscriptions/checkout` returns `{ checkout_url, checkout_id }`. The browser or CLI opens `checkout_url` on the bridge. The request returns 403 when subscriptions are disabled, 503 when paid checkout is disabled, and 409 when the user already has an active subscription. `POST /api/subscriptions/portal` returns `{ portal_url }` for a bridge-backed subscription and 400 when there is no paid subscription to manage. Gift subscriptions never call the bridge.
+
+`POST /api/webhooks/subscription-bridge` verifies `Subscription-Bridge-Signature` with the HKDF-derived callback key, rejects bodies larger than 64 KiB, and applies a callback only when `state_version` is newer than the stored version. Duplicate `event_id` values are acknowledged without a second state change. While a subscription is active, trialing, past due, or canceled through period end, `POST /api/billing/invoice` returns 409.
+
+Admin subscription endpoints:
+
+| Method | Path | Purpose | Auth |
+|--------|------|---------|------|
+| GET | `/api/admin/subscriptions/plans` | List all plans | Admin |
+| POST | `/api/admin/subscriptions/plans` | Create or update a plan | Admin |
+| GET | `/api/admin/subscriptions/users/:username` | Show one user's subscription | Admin |
+| POST | `/api/admin/subscriptions/users/:username/grant-gift-subscription` | Grant a time-limited gift subscription | Admin |
+| POST | `/api/admin/subscriptions/users/:username/cancel-gift-subscription` | End a gift subscription | Admin |
+| POST | `/api/admin/subscriptions/users/:username/sync` | Reconcile one paid subscription from the bridge | Admin |
+| POST | `/api/admin/subscriptions/reconcile` | Reconcile bridge subscriptions and expire due gifts | Admin |
+
+There is no admin API that cancels a paid bridge subscription locally. Paid cancel happens in the processor portal or processor dashboard; Arkfile learns the result from a bridge callback or reconcile.
+
 ---
 
 ### 7 - Administration

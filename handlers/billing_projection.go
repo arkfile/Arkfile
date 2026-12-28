@@ -95,6 +95,13 @@ func buildSubscriptionProjection(db *sql.DB, username string) (map[string]interf
 		block["current_period_end"] = sub.CurrentPeriodEnd.UTC().Format(time.RFC3339)
 		block["cancel_at_period_end"] = sub.CancelAtPeriodEnd
 		block["source"] = sub.Source
+		block["uploads_blocked"] = billing.SubscriptionBlocksUpload(sub)
+		if sub.PastDueSince != nil {
+			block["past_due_since"] = sub.PastDueSince.UTC().Format(time.RFC3339)
+		}
+		if cfg.Subscriptions.PastDueGraceDays > 0 {
+			block["past_due_grace_days"] = cfg.Subscriptions.PastDueGraceDays
+		}
 	}
 	return block, mode
 }

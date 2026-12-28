@@ -89,3 +89,15 @@ Switching to the payment tab will not lock your vault prematurely. If you unlock
 ## What does the Bitcart payment server learn about me?
 
 The checkout page is run by the Arkfile operator using self-hosted Bitcart software rather than a third-party payment processor. It receives only the US dollar invoice amount and a random invoice identifier -- never your Arkfile username, file metadata, or account details -- and only the Arkfile server knows which account an invoice identifier belongs to. Like any web server, the payment host can observe the network address and browser used to open the checkout page while the transaction itself is recorded on the Bitcoin or Monero network; if you want to keep your IP address private from the checkout host as well, you can open the payment page through Tor.
+
+## Can I subscribe to a storage plan with a credit card?
+
+If the admin has enabled subscription plans, you can set up a subscription from the Billing panel by choosing a plan and completing payment on the hosted checkout page. You can also run arkfile-client subscription plans and then arkfile-client subscription subscribe with the plan name shown there. Checkout leaves Arkfile and opens the payment page, where the card processor handles the card and any receipt email you enter. A successful subscription raises your storage limit for that plan and pauses pay-as-you-go usage charges while the plan remains active.
+
+## How do I cancel a card subscription?
+
+Open Update Subscription in the Billing panel or run arkfile-client subscription portal to manage or cancel the plan. Canceling stops the next renewal. You keep the plan through the end of the current paid period.
+
+## Can I top up my balance while I have a subscription?
+
+No. While a subscription is active, Arkfile does not apply hourly usage charges and does not accept new top-ups. Any prepaid balance already on the account stays there unused until the subscription ends. After the plan ends, usage charges resume if you are above the free storage amount, and top-ups work again.

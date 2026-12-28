@@ -511,6 +511,25 @@ Both URLs must use HTTPS unless they point at loopback (`127.0.0.1`, `localhost`
 
 `dev-reset.sh` enables top-ups against a local Bitcart mock (`scripts/testing/bitcart-mock.go` on `127.0.0.1:8989`) that `e2e-test.sh` starts and stops. Outside an e2e run, creating an invoice on a dev instance returns 502 unless you start the mock yourself with `go run scripts/testing/bitcart-mock.go`.
 
+**Subscription plans and Subscription Bridge:**
+
+Subscription plans are off by default on first-time local, test, and production deploys. Gift subscriptions need only `ARKFILE_SUBSCRIPTIONS_ENABLED=true` and a plan catalog created with `arkfile-admin subscriptions set-plan`. Paid card checkout also needs a separate Subscription Bridge host. Arkfile never stores processor API keys. The bridge holds Stripe or Adyen credentials and notifies Arkfile at `https://<your Arkfile domain>/api/webhooks/subscription-bridge`.
+
+To enable paid checkout on an existing deployment, deploy the bridge first, then add these values to `secrets.env` and run the matching update script:
+
+```bash
+ARKFILE_SUBSCRIPTIONS_ENABLED=true
+ARKFILE_SUBSCRIPTION_BRIDGE_ENABLED=true
+ARKFILE_SUBSCRIPTION_BRIDGE_URL=https://billing.example.com
+ARKFILE_SUBSCRIPTION_BRIDGE_PAIRING_ROOT=<64 lowercase hex characters>
+# Optional. Defaults to BASE_URL + /?subscription=return
+# ARKFILE_SUBSCRIPTION_RETURN_URL=https://app.example.com/?subscription=return
+```
+
+The pairing root must be exactly 64 lowercase hexadecimal characters and must match `BRIDGE_CONSUMER_PAIRING_ROOT` on the bridge. The bridge URL must be an HTTPS origin with no path, unless it points at loopback for development. Plan `plan_id` values on Arkfile must match the bridge `plans.yaml` catalog. After the update, create public plans with `arkfile-admin subscriptions set-plan`, then confirm a test user can list plans. Do not enable paid checkout until the bridge live-processor checklist has passed for the processors you intend to use.
+
+`dev-reset.sh` enables subscriptions against a local mock bridge on `127.0.0.1:8787` that `e2e-test.sh` starts and stops.
+
 **External S3 Provider Configuration:**
 
 When you pass `--storage-backend <type>` to `local-deploy.sh`, `test-deploy.sh`, or `prod-deploy.sh`, the script prompts for credentials and writes the numbered `STORAGE_PROVIDER_1` / `STORAGE_1_*` variables into `secrets.env`. Additional backends use `STORAGE_PROVIDER_2`, `STORAGE_2_*`, and so on:

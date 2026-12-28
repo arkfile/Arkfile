@@ -203,6 +203,37 @@ func createSubscriptionCheckout(exec subscriptionExecutor, checkout *Subscriptio
 	return err
 }
 
+// ExpireStalePendingSubscriptionCheckouts marks pending checkouts older than one hour expired.
+func ExpireStalePendingSubscriptionCheckouts(db *sql.DB, username string) error {
+	_, err := db.Exec(`
+		UPDATE subscription_checkouts
+		SET status = 'expired', updated_at = CURRENT_TIMESTAMP
+		WHERE username = ? AND status = 'pending'
+		  AND datetime(created_at) <= datetime('now', '-1 hour')`, username)
+	return err
+}
+
+// GetPendingSubscriptionCheckout returns the newest pending checkout for a user.
+func GetPendingSubscriptionCheckout(db *sql.DB, username string) (*SubscriptionCheckout, error) {
+	var c SubscriptionCheckout
+	var createdAtStr, updatedAtStr string
+	err := db.QueryRow(`
+		SELECT checkout_id, username, plan_id, status,
+		       COALESCE(subscription_ref,''), created_at, updated_at
+		FROM subscription_checkouts
+		WHERE username = ? AND status = 'pending'
+		ORDER BY created_at DESC LIMIT 1`, username).Scan(
+		&c.CheckoutID, &c.Username, &c.PlanID, &c.Status,
+		&c.SubscriptionRef, &createdAtStr, &updatedAtStr,
+	)
+	if err != nil {
+		return nil, err
+	}
+	c.CreatedAt = parseDBTimestamp(createdAtStr)
+	c.UpdatedAt = parseDBTimestamp(updatedAtStr)
+	return &c, nil
+}
+
 func GetSubscriptionCheckout(db *sql.DB, checkoutID string) (*SubscriptionCheckout, error) {
 	return getSubscriptionCheckout(db, checkoutID)
 }
@@ -264,7 +295,7 @@ func activeSubscriptionQuery() string {
 		JOIN subscription_plans sp ON sp.plan_id = us.plan_id
 		WHERE us.is_current = 1 AND (
 			us.status IN ('active', 'trialing', 'past_due')
-			OR (us.status = 'canceled' AND us.current_period_end > datetime('now'))
+			OR (us.status = 'canceled' AND datetime(us.current_period_end) > datetime('now'))
 		)`
 }
 
@@ -354,13 +385,11 @@ func scanUserSubscriptionFields(scanner userSubscriptionScanner) (*UserSubscript
 }
 
 func parseFlexibleTime(s string) (time.Time, error) {
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t.UTC(), nil
+	t, err := parseDatabaseTime(s)
+	if err != nil {
+		return time.Time{}, errors.New("unparseable time")
 	}
-	if t, err := time.Parse("2006-01-02 15:04:05", s); err == nil {
-		return t.UTC(), nil
-	}
-	return time.Time{}, errors.New("unparseable time")
+	return t.UTC(), nil
 }
 
 func InsertUserSubscription(db *sql.DB, s *UserSubscription) error {
@@ -463,7 +492,7 @@ func ListBridgeSubscriptionsForReconcile(db *sql.DB, withinDays int) ([]UserSubs
 		JOIN subscription_plans sp ON sp.plan_id = us.plan_id
 		WHERE us.source = 'bridge'
 		  AND us.status IN ('active', 'trialing', 'past_due', 'canceled')
-		  AND us.current_period_end <= datetime('now', ?)`,
+		  AND datetime(us.current_period_end) <= datetime('now', ?)`,
 		fmt.Sprintf("+%d days", withinDays))
 	if err != nil {
 		return nil, err
@@ -493,7 +522,7 @@ func ListExpiredGiftSubscriptions(db *sql.DB) ([]UserSubscription, error) {
 		JOIN subscription_plans sp ON sp.plan_id = us.plan_id
 		WHERE us.source = 'gift'
 		  AND us.status IN ('active', 'trialing', 'past_due', 'canceled')
-		  AND us.current_period_end <= datetime('now')`)
+		  AND datetime(us.current_period_end) <= datetime('now')`)
 	if err != nil {
 		return nil, err
 	}

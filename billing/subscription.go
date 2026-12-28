@@ -149,6 +149,9 @@ func applySubscriptionBridgeState(db *sql.DB, payload *subbridge.CallbackPayload
 		}
 	} else if err == sql.ErrNoRows && payload.CheckoutID != "" {
 		checkout, cerr := models.GetSubscriptionCheckout(db, payload.CheckoutID)
+		if cerr == sql.ErrNoRows {
+			return invalidSubscriptionBridgePayload("unknown checkout_id")
+		}
 		if cerr != nil {
 			return fmt.Errorf("resolve checkout %s: %w", payload.CheckoutID, cerr)
 		}
@@ -224,6 +227,9 @@ func applySubscriptionBridgeState(db *sql.DB, payload *subbridge.CallbackPayload
 
 	if existing == nil {
 		checkout, cerr := models.GetSubscriptionCheckoutTx(tx, payload.CheckoutID)
+		if cerr == sql.ErrNoRows {
+			return invalidSubscriptionBridgePayload("unknown checkout_id")
+		}
 		if cerr != nil {
 			return cerr
 		}
@@ -251,6 +257,9 @@ func applySubscriptionBridgeState(db *sql.DB, payload *subbridge.CallbackPayload
 			sub.CanceledAt = &stateChangedAt
 		}
 		if err := models.InsertUserSubscriptionTx(tx, sub); err != nil {
+			if isUniqueConstraintError(err) {
+				return invalidSubscriptionBridgePayload("user already has a current subscription")
+			}
 			return err
 		}
 		if err := models.UpdateSubscriptionCheckoutTx(tx, payload.CheckoutID, "completed", payload.SubscriptionRef); err != nil {
@@ -288,6 +297,10 @@ func applySubscriptionBridgeState(db *sql.DB, payload *subbridge.CallbackPayload
 
 func invalidSubscriptionBridgePayload(message string) error {
 	return fmt.Errorf("%w: %s", ErrInvalidSubscriptionBridgePayload, message)
+}
+
+func isUniqueConstraintError(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "unique constraint failed")
 }
 
 func validateSubscriptionBridgePayload(payload *subbridge.CallbackPayload) (time.Time, time.Time, time.Time, error) {

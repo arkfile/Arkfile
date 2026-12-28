@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 )
 
@@ -87,7 +86,7 @@ func handleSubscriptionStatusCommand(client *HTTPClient, config *ClientConfig, a
 	if !*watch {
 		return render()
 	}
-	for i := 0; i < 60; i++ {
+	for i := 0; i < 150; i++ {
 		if err := render(); err != nil {
 			return err
 		}
@@ -155,10 +154,13 @@ func handleSubscriptionSubscribeCommand(client *HTTPClient, config *ClientConfig
 	if err != nil {
 		return err
 	}
-	url := stringField(resp.Data, "checkout_url")
-	fmt.Printf("Checkout URL: %s\n", url)
-	if *openBrowser && url != "" {
-		openBrowserURL(url)
+	checkoutURL := stringField(resp.Data, "checkout_url")
+	fmt.Printf("Checkout URL: %s\n", checkoutURL)
+	if *openBrowser && checkoutURL != "" {
+		if err := checkBrowserCheckoutURL(checkoutURL); err != nil {
+			return fmt.Errorf("not opening browser: %w", err)
+		}
+		openBrowserURL(checkoutURL)
 	}
 	if *wait {
 		return handleSubscriptionStatusCommand(client, config, []string{"--watch"})
@@ -180,12 +182,13 @@ func handleSubscriptionPortalCommand(client *HTTPClient, config *ClientConfig, a
 	if err != nil {
 		return err
 	}
-	url := stringField(resp.Data, "portal_url")
-	fmt.Printf("Portal URL: %s\n", url)
-	if (*openBrowser || strings.TrimSpace(url) != "") && url != "" {
-		if *openBrowser {
-			openBrowserURL(url)
+	portalURL := stringField(resp.Data, "portal_url")
+	fmt.Printf("Portal URL: %s\n", portalURL)
+	if *openBrowser && portalURL != "" {
+		if err := checkBrowserCheckoutURL(portalURL); err != nil {
+			return fmt.Errorf("not opening browser: %w", err)
 		}
+		openBrowserURL(portalURL)
 	}
 	return nil
 }

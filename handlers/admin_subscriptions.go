@@ -14,6 +14,7 @@ import (
 	"github.com/arkfile/Arkfile/database"
 	"github.com/arkfile/Arkfile/logging"
 	"github.com/arkfile/Arkfile/models"
+	"github.com/arkfile/Arkfile/subbridge"
 )
 
 type upsertPlanRequest struct {
@@ -61,6 +62,9 @@ func AdminUpsertSubscriptionPlanHandler(c echo.Context) error {
 	}
 	if strings.TrimSpace(req.PlanID) == "" || strings.TrimSpace(req.Name) == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "plan_id and name are required")
+	}
+	if err := subbridge.ValidatePlanID(req.PlanID); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 	priceCents := req.PriceUSDCents
 	if priceCents == 0 && req.PriceUSD != "" {

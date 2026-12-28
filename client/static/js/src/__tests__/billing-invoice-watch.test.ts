@@ -103,8 +103,10 @@ describe('invoice status helpers', () => {
     expect(describeInvoiceStatus('expired')).toContain('No balance was credited');
   });
 
-  test('checkout links must be http or https', () => {
+  test('checkout links must be https, or http only on loopback', () => {
     expect(safeCheckoutURL('https://pay.example.com/i/abc')).toBe('https://pay.example.com/i/abc');
+    expect(safeCheckoutURL('http://127.0.0.1:8787/v1/start?token=x')).toBe('http://127.0.0.1:8787/v1/start?token=x');
+    expect(safeCheckoutURL('http://pay.example.com/i/abc')).toBeNull();
     expect(safeCheckoutURL('javascript:alert(1)')).toBeNull();
     expect(safeCheckoutURL('not a url')).toBeNull();
     expect(safeCheckoutURL(undefined)).toBeNull();

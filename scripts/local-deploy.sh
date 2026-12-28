@@ -692,6 +692,15 @@ ARKFILE_MAX_TOP_UP_USD=1000.00
 # ARKFILE_BITCART_API_TOKEN=
 # ARKFILE_BITCART_STORE_ID=
 
+# Subscription plans and paid checkout through a separate Subscription Bridge.
+# Leave these off until the bridge is deployed and live processor cycles pass.
+# Gift-only mode needs ARKFILE_SUBSCRIPTIONS_ENABLED=true and no bridge URL.
+# ARKFILE_SUBSCRIPTIONS_ENABLED=false
+# ARKFILE_SUBSCRIPTION_BRIDGE_ENABLED=false
+# ARKFILE_SUBSCRIPTION_BRIDGE_URL=https://billing.example.com
+# ARKFILE_SUBSCRIPTION_BRIDGE_PAIRING_ROOT=
+# ARKFILE_SUBSCRIPTION_RETURN_URL=
+
 # Local Deployment Settings (NOT development)
 REQUIRE_APPROVAL=false
 ENABLE_REGISTRATION=true

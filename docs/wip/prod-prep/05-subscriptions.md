@@ -11,7 +11,7 @@ Three commercial layers already exist in the codebase. Subscriptions add a fourt
 | **Storage hard cap** | Upload blocked when usage exceeds effective limit | Per-user `users.storage_limit_bytes` (admin baseline, default 1 GiB); admin `set-storage` |
 | **PAYG meter** | Hourly microcent accumulation, daily settlement into `user_credits` | `ARKFILE_BILLING_ENABLED`, `ARKFILE_BILLING_PAYG_ENABLED`, `billing_settings` |
 | **Top-ups** | One-time Bitcoin/Monero balance credit through Bitcart, credited automatically when Bitcart marks the invoice complete. Off by default. Manual PayNym and Monero credit uses admin gift. | `ARKFILE_PAYMENTS_ENABLED`, `ARKFILE_BITCART_*`, min/max top-up amounts |
-| **Subscription plan** | Flat monthly fee; raises effective storage cap; pauses PAYG meter while active | `ARKFILE_SUBSCRIPTIONS_ENABLED`, Subscription Bridge URL + webhook secret |
+| **Subscription plan** | Flat monthly fee; raises effective storage cap; pauses PAYG meter while active | `ARKFILE_SUBSCRIPTIONS_ENABLED`, Subscription Bridge URL + pairing root |
 
 Paying does **not** automatically raise storage unless the payment activates a **subscription plan** (paid via bridge checkout) or an operator runs **`subscriptions grant-gift-subscription`** (time-limited comp access, no processor). Hard storage cap and credit balance remain separate gates. Upload soft-block at negative PAYG balance applies only when PAYG metering is active for that user.
 
@@ -641,7 +641,7 @@ Hosted checkout and portal always use the **system browser** (or printed URL); n
 | Manage plan | `subscription portal` |
 | PAYG hidden when subscribed | No top-up command / server 409; `billing_mode` is `subscribed` |
 
-Document new commands in `docs/scripts-guide.md` (user-facing `arkfile-client` section) -- **CLI shipped; scripts-guide update still TODO.**
+Document new commands in `docs/scripts-guide.md` (user-facing `arkfile-client` section) -- **CLI shipped; scripts-guide updated.**
 
 ## TypeScript frontend (implemented on Arkfile host)
 
@@ -684,7 +684,7 @@ Playwright: mock plans and checkout APIs; assert effective storage in billing pa
 | Gift expiry | Scheduler or daily reconcile sets `expired` at `current_period_end`; meter resumes |
 | `cancel-gift-subscription` on paid sub | **409** with message to use portal or Stripe/bridge |
 
-Playwright: the top-up window links to the payment page in a new tab, follows confirming to paid, and reopens after a reload (`e2e-playwright.ts`); dedicated subscription plan cards and return-URL polling tests remain TODO.
+Playwright: the top-up window links to the payment page in a new tab, follows confirming to paid, and reopens after a reload (`e2e-playwright.ts`). Subscription plan cards, mocked checkout redirect, return-URL polling, and top-up hidden when subscribed are covered in the same file.
 
 ## Testing
 
@@ -725,7 +725,7 @@ Foundation prerequisites remain e2e-verified in earlier groups: billing meter/sw
 ### Playwright (partial)
 
 - Done: Bitcart top-up window (new-tab payment link, confirming to paid, resume after reload) (`e2e-playwright.ts`)
-- TODO: subscription plan cards, mocked checkout redirect, return-URL polling, top-up hidden when subscribed
+- Done: subscription plan cards, mocked checkout redirect, return-URL polling, top-up hidden when subscribed
 
 ## Build phases (recommended order)
 
@@ -733,8 +733,8 @@ Foundation prerequisites remain e2e-verified in earlier groups: billing meter/sw
 2. **Meter/storage/top-up integration** -- **Done.** `ShouldMeter`, sweep skip, `ShouldAllowTopUp`, `FinalizePaygBeforeSubscribe`, upload gates, `/api/credits` projection; scheduler gift expiry and bridge reconcile hooks in `billing/scheduler.go`.
 3. **Web billing panel + arkfile-client billing/subscription commands** -- **Done.** `billing.ts` subscription UI; `cmd/arkfile-client/billing_commands.go` and `subscription_commands.go`.
 4. **Subscription bridge consumer on Arkfile** -- **Done on vault host.** Ordered transactional callbacks and snapshots, exact-field decoding, raw-byte audit hashes, gift atomicity, hex-decoded pairing root and HKDF-derived keys, authenticated reconcile, canonical fixture tests, user/admin APIs, mock bridge, and `run_subscriptions` e2e.
-5. **Subscription Bridge service + Stripe and Adyen adapters** -- **Not started.** Separate repository/deployment per `docs/wip/subscription-bridge.md`.
-6. **Playwright subscription coverage + user/docs polish** -- **Partial.** The Bitcart top-up window is covered. Subscription-specific browser tests, `docs/user-faq.md`, `docs/api.md`, and `docs/scripts-guide.md` client billing section remain open.
+5. **Subscription Bridge service + Stripe and Adyen adapters** -- **Implemented in the separate Subscription Bridge repository.** Local fixture tests exist. Live Stripe and Adyen test-platform cycles are still required before production checkout.
+6. **Playwright subscription coverage + user/docs polish** -- **Done on the Arkfile consumer.** Plan cards, checkout redirect, return-URL polling, top-up hidden when subscribed, `docs/user-faq.md`, `docs/api.md`, `docs/setup.md`, and `docs/scripts-guide.md` are updated.
 
 ## Documentation updates (when implemented)
 
@@ -742,9 +742,9 @@ Foundation prerequisites remain e2e-verified in earlier groups: billing meter/sw
 |---|---|---|
 | `docs/wip/subscription-bridge.md` | Bridge service spec, deployment, processor adapters | Spec exists; production deploy not done |
 | `docs/wip/archive/payments.md` | Archived; Bitcart invoice top-ups now documented in `docs/api.md` and `docs/setup.md` (Bitcart); top-up 409 when subscribed; subscriptions = Subscription Bridge | Done |
-| `docs/user-faq.md` | Q&A prose: plans, cancel (portal for paid; gifts are operator-only), PAYG vs subscription, top-ups while subscribed | TODO |
-| `docs/api.md` | New endpoints; top-up 409 | TODO |
-| `docs/scripts-guide.md` | Admin CLI subscription commands; **arkfile-client billing/subscription** | TODO |
+| `docs/user-faq.md` | Q&A prose: plans, cancel (portal for paid; gifts are operator-only), PAYG vs subscription, top-ups while subscribed | Done |
+| `docs/api.md` | New endpoints; top-up 409 | Done |
+| `docs/scripts-guide.md` | Admin CLI subscription commands; **arkfile-client billing/subscription** | Done |
 | `.env.example` | Subscriptions + bridge vars (no processor keys) | Vars present (commented); review for prod defaults |
 | `scripts/dev-reset.sh`, deploy scripts | Sensible defaults per environment | Dev/e2e use one test pairing root; production deploys remain bridge-disabled unless an admin supplies a generated root |
 
@@ -768,9 +768,8 @@ Foundation prerequisites remain e2e-verified in earlier groups: billing meter/sw
 
 **Still open for production:**
 
-- **Subscription Bridge production service** (provider-neutral core, PostgreSQL, complete Stripe and Adyen adapters, Adyen scheduler/portal) -- see `docs/wip/subscription-bridge.md`; Arkfile consumes it through the bridge URL and one HKDF pairing root.
-- **Playwright** subscription-specific UI tests (plan cards, return URL, top-up hidden when subscribed).
-- **User and operator docs:** `docs/user-faq.md`, `docs/api.md`, `docs/scripts-guide.md`, cross-links in `docs/wip/archive/payments.md`.
+- **Subscription Bridge live processor cycles** -- Stripe and Adyen test-platform checkout, webhook, renewal, cancel, and portal runs. Arkfile consumes the bridge through the bridge URL and one HKDF pairing root.
+- Production deploys still leave subscriptions disabled until an operator supplies a generated pairing root and bridge URL.
 
 **Foundation prerequisites** (1 GiB default marketed as 1.0 GB Free, auto-approval, registration throttle, PAYG −$10 cap, billing meter, billing panel PAYG, `arkfile-admin billing` / `payments`) were already implemented and remain e2e-verified in groups before `run_subscriptions`.
 

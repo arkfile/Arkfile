@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"database/sql"
 	"errors"
 	"io"
 	"net/http"
@@ -68,7 +69,7 @@ func GetMySubscriptionHandler(c echo.Context) error {
 		"effective_storage_limit_bytes": effectiveLimit,
 	}
 	if sub != nil {
-		data["subscription"] = map[string]interface{}{
+		subData := map[string]interface{}{
 			"status":               sub.Status,
 			"plan_id":              sub.PlanID,
 			"plan_name":            sub.PlanName,
@@ -77,7 +78,15 @@ func GetMySubscriptionHandler(c echo.Context) error {
 			"current_period_end":   sub.CurrentPeriodEnd.UTC().Format("2006-01-02T15:04:05Z07:00"),
 			"cancel_at_period_end": sub.CancelAtPeriodEnd,
 			"source":               sub.Source,
+			"uploads_blocked":      billing.SubscriptionBlocksUpload(sub),
 		}
+		if sub.PastDueSince != nil {
+			subData["past_due_since"] = sub.PastDueSince.UTC().Format("2006-01-02T15:04:05Z07:00")
+		}
+		if cfg.Subscriptions.PastDueGraceDays > 0 {
+			subData["past_due_grace_days"] = cfg.Subscriptions.PastDueGraceDays
+		}
+		data["subscription"] = subData
 	}
 	return c.JSON(http.StatusOK, map[string]interface{}{"success": true, "data": data})
 }
@@ -102,6 +111,14 @@ func CreateSubscriptionCheckoutHandler(c echo.Context) error {
 	if active != nil {
 		return echo.NewHTTPError(http.StatusConflict,
 			"You already have an active subscription. Manage your plan from billing or use `arkfile-client subscription portal`.")
+	}
+	if err := models.ExpireStalePendingSubscriptionCheckouts(database.DB, username); err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to check checkout state")
+	}
+	if pending, err := models.GetPendingSubscriptionCheckout(database.DB, username); err == nil && pending != nil {
+		return echo.NewHTTPError(http.StatusConflict, "You already have a subscription checkout in progress.")
+	} else if err != nil && err != sql.ErrNoRows {
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to check checkout state")
 	}
 
 	var req subscriptionCheckoutRequest
@@ -182,7 +199,7 @@ func SubscriptionBridgeWebhookHandler(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Internal configuration error")
 	}
 	if !cfg.Subscriptions.Enabled || !cfg.Subscriptions.BridgeEnabled {
-		return echo.NewHTTPError(http.StatusNotFound, "Not found")
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "Subscription bridge is disabled")
 	}
 
 	const maxCallbackBody = 64 << 10

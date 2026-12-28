@@ -360,16 +360,14 @@ func GetUserCreditsSummary(db *sql.DB, username string) (*CreditsSummaryResponse
 	}, nil
 }
 
-// parseDBTimestamp tolerates both the rqlite/SQLite default `2006-01-02 15:04:05`
-// and RFC3339 formats. Returns the zero time on parse failure.
+// parseDBTimestamp tolerates the rqlite/SQLite default layout, RFC3339, and the
+// extra offset forms already accepted by session timestamp parsing.
+// Returns the zero time on parse failure.
 func parseDBTimestamp(s string) time.Time {
 	if s == "" {
 		return time.Time{}
 	}
-	if t, err := time.Parse("2006-01-02 15:04:05", s); err == nil {
-		return t
-	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
+	if t, err := parseDatabaseTime(s); err == nil {
 		return t
 	}
 	return time.Time{}

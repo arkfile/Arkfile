@@ -1747,6 +1747,117 @@ test.describe.serial('Arkfile Playwright E2E', () => {
     console.log('[OK] Billing panel test complete');
   });
 
+  // e2e-test.sh run_subscriptions leaves the shared test user unsubscribed and
+  // stops the mock bridge, so these checks cover catalog rendering, checkout
+  // URL handling, return-URL polling, and top-up hiding without a live processor.
+  test('Billing panel lists subscription plans and starts checkout', async () => {
+    await sharedPage.click('#billing-toggle');
+    await sharedPage.waitForSelector('#billing-panel:not(.hidden)', { timeout: 5000 });
+    await sharedPage.waitForSelector('.billing-panel-section', { timeout: 10000 });
+
+    const plansHeading = sharedPage.locator('.billing-panel-section h4', { hasText: 'Subscription Plans' });
+    await expect(plansHeading).toBeVisible({ timeout: 10000 });
+    const planCard = sharedPage.locator('.billing-plan-card').first();
+    await expect(planCard).toBeVisible({ timeout: 10000 });
+    await expect(planCard.locator('button', { hasText: 'Subscribe' })).toBeVisible();
+
+    const checkoutURL = SERVER_URL.replace(/\/$/, '') + '/?subscription=playwright-checkout';
+    await sharedPage.route('**/api/subscriptions/checkout', async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: { checkout_url: checkoutURL, checkout_id: 'subchk_playwright' },
+        }),
+      });
+    });
+
+    await Promise.all([
+      sharedPage.waitForURL((url) => url.href.startsWith(checkoutURL), { timeout: 10000 }),
+      planCard.locator('button', { hasText: 'Subscribe' }).click(),
+    ]);
+    await sharedPage.unroute('**/api/subscriptions/checkout');
+    await sharedPage.goto(SERVER_URL);
+    if (await sharedPage.locator('#login-btn').isVisible().catch(() => false)) {
+      await performLogin(sharedPage, 'subscription-checkout');
+    }
+    console.log('[OK] Subscription plan cards and checkout redirect');
+  });
+
+  test('Billing panel hides top-up while subscribed and polls after checkout return', async () => {
+    if (await sharedPage.locator('#login-btn').isVisible().catch(() => false)) {
+      await performLogin(sharedPage, 'subscription-return');
+    }
+    await sharedPage.route('**/api/credits', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            balance_usd_microcents: 0,
+            formatted_balance: '$0.0000',
+            billing_mode: 'subscribed',
+            payments: { enabled: true, min_top_up: '0.50', max_top_up: '1000.00' },
+            subscription: {
+              enabled: true,
+              status: 'active',
+              plan_id: 'plan_dev_250gb',
+              plan_name: 'Dev 250 GB',
+              price_usd: '5.00',
+              current_period_end: '2026-02-01T00:00:00Z',
+              cancel_at_period_end: false,
+              source: 'bridge',
+            },
+            current_usage: {
+              total_storage_bytes: 0,
+              free_baseline_bytes: 1073741824,
+              billable_bytes: 0,
+              effective_storage_limit_bytes: 268435456000,
+              rate_microcents_per_gib_per_hour: 0,
+              rate_human: '$0.00 / GiB / hour',
+              current_cost_per_month_microcents: 0,
+              current_cost_per_month_usd_approx: '~$0.0000',
+            },
+            transactions: [],
+          },
+        }),
+      });
+    });
+    await sharedPage.route('**/api/subscriptions/me', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          data: {
+            billing_mode: 'subscribed',
+            subscription: { status: 'active', plan_id: 'plan_dev_250gb', source: 'bridge' },
+          },
+        }),
+      });
+    });
+
+    await sharedPage.goto(SERVER_URL.replace(/\/$/, '') + '/?subscription=return');
+    await sharedPage.waitForSelector('#billing-panel:not(.hidden)', { timeout: 15000 });
+    await expect(sharedPage.locator('.billing-panel-section h4', { hasText: 'Your Subscription' })).toBeVisible({ timeout: 15000 });
+    await expect(sharedPage.locator('button', { hasText: 'Top Up Balance' })).toHaveCount(0);
+    await expect(sharedPage.locator('button', { hasText: 'Update Subscription' })).toBeVisible();
+
+    await sharedPage.unroute('**/api/credits');
+    await sharedPage.unroute('**/api/subscriptions/me');
+    await sharedPage.goto(SERVER_URL);
+    if (await sharedPage.locator('#login-btn').isVisible().catch(() => false)) {
+      await performLogin(sharedPage, 'subscription-return-restore');
+    }
+    console.log('[OK] Subscribed billing panel hides top-up and handles checkout return');
+  });
+
   // The Bitcart mock is stopped once e2e-test.sh finishes, so invoice create and
   // status calls are fulfilled by Playwright routes here.
   test('Top-up links to the payment page in a new tab and follows confirming to paid', async () => {
