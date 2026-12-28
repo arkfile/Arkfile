@@ -122,11 +122,51 @@ class ArkfileHttp(rawOrigin: String) {
     }
 
     suspend fun getOctet(path: String, extraHeaders: Map<String, String> = emptyMap(), authenticated: Boolean = true): ByteArray {
+        val (buf, len) = getOctetInto(path, null, extraHeaders, authenticated)
+        return if (buf.size == len) buf else buf.copyOf(len)
+    }
+
+    /**
+     * Downloads a binary response into a Content-Length-sized ByteArray (reusing
+     * [reuseBuf] when its capacity suffices) to avoid Ktor's growing-buffer
+     * power-of-two doubling on 16 MiB + 28 B encrypted chunks.
+     */
+    suspend fun getOctetInto(
+        path: String,
+        reuseBuf: ByteArray?,
+        extraHeaders: Map<String, String> = emptyMap(),
+        authenticated: Boolean = true,
+    ): Pair<ByteArray, Int> {
         val response = sendRaw(HttpMethod.Get, path, null, extraHeaders, authenticated, longTransfer = true)
         if (response.status.value !in 200..299) {
             throw parse(response)
         }
-        return response.bodyAsBytes()
+        return readResponseBytes(response, reuseBuf)
+    }
+
+    private suspend fun readResponseBytes(response: HttpResponse, reuseBuf: ByteArray?): Pair<ByteArray, Int> {
+        val maxChunkBytes = 256L * 1024L * 1024L + 1024L
+        val declared = response.headers["Content-Length"]?.toLongOrNull()
+        if (declared != null && declared in 0L..maxChunkBytes) {
+            val size = declared.toInt()
+            val buf = if (reuseBuf != null && reuseBuf.size >= size) reuseBuf else ByteArray(size)
+            val channel = response.bodyAsChannel()
+            var offset = 0
+            while (offset < size) {
+                val n = channel.readAvailable(buf, offset, size - offset)
+                if (n < 0) {
+                    throw java.io.EOFException("Response ended early after $offset of $size bytes")
+                }
+                offset += n
+            }
+            val extra = ByteArray(1)
+            if (channel.readAvailable(extra, 0, 1) > 0) {
+                throw IllegalStateException("Response exceeded declared Content-Length $size")
+            }
+            return buf to size
+        }
+        val bytes = response.bodyAsBytes()
+        return bytes to bytes.size
     }
 
     suspend fun getOctetToFile(path: String, dest: File, authenticated: Boolean = true) {

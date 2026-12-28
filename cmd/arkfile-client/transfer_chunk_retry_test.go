@@ -100,7 +100,7 @@ func TestFetchShareChunk_403Then503ThenSucceeds(t *testing.T) {
 	holder.ticket = "stale-ticket"
 	holder.expiresAt = time.Now().Add(time.Hour)
 
-	got, err := fetchShareChunkWithTicketRefresh(client, holder, "share-retry", 0, 1)
+	got, err := fetchShareChunkWithTicketRefresh(client, holder, "share-retry", 0, 1, nil)
 	if err != nil {
 		t.Fatalf("fetchShareChunkWithTicketRefresh failed: %v", err)
 	}

@@ -84,11 +84,34 @@ fun encryptMetadataField(plaintext: String, key: ByteArray, fileId: String, fiel
 }
 
 fun encryptChunk(plaintext: ByteArray, fek: ByteArray, fileId: String, chunkIndex: Long, totalChunks: Long): ByteArray {
-    return AesGcm.encryptPrefixed(fek, plaintext, buildChunkAad(fileId, chunkIndex, totalChunks))
+    return encryptChunk(plaintext, 0, plaintext.size, fek, fileId, chunkIndex, totalChunks)
+}
+
+fun encryptChunk(
+    plaintext: ByteArray,
+    offset: Int,
+    length: Int,
+    fek: ByteArray,
+    fileId: String,
+    chunkIndex: Long,
+    totalChunks: Long,
+): ByteArray {
+    return AesGcm.encryptPrefixed(fek, plaintext, offset, length, buildChunkAad(fileId, chunkIndex, totalChunks))
 }
 
 fun decryptChunk(ciphertext: ByteArray, fek: ByteArray, fileId: String, chunkIndex: Long, totalChunks: Long): ByteArray {
-    return AesGcm.decryptPrefixed(fek, ciphertext, buildChunkAad(fileId, chunkIndex, totalChunks))
+    return decryptChunk(ciphertext, ciphertext.size, fek, fileId, chunkIndex, totalChunks)
+}
+
+fun decryptChunk(
+    ciphertext: ByteArray,
+    length: Int,
+    fek: ByteArray,
+    fileId: String,
+    chunkIndex: Long,
+    totalChunks: Long,
+): ByteArray {
+    return AesGcm.decryptPrefixed(fek, ciphertext, length, buildChunkAad(fileId, chunkIndex, totalChunks))
 }
 
 fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toHex()

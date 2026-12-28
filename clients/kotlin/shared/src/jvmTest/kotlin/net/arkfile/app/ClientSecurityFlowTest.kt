@@ -319,6 +319,14 @@ class ClientSecurityFlowTest {
                 vault.receiveShare("$origin/shared/$shareId", sharePassword, corruptDir, allowOtherHost = false) { }
             }
             assertEquals(0, corruptDir.listFiles()?.size ?: 0, "failed SHA-256 share download must delete partial file")
+
+            // Verify getOctetInto reuses the same ByteArray when Content-Length fits.
+            val directHttp = ArkfileHttp(origin)
+            val (buf0, len0) = directHttp.getOctetInto("/api/public/shares/$shareId/chunks/0", null, authenticated = false)
+            assertEquals(encChunk0.size, len0)
+            val (buf1, len1) = directHttp.getOctetInto("/api/public/shares/$shareId/chunks/0", buf0, authenticated = false)
+            assertEquals(encChunk0.size, len1)
+            assertTrue(buf0 === buf1, "getOctetInto must reuse caller buffer when capacity fits")
         } finally {
             server.stop(0)
             outDir.deleteRecursively()

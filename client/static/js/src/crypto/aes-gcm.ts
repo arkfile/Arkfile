@@ -82,12 +82,9 @@ export class AESGCMDecryptor {
       throw new Error(`Encrypted chunk too small: expected at least ${this.overhead} bytes, got ${encryptedChunk.length}`);
     }
 
-    // Extract nonce (first nonceSize bytes)
-    const nonce = encryptedChunk.slice(0, this.nonceSize);
-
-    // Extract ciphertext + tag (remaining bytes)
-    // Web Crypto expects ciphertext with tag appended
-    const ciphertextWithTag = encryptedChunk.slice(this.nonceSize);
+    // Zero-copy views over [nonce][ciphertext+tag]
+    const nonce = encryptedChunk.subarray(0, this.nonceSize) as Uint8Array<ArrayBuffer>;
+    const ciphertextWithTag = encryptedChunk.subarray(this.nonceSize) as Uint8Array<ArrayBuffer>;
 
     try {
       const params: AesGcmParams = {

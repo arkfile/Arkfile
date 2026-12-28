@@ -1582,6 +1582,7 @@ func doChunkedDownload(ctx context.Context, client *HTTPClient, session *AuthSes
 		chunkCount = 1
 	}
 
+	var encryptedChunkBuf []byte
 	for i := int64(0); i < chunkCount; i++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1625,14 +1626,20 @@ func doChunkedDownload(ctx context.Context, client *HTTPClient, session *AuthSes
 				if chunkResp2.StatusCode != http.StatusOK {
 					return &httpStatusError{Status: chunkResp2.StatusCode, Body: fmt.Sprintf("chunk %d", i)}
 				}
-				encryptedChunk, err = io.ReadAll(chunkResp2.Body)
+				encryptedChunk, err = readChunkBody(chunkResp2, encryptedChunkBuf)
+				if err == nil {
+					encryptedChunkBuf = encryptedChunk
+				}
 				return err
 			}
 
 			if chunkResp.StatusCode != http.StatusOK {
 				return &httpStatusError{Status: chunkResp.StatusCode, Body: fmt.Sprintf("chunk %d", i)}
 			}
-			encryptedChunk, err = io.ReadAll(chunkResp.Body)
+			encryptedChunk, err = readChunkBody(chunkResp, encryptedChunkBuf)
+			if err == nil {
+				encryptedChunkBuf = encryptedChunk
+			}
 			return err
 		}, func(attempt int, err error, delay time.Duration) {
 			logVerbose("  Chunk %d download retry %d after %s: %v", i, attempt, delay, err)
@@ -1649,8 +1656,11 @@ func doChunkedDownload(ctx context.Context, client *HTTPClient, session *AuthSes
 
 		// Write plaintext to output file
 		if _, err := outFile.Write(plaintext); err != nil {
+			clearBytes(plaintext)
 			return fmt.Errorf("failed to write chunk %d to output: %w", i, err)
 		}
+		clearBytes(plaintext)
+		clearBytes(encryptedChunk)
 
 		if verbose {
 			progress := float64(i+1) / float64(chunkCount) * 100
@@ -2928,14 +2938,42 @@ func setShareAuthHeader(req *http.Request, h *shareTicketHolder) error {
 	return nil
 }
 
+// readChunkBody reads a downloaded encrypted chunk without io.ReadAll's
+// power-of-two doubling spike (a 16 MiB + 28 byte GCM chunk otherwise doubles
+// from 16 MiB to 32 MiB on every chunk). Reuses buf when it has enough capacity.
+func readChunkBody(resp *http.Response, buf []byte) ([]byte, error) {
+	const maxChunkBodyBytes = 256*1024*1024 + 1024
+	if resp.ContentLength > 0 && resp.ContentLength <= maxChunkBodyBytes {
+		size := int(resp.ContentLength)
+		if cap(buf) >= size {
+			buf = buf[:size]
+		} else {
+			buf = make([]byte, size)
+		}
+		if _, err := io.ReadFull(resp.Body, buf); err != nil {
+			return nil, err
+		}
+		var extra [1]byte
+		n, err := resp.Body.Read(extra[:])
+		if n > 0 {
+			return nil, fmt.Errorf("chunk body exceeded declared Content-Length %d", size)
+		}
+		if err != nil && err != io.EOF {
+			return nil, err
+		}
+		return buf, nil
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, maxChunkBodyBytes+1))
+}
+
 // fetchShareChunkWithTicketRefresh downloads one encrypted share chunk, sending
 // the short-lived X-Share-Ticket. On a 403 (ticket expired mid-download) it
 // forces a ticket refresh and retries the chunk once, then applies the shared
 // transfer retry policy for network / 5xx / 429 failures.
-func fetchShareChunkWithTicketRefresh(client *HTTPClient, h *shareTicketHolder, shareID string, chunkIndex, chunkCount int64) ([]byte, error) {
+func fetchShareChunkWithTicketRefresh(client *HTTPClient, h *shareTicketHolder, shareID string, chunkIndex, chunkCount int64, reuseBuf []byte) ([]byte, error) {
 	chunkURL := fmt.Sprintf("%s/api/public/shares/%s/chunks/%d", client.baseURL, shareID, chunkIndex)
 
-	var encChunk []byte
+	encChunk := reuseBuf
 	err := withTransferRetry(h.ctx, func() error {
 		doFetch := func() (*http.Response, error) {
 			req, err := http.NewRequestWithContext(h.ctx, "GET", chunkURL, nil)
@@ -2970,7 +3008,7 @@ func fetchShareChunkWithTicketRefresh(client *HTTPClient, h *shareTicketHolder, 
 			}
 		}
 		var readErr error
-		encChunk, readErr = io.ReadAll(resp.Body)
+		encChunk, readErr = readChunkBody(resp, encChunk)
 		return readErr
 	}, func(attempt int, err error, delay time.Duration) {
 		logVerbose("  Share chunk %d download retry %d after %s: %v", chunkIndex, attempt, delay, err)
@@ -3163,23 +3201,29 @@ func handleShareDownload(client *HTTPClient, config *ClientConfig, args []string
 
 	var verifiedSHA256 string
 	savedPath, err := target.write(func(outFile *os.File) error {
+		var encChunkBuf []byte
+		defer func() { clearBytes(encChunkBuf) }()
 		for i := int64(0); i < chunkCount; i++ {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("share download interrupted: %w", err)
 			}
-			encChunk, err := fetchShareChunkWithTicketRefresh(client, ticketHolder, *shareID, i, chunkCount)
+			encChunk, err := fetchShareChunkWithTicketRefresh(client, ticketHolder, *shareID, i, chunkCount, encChunkBuf)
 			if err != nil {
 				return err
 			}
+			encChunkBuf = encChunk
 
 			// Anonymous share recipient chunk AAD uses the underlying file ID.
 			plaintext, err := decryptChunk(encChunk, fek, chunkMeta.FileID, i, chunkCount)
+			clearBytes(encChunk)
 			if err != nil {
 				return fmt.Errorf("failed to decrypt chunk %d: %w", i, err)
 			}
 			if _, err := outFile.Write(plaintext); err != nil {
+				clearBytes(plaintext)
 				return fmt.Errorf("failed to write chunk %d: %w", i, err)
 			}
+			clearBytes(plaintext)
 			if verbose {
 				progress := float64(i+1) / float64(chunkCount) * 100
 				logVerbose("  Chunk %d/%d (%.1f%%)", i+1, chunkCount, progress)

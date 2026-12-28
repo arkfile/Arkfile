@@ -601,6 +601,16 @@ func decryptBundleStream(ctx context.Context, r io.Reader, meta *bundleMeta, fek
 	fullChunkEnc := effectiveChunkSize(meta) + int64(crypto.AesGcmOverhead())
 
 	remaining := meta.SizeBytes
+	bufSize := fullChunkEnc
+	if remaining < bufSize {
+		bufSize = remaining
+	}
+	if bufSize <= 0 {
+		return newBundleError(reasonIntegrityMismatch, "bundle payload is empty")
+	}
+	chunkBuf := make([]byte, bufSize)
+	defer clearBytes(chunkBuf)
+
 	for chunkIndex := int64(0); chunkIndex < totalChunks; chunkIndex++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -609,16 +619,17 @@ func decryptBundleStream(ctx context.Context, r io.Reader, meta *bundleMeta, fek
 		if remaining < actualChunk {
 			actualChunk = remaining
 		}
-		if actualChunk <= 0 {
+		if actualChunk <= 0 || actualChunk > int64(len(chunkBuf)) {
 			return newBundleError(reasonIntegrityMismatch, "payload ended before chunk %d", chunkIndex)
 		}
 
-		chunkData := make([]byte, actualChunk)
+		chunkData := chunkBuf[:actualChunk]
 		if _, err := io.ReadFull(r, chunkData); err != nil {
 			return newBundleError(reasonBundleLengthMismatch, "failed to read chunk %d: %v", chunkIndex, err)
 		}
 
 		plaintext, err := decryptChunk(chunkData, fek, meta.FileID, chunkIndex, totalChunks)
+		clearBytes(chunkData)
 		if err != nil {
 			return newBundleError(reasonIntegrityMismatch, "chunk %d does not authenticate", chunkIndex)
 		}

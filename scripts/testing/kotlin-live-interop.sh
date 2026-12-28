@@ -56,6 +56,9 @@ record() {
 }
 
 cleanup() {
+    if [ -x "$CLIENT" ] && [ -d "$TEST_ROOT/home" ]; then
+        HOME="$TEST_ROOT/home" "$CLIENT" agent stop >/dev/null 2>&1 || true
+    fi
     if [ "$USER_CLEANED" = true ] || [ "$USER_MAY_EXIST" != true ]; then
         return 0
     fi

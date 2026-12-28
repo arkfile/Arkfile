@@ -266,17 +266,23 @@ class VaultService(
             val dest = folder.reserve(name)
             dest.write { out ->
                 val digest = MessageDigest.getInstance("SHA-256")
-                for (index in 0 until chunks) {
-                    onStatus("Downloading chunk ${index + 1} of $chunks...")
-                    http.refreshIfExpiring()
-                    val encrypted = retryTransfer("chunk $index") {
-                        http.getOctet("/api/files/$fileId/chunks/$index")
+                var chunkBuf: ByteArray? = null
+                try {
+                    for (index in 0 until chunks) {
+                        onStatus("Downloading chunk ${index + 1} of $chunks...")
+                        http.refreshIfExpiring()
+                        val (buf, encLen) = retryTransfer("chunk $index") {
+                            http.getOctetInto("/api/files/$fileId/chunks/$index", chunkBuf)
+                        }
+                        chunkBuf = buf
+                        val plain = decryptChunk(buf, encLen, fek, fileId, index, chunks)
+                        buf.fill(0, 0, encLen)
+                        out.write(plain)
+                        digest.update(plain)
+                        plain.scrub()
                     }
-                    val plain = decryptChunk(encrypted, fek, fileId, index, chunks)
-                    encrypted.fill(0)
-                    out.write(plain)
-                    digest.update(plain)
-                    plain.scrub()
+                } finally {
+                    chunkBuf?.fill(0)
                 }
                 val actual = digest.digest().toHex()
                 if (expected != null && !actual.equals(expected, ignoreCase = true)) {
@@ -599,17 +605,23 @@ class VaultService(
             var started = false
             dest.write { out ->
                 val digest = MessageDigest.getInstance("SHA-256")
-                for (index in 0 until chunks) {
-                    onStatus("Downloading shared chunk ${index + 1} of $chunks...")
-                    val encrypted = readShareChunk(parsed.id, index, ticket, started, contents.downloadToken) { refreshed ->
-                        ticket = refreshed
+                var chunkBuf: ByteArray? = null
+                try {
+                    for (index in 0 until chunks) {
+                        onStatus("Downloading shared chunk ${index + 1} of $chunks...")
+                        val (buf, encLen) = readShareChunk(parsed.id, index, ticket, started, contents.downloadToken, chunkBuf) { refreshed ->
+                            ticket = refreshed
+                        }
+                        chunkBuf = buf
+                        started = true
+                        val plain = decryptChunk(buf, encLen, fek, fileId, index, chunks)
+                        buf.fill(0, 0, encLen)
+                        out.write(plain)
+                        digest.update(plain)
+                        plain.scrub()
                     }
-                    started = true
-                    val plain = decryptChunk(encrypted, fek, fileId, index, chunks)
-                    encrypted.fill(0)
-                    out.write(plain)
-                    digest.update(plain)
-                    plain.scrub()
+                } finally {
+                    chunkBuf?.fill(0)
                 }
                 val actual = digest.digest().toHex()
                 if (contents.sha256.isNotEmpty() && !actual.equals(contents.sha256, ignoreCase = true)) {
@@ -639,17 +651,19 @@ class VaultService(
         ticket: String,
         started: Boolean,
         downloadToken: String,
+        reuseBuf: ByteArray?,
         onTicket: (String) -> Unit,
-    ): ByteArray {
+    ): Pair<ByteArray, Int> {
         return retryShare {
             try {
-                http.getOctet("/api/public/shares/$shareId/chunks/$index", mapOf("X-Share-Ticket" to ticket), authenticated = false)
+                http.getOctetInto("/api/public/shares/$shareId/chunks/$index", reuseBuf, mapOf("X-Share-Ticket" to ticket), authenticated = false)
             } catch (err: ApiException) {
                 if (err.status == 403 && (started || index > 0L)) {
                     val refreshed = issueTicket(shareId, downloadToken)
                     onTicket(refreshed)
-                    http.getOctet(
+                    http.getOctetInto(
                         "/api/public/shares/$shareId/chunks/$index",
+                        reuseBuf,
                         mapOf("X-Share-Ticket" to refreshed),
                         authenticated = false,
                     )
@@ -673,32 +687,37 @@ class VaultService(
         val total = chunkCountFor(length, chunkSize)
         var seen = 0L
         var index = 0L
-        source.open().use { input ->
-            while (seen < length) {
-                if (stop()) {
-                    throw TransferStopped()
-                }
-                val want = minOf(chunkSize, length - seen).toInt()
-                val plain = readExact(input, want)
-                seen += plain.size
-                onStatus("Uploading chunk ${index + 1} of $total...")
-                http.refreshIfExpiring()
-                val encrypted = encryptChunk(plain, fek, fileId, index, total)
-                plain.scrub()
-                val hash = sha256Hex(encrypted)
-                try {
-                    retryTransfer("chunk $index") {
-                        http.postOctet(
-                            "/api/uploads/$sessionId/chunks/$index",
-                            encrypted,
-                            mapOf("X-Chunk-Hash" to hash),
-                        )
+        val plainBuf = ByteArray(minOf(chunkSize, length).toInt())
+        try {
+            source.open().use { input ->
+                while (seen < length) {
+                    if (stop()) {
+                        throw TransferStopped()
                     }
-                } finally {
-                    encrypted.fill(0)
+                    val want = minOf(chunkSize, length - seen).toInt()
+                    readExactInto(input, plainBuf, want)
+                    seen += want
+                    onStatus("Uploading chunk ${index + 1} of $total...")
+                    http.refreshIfExpiring()
+                    val encrypted = encryptChunk(plainBuf, 0, want, fek, fileId, index, total)
+                    plainBuf.fill(0, 0, want)
+                    val hash = sha256Hex(encrypted)
+                    try {
+                        retryTransfer("chunk $index") {
+                            http.postOctet(
+                                "/api/uploads/$sessionId/chunks/$index",
+                                encrypted,
+                                mapOf("X-Chunk-Hash" to hash),
+                            )
+                        }
+                    } finally {
+                        encrypted.fill(0)
+                    }
+                    index += 1
                 }
-                index += 1
             }
+        } finally {
+            plainBuf.scrub()
         }
         if (seen != length || index != total) {
             throw IllegalStateException("The file changed while it was being uploaded")
@@ -761,17 +780,22 @@ class ShareGone : IllegalStateException("This share is no longer valid.")
 private suspend fun hashSource(source: PickedSource, chunkSize: Long): Pair<String, Long> {
     val digest = MessageDigest.getInstance("SHA-256")
     var counted = 0L
-    source.open().use { input ->
-        val buf = ByteArray(minOf(chunkSize, Int.MAX_VALUE.toLong()).toInt())
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) {
-                break
+    val bufSize = minOf(chunkSize, 1024L * 1024L).toInt()
+    val buf = ByteArray(bufSize)
+    try {
+        source.open().use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) {
+                    break
+                }
+                digest.update(buf, 0, n)
+                counted += n
+                buf.fill(0, 0, n)
             }
-            digest.update(buf, 0, n)
-            counted += n
-            buf.fill(0, 0, n)
         }
+    } finally {
+        buf.fill(0)
     }
     return digest.digest().toHex() to counted
 }
@@ -781,8 +805,7 @@ private suspend fun accountSalt(http: ArkfileHttp): ByteArray {
     return base64ToBytes(meta.string("account_kdf_salt").orEmpty())
 }
 
-private fun readExact(input: InputStream, size: Int): ByteArray {
-    val buf = ByteArray(size)
+private fun readExactInto(input: InputStream, buf: ByteArray, size: Int) {
     var off = 0
     while (off < size) {
         val n = input.read(buf, off, size - off)
@@ -791,7 +814,6 @@ private fun readExact(input: InputStream, size: Int): ByteArray {
         }
         off += n
     }
-    return buf
 }
 
 private fun JsonObject.longValue(key: String): Long? {

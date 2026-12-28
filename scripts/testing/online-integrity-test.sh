@@ -441,7 +441,7 @@ register_integrity_user() {
         --password-stdin \
         --totp-code "$login_code" \
         --save-session \
-        --cache-key 2>&1)"; then
+        --cache-key 9>&- 2>&1)"; then
         log_error "Integrity user login failed"
         printf '%s\n' "$output" >&2
         return 1
@@ -588,10 +588,12 @@ assert_memory_bounds() {
 
     if [ "$maximum" -gt "$MAX_RSS_KB" ]; then
         log_error "CLI maximum RSS ${maximum} KiB exceeds ${MAX_RSS_KB} KiB ceiling"
+        cat "$measurements_file" >&2
         return 1
     fi
     if [ "$growth" -gt "$MAX_RSS_GROWTH_KB" ]; then
-        log_error "CLI RSS growth ${growth} KiB exceeds ${MAX_RSS_GROWTH_KB} KiB ceiling"
+        log_error "CLI RSS growth ${growth} KiB exceeds ${MAX_RSS_GROWTH_KB} KiB ceiling (range ${minimum}-${maximum} KiB)"
+        cat "$measurements_file" >&2
         return 1
     fi
     log_info "CLI RSS range: ${minimum}-${maximum} KiB; growth ${growth} KiB"
@@ -944,11 +946,11 @@ start_mock_subscription_bridge() {
             BRIDGE_MOCK_PLANS="plan_dev_250gb,plan_500gb" \
             BRIDGE_MOCK_INSECURE_WEBHOOK_TLS="true" \
             BRIDGE_LISTEN="127.0.0.1:8787" \
-            "$mock_bin" >>"$mock_log" 2>&1 &
+            "$mock_bin" 9>&- >>"$mock_log" 2>&1 &
     else
         SUBSCRIPTION_BRIDGE_PAIRING_ROOT="$pairing_root" \
             ARKFILE_WEBHOOK_URL="${SERVER_URL}/api/webhooks/subscription-bridge" \
-            "$mock_bin" >>"$mock_log" 2>&1 &
+            "$mock_bin" 9>&- >>"$mock_log" 2>&1 &
     fi
     MOCK_BRIDGE_PID=$!
 
@@ -1254,7 +1256,7 @@ run_kotlin_canary_interop() {
         log_info "Skipping Kotlin canary interop (JDK 21 not installed)"
         return 0
     fi
-    if ! runuser -u "$SUDO_USER" -- env SERVER_URL="$SERVER_URL" bash "$PROJECT_ROOT/scripts/testing/kotlin-live-interop.sh"; then
+    if ! runuser -u "$SUDO_USER" -- env SERVER_URL="$SERVER_URL" bash "$PROJECT_ROOT/scripts/testing/kotlin-live-interop.sh" 9>&-; then
         log_error "Kotlin live interop failed inside online integrity run"
         return 1
     fi

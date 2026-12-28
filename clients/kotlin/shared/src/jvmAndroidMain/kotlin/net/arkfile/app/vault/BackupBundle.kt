@@ -202,26 +202,32 @@ suspend fun decryptBackup(
         val full = chunkSize + overhead
         dest.write { out ->
             val digest = MessageDigest.getInstance("SHA-256")
-            source.open().use { input ->
-                skipFully(input, head.headerBytes.toLong())
-                var remaining = head.sizeBytes
-                for (index in 0L until head.chunkCount) {
-                    onStatus("Decrypting ${source.name} chunk ${index + 1} of ${head.chunkCount}...")
-                    val encLen = if (index == head.chunkCount - 1L) remaining else full
-                    if (encLen <= 0L || encLen > Int.MAX_VALUE) {
-                        throw IllegalArgumentException("${source.name} has a bad chunk layout")
+            val encBuf = ByteArray(minOf(full, head.sizeBytes).toInt())
+            try {
+                source.open().use { input ->
+                    skipFully(input, head.headerBytes.toLong())
+                    var remaining = head.sizeBytes
+                    for (index in 0L until head.chunkCount) {
+                        onStatus("Decrypting ${source.name} chunk ${index + 1} of ${head.chunkCount}...")
+                        val encLen = if (index == head.chunkCount - 1L) remaining else full
+                        if (encLen <= 0L || encLen > encBuf.size.toLong()) {
+                            throw IllegalArgumentException("${source.name} has a bad chunk layout")
+                        }
+                        remaining -= encLen
+                        val lenInt = encLen.toInt()
+                        readExactInto(input, encBuf, lenInt)
+                        val plain = try {
+                            decryptChunk(encBuf, lenInt, fek, head.fileId, index, head.chunkCount)
+                        } finally {
+                            encBuf.fill(0, 0, lenInt)
+                        }
+                        out.write(plain)
+                        digest.update(plain)
+                        plain.scrub()
                     }
-                    remaining -= encLen
-                    val encrypted = readExact(input, encLen.toInt())
-                    val plain = try {
-                        decryptChunk(encrypted, fek, head.fileId, index, head.chunkCount)
-                    } finally {
-                        encrypted.fill(0)
-                    }
-                    out.write(plain)
-                    digest.update(plain)
-                    plain.scrub()
                 }
+            } finally {
+                encBuf.fill(0)
             }
             val actual = digest.digest().toHex()
             if (!actual.equals(expected, ignoreCase = true)) {
@@ -490,6 +496,11 @@ private fun decryptMeta(
 
 private fun readExact(input: InputStream, size: Int): ByteArray {
     val buf = ByteArray(size)
+    readExactInto(input, buf, size)
+    return buf
+}
+
+private fun readExactInto(input: InputStream, buf: ByteArray, size: Int) {
     var off = 0
     while (off < size) {
         val n = input.read(buf, off, size - off)
@@ -498,7 +509,6 @@ private fun readExact(input: InputStream, size: Int): ByteArray {
         }
         off += n
     }
-    return buf
 }
 
 private fun skipFully(input: InputStream, count: Long) {

@@ -25,6 +25,7 @@
 import {
   randomBytes,
   encryptAESGCM,
+  encryptAESGCMPrefixed,
   hash256,
   toBase64,
   toHex,
@@ -378,12 +379,9 @@ async function encryptChunk(
   fileID: string,
   chunkIndex: number,
   totalChunks: number,
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const aad = buildChunkAAD(fileID, BigInt(chunkIndex), BigInt(totalChunks));
-  const result = await encryptAESGCM({ data, key, aad });
-
-  // Combine: [nonce][ciphertext][tag]
-  return concatBytes(result.iv, result.ciphertext, result.tag);
+  return encryptAESGCMPrefixed(data, key, aad);
 }
 
 /**
@@ -600,7 +598,8 @@ export async function uploadFile(
     stepStart = performance.now();
     debugLog(`[upload] Step 3: Starting streaming SHA-256 hash of ${(file.size / 1024 / 1024).toFixed(1)} MB...`);
 
-    const plaintextHashHex = await computeStreamingSHA256(file, CHUNK_SIZE, (bytesHashed, totalBytes) => {
+    const HASH_SLICE_BYTES = Math.min(CHUNK_SIZE, 4 * 1024 * 1024);
+    const plaintextHashHex = await computeStreamingSHA256(file, HASH_SLICE_BYTES, (bytesHashed, totalBytes) => {
       recordAccountKeyActivity();
       // Hash phase: 5% to 15%
       const hashPercent = 5 + Math.floor((bytesHashed / totalBytes) * 10);
@@ -790,11 +789,8 @@ export async function uploadFile(
       const hashTime = ((performance.now() - subStart) / 1000).toFixed(2);
 
       // Upload chunk as raw binary with hash header. Encrypt once; retry the
-      // same ciphertext buffer on transient transfer failures.
-      const uploadBuffer = chunkToUpload.buffer.slice(
-        chunkToUpload.byteOffset,
-        chunkToUpload.byteOffset + chunkToUpload.byteLength
-      ) as ArrayBuffer;
+      // same ciphertext buffer on transient transfer failures without copying.
+      const uploadBlob = new Blob([chunkToUpload]);
 
       subStart = performance.now();
       const uploadResult = await withRetry(
@@ -806,7 +802,7 @@ export async function uploadFile(
               'Content-Type': 'application/octet-stream',
               'X-Chunk-Hash': chunkHash,
             },
-            body: new Blob([uploadBuffer]),
+            body: uploadBlob,
           });
         },
         retryConfig ?? {},

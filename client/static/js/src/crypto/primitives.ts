@@ -225,6 +225,65 @@ function validateArgon2Params(params: Argon2Params): void {
 // AES-GCM Encryption/Decryption
 
 /**
+ * Returns a zero-copy ArrayBuffer-backed view when the input already uses a
+ * standard ArrayBuffer, copying only if backed by a SharedArrayBuffer.
+ */
+function toArrayBufferView(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (bytes.buffer instanceof ArrayBuffer) {
+    return bytes as Uint8Array<ArrayBuffer>;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy;
+}
+
+/**
+ * Encrypts data using AES-256-GCM and returns [nonce(12)][ciphertext][tag(16)]
+ * in a single output buffer without splitting and re-concatenating ciphertext
+ * and tag. Mirrors Go crypto.EncryptGCMWithAAD and Kotlin AesGcm.encryptPrefixed.
+ */
+export async function encryptAESGCMPrefixed(
+  data: Uint8Array,
+  key: Uint8Array,
+  aad?: Uint8Array,
+): Promise<Uint8Array<ArrayBuffer>> {
+  ensureWebCrypto();
+
+  try {
+    if (key.length !== KEY_SIZES.AES_256) {
+      throw new InvalidKeyLengthError(key.length, KEY_SIZES.AES_256);
+    }
+
+    const iv = generateIV();
+    const cryptoKey = await crypto.subtle.importKey(
+      'raw',
+      toArrayBufferView(key),
+      { name: AES_GCM_CONFIG.name },
+      false,
+      ['encrypt'],
+    );
+
+    const encrypted = await crypto.subtle.encrypt(
+      {
+        name: AES_GCM_CONFIG.name,
+        iv: toArrayBufferView(iv),
+        tagLength: AES_GCM_CONFIG.tagLength,
+        ...(aad && { additionalData: toArrayBufferView(aad) }),
+      },
+      cryptoKey,
+      toArrayBufferView(data),
+    );
+
+    const out = new Uint8Array(iv.byteLength + encrypted.byteLength);
+    out.set(iv, 0);
+    out.set(new Uint8Array(encrypted), iv.byteLength);
+    return out;
+  } catch (error) {
+    throw wrapError(error, 'AES-GCM encryption failed');
+  }
+}
+
+/**
  * Encrypts data using AES-256-GCM
  * 
  * AES-GCM provides both confidentiality and authenticity.
@@ -244,45 +303,30 @@ export async function encryptAESGCM(
     // Generate random IV
     const iv = generateIV();
     
-    // Import key (create proper ArrayBuffer copy)
-    const keyBuffer = request.key.buffer.slice(
-      request.key.byteOffset,
-      request.key.byteOffset + request.key.byteLength
-    ) as ArrayBuffer;
     const cryptoKey = await crypto.subtle.importKey(
       'raw',
-      keyBuffer,
+      toArrayBufferView(request.key),
       { name: AES_GCM_CONFIG.name },
       false,
       ['encrypt']
     );
     
-    // Encrypt (create proper ArrayBuffer copies)
-    const ivBuffer = iv.buffer.slice(
-      iv.byteOffset,
-      iv.byteOffset + iv.byteLength
-    ) as ArrayBuffer;
-    const dataBuffer = request.data.buffer.slice(
-      request.data.byteOffset,
-      request.data.byteOffset + request.data.byteLength
-    ) as ArrayBuffer;
     const ciphertext = await crypto.subtle.encrypt(
       {
         name: AES_GCM_CONFIG.name,
-        iv: ivBuffer,
+        iv: toArrayBufferView(iv),
         tagLength: AES_GCM_CONFIG.tagLength,
-        ...(request.aad && { additionalData: request.aad }),
+        ...(request.aad && { additionalData: toArrayBufferView(request.aad) }),
       },
       cryptoKey,
-      dataBuffer
+      toArrayBufferView(request.data)
     );
     
-    // Split ciphertext and tag
-    // In AES-GCM, the tag is appended to the ciphertext
+    // Zero-copy views over ciphertext and appended auth tag
     const ciphertextArray = new Uint8Array(ciphertext);
     const tagLength = AES_GCM_CONFIG.tagLength / 8;
-    const actualCiphertext = ciphertextArray.slice(0, -tagLength);
-    const tag = ciphertextArray.slice(-tagLength);
+    const actualCiphertext = ciphertextArray.subarray(0, -tagLength);
+    const tag = ciphertextArray.subarray(-tagLength);
     
     return {
       ciphertext: actualCiphertext,
@@ -325,42 +369,41 @@ export async function decryptAESGCM(
       );
     }
     
-    // Import key (create proper ArrayBuffer copy)
-    const keyBuffer = request.key.buffer.slice(
-      request.key.byteOffset,
-      request.key.byteOffset + request.key.byteLength
-    ) as ArrayBuffer;
     const cryptoKey = await crypto.subtle.importKey(
       'raw',
-      keyBuffer,
+      toArrayBufferView(request.key),
       { name: AES_GCM_CONFIG.name },
       false,
       ['decrypt']
     );
     
-    // Combine ciphertext and tag for Web Crypto API
-    const combined = new Uint8Array(request.ciphertext.length + request.tag.length);
-    combined.set(request.ciphertext);
-    combined.set(request.tag, request.ciphertext.length);
+    // Reuse a zero-copy view if ciphertext and tag are already adjacent in the same ArrayBuffer.
+    let combined: Uint8Array<ArrayBuffer>;
+    if (
+      request.ciphertext.buffer instanceof ArrayBuffer &&
+      request.ciphertext.buffer === request.tag.buffer &&
+      request.ciphertext.byteOffset + request.ciphertext.byteLength === request.tag.byteOffset
+    ) {
+      combined = new Uint8Array(
+        request.ciphertext.buffer,
+        request.ciphertext.byteOffset,
+        request.ciphertext.byteLength + request.tag.byteLength,
+      );
+    } else {
+      combined = new Uint8Array(request.ciphertext.length + request.tag.length);
+      combined.set(request.ciphertext);
+      combined.set(request.tag, request.ciphertext.length);
+    }
     
-    // Decrypt (create proper ArrayBuffer copies)
-    const ivBuffer = request.iv.buffer.slice(
-      request.iv.byteOffset,
-      request.iv.byteOffset + request.iv.byteLength
-    ) as ArrayBuffer;
-    const combinedBuffer = combined.buffer.slice(
-      combined.byteOffset,
-      combined.byteOffset + combined.byteLength
-    ) as ArrayBuffer;
     const plaintext = await crypto.subtle.decrypt(
       {
         name: AES_GCM_CONFIG.name,
-        iv: ivBuffer,
+        iv: toArrayBufferView(request.iv),
         tagLength: AES_GCM_CONFIG.tagLength,
-        ...(request.aad && { additionalData: request.aad }),
+        ...(request.aad && { additionalData: toArrayBufferView(request.aad) }),
       },
       cryptoKey,
-      combinedBuffer
+      combined
     );
     
     return {

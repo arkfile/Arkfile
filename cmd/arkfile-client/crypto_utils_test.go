@@ -23,6 +23,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -719,5 +721,61 @@ func TestIsLowerHexSHA256(t *testing.T) {
 		if isLowerHexSHA256(digest) {
 			t.Errorf("isLowerHexSHA256(%q) = true, want false", digest)
 		}
+	}
+}
+
+func TestReadChunkBodyReusesBufferAndEnforcesLength(t *testing.T) {
+	firstPayload := []byte("first-chunk-payload-16-bytes")
+	resp1 := &http.Response{
+		ContentLength: int64(len(firstPayload)),
+		Body:          io.NopCloser(bytes.NewReader(firstPayload)),
+	}
+	buf1, err := readChunkBody(resp1, nil)
+	if err != nil {
+		t.Fatalf("readChunkBody first: %v", err)
+	}
+	if !bytes.Equal(buf1, firstPayload) {
+		t.Fatalf("first mismatch: got %q", buf1)
+	}
+
+	secondPayload := []byte("smaller-chunk")
+	resp2 := &http.Response{
+		ContentLength: int64(len(secondPayload)),
+		Body:          io.NopCloser(bytes.NewReader(secondPayload)),
+	}
+	buf2, err := readChunkBody(resp2, buf1)
+	if err != nil {
+		t.Fatalf("readChunkBody second: %v", err)
+	}
+	if !bytes.Equal(buf2, secondPayload) {
+		t.Fatalf("second mismatch: got %q", buf2)
+	}
+	if &buf2[0] != &buf1[0] {
+		t.Fatal("expected readChunkBody to reuse existing buffer capacity")
+	}
+
+	truncated := &http.Response{
+		ContentLength: 20,
+		Body:          io.NopCloser(bytes.NewReader([]byte("short"))),
+	}
+	if _, err := readChunkBody(truncated, nil); err == nil {
+		t.Fatal("expected error for truncated chunk body")
+	}
+
+	trailing := &http.Response{
+		ContentLength: 5,
+		Body:          io.NopCloser(bytes.NewReader([]byte("123456"))),
+	}
+	if _, err := readChunkBody(trailing, nil); err == nil {
+		t.Fatal("expected error for body exceeding Content-Length")
+	}
+
+	unknown := &http.Response{
+		ContentLength: -1,
+		Body:          io.NopCloser(bytes.NewReader([]byte("chunked-transfer"))),
+	}
+	gotUnknown, err := readChunkBody(unknown, nil)
+	if err != nil || string(gotUnknown) != "chunked-transfer" {
+		t.Fatalf("unknown Content-Length = (%q, %v)", gotUnknown, err)
 	}
 }

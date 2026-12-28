@@ -8,6 +8,7 @@ import {
   concatBytes,
   decryptAESGCM,
   encryptAESGCM,
+  encryptAESGCMPrefixed,
   fromHex,
   hash256,
   toHex,
@@ -108,6 +109,10 @@ describe('AES-256-GCM shared fixture via production helpers', () => {
     const encrypted = fromHex(chunk.encrypted_chunk_hex);
     const plain = await decryptChunk(encrypted, fek, aad);
     expect(toHex(plain)).toBe(chunk.plaintext_hex);
+
+    const prefixedSealed = await encryptAESGCMPrefixed(plain, fek, aad);
+    expect(prefixedSealed.byteLength).toBe(12 + plain.byteLength + 16);
+    expect(toHex(await decryptChunk(prefixedSealed, fek, aad))).toBe(chunk.plaintext_hex);
 
     const wrongIndexAad = buildChunkAAD(
       fixture.file_id,

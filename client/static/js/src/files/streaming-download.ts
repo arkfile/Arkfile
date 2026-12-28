@@ -559,9 +559,11 @@ export class StreamingDownloadManager {
             throw new Error('Download cancelled');
           }
           if (hasher) hasher.update(chunk);
-          // Copy into a fresh ArrayBuffer-backed view for FileSystemWritableFileStream typings.
-          const writeView = new Uint8Array(chunk.byteLength);
-          writeView.set(chunk);
+          // Avoid copying when chunk is already backed by a standard ArrayBuffer.
+          const writeView: Uint8Array<ArrayBuffer> =
+            chunk.buffer instanceof ArrayBuffer
+              ? (chunk as Uint8Array<ArrayBuffer>)
+              : new Uint8Array(chunk);
           await writable.write(writeView);
           chunkIndex++;
           this.reportProgress(
@@ -664,8 +666,12 @@ export class StreamingDownloadManager {
     try {
       for await (const chunk of chunks) {
         if (hasher) hasher.update(chunk);
-        // slice(0) gives a concrete ArrayBuffer-backed Uint8Array, satisfying BlobPart typing
-        blob = new Blob([blob, chunk.slice(0)]);
+        // Avoid an extra JS-heap copy when chunk is already ArrayBuffer-backed.
+        const blobPart: Uint8Array<ArrayBuffer> =
+          chunk.buffer instanceof ArrayBuffer
+            ? (chunk as Uint8Array<ArrayBuffer>)
+            : chunk.slice(0);
+        blob = new Blob([blob, blobPart]);
         chunkIndex++;
         const pctMilestones = [Math.floor(totalChunks * 0.25), Math.floor(totalChunks * 0.5), Math.floor(totalChunks * 0.75), totalChunks];
         if (pctMilestones.includes(chunkIndex)) {

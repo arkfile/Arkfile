@@ -4909,13 +4909,14 @@ run_cli_topup_wait() {
     fi
 }
 
+SUBSCRIPTION_BRIDGE_MOCK_PID=""
+
 start_mock_subscription_bridge() {
     local e2e_script_dir="$1"
     local go_bin="$2"
     local mock_bin="$TEST_DATA_DIR/subscription-bridge-mock"
     local mock_log="$TEST_DATA_DIR/subscription-bridge-mock.log"
     local mock_src="$e2e_script_dir/subscription-bridge-mock.go"
-    local mock_pid
 
     : > "$mock_log"
     export SUBSCRIPTION_BRIDGE_PAIRING_ROOT="${SUBSCRIPTION_BRIDGE_PAIRING_ROOT:-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f}"
@@ -4930,34 +4931,36 @@ start_mock_subscription_bridge() {
 
     info "Starting mock Subscription Bridge on :8787..."
     "$mock_bin" >>"$mock_log" 2>&1 &
-    mock_pid=$!
+    SUBSCRIPTION_BRIDGE_MOCK_PID=$!
 
     local i
     for i in $(seq 1 60); do
         if curl -s --connect-timeout 1 http://127.0.0.1:8787/health >/dev/null 2>&1; then
-            info "Mock Subscription Bridge is listening on :8787"
-            echo "$mock_pid"
+            info "Mock Subscription Bridge is listening on :8787 (pid=$SUBSCRIPTION_BRIDGE_MOCK_PID)"
             return 0
         fi
-        if ! kill -0 "$mock_pid" 2>/dev/null; then
+        if ! kill -0 "$SUBSCRIPTION_BRIDGE_MOCK_PID" 2>/dev/null; then
             error "Mock Subscription Bridge exited early"
             cat "$mock_log"
+            SUBSCRIPTION_BRIDGE_MOCK_PID=""
             return 1
         fi
         sleep 1
     done
     error "Mock Subscription Bridge did not become ready"
     cat "$mock_log"
-    kill "$mock_pid" 2>/dev/null || true
+    kill "$SUBSCRIPTION_BRIDGE_MOCK_PID" 2>/dev/null || true
+    SUBSCRIPTION_BRIDGE_MOCK_PID=""
     return 1
 }
 
 stop_mock_subscription_bridge() {
-    local mock_pid="$1"
+    local mock_pid="${1:-$SUBSCRIPTION_BRIDGE_MOCK_PID}"
     if [ -n "$mock_pid" ] && kill -0 "$mock_pid" 2>/dev/null; then
         kill "$mock_pid" 2>/dev/null || true
         wait "$mock_pid" 2>/dev/null || true
     fi
+    SUBSCRIPTION_BRIDGE_MOCK_PID=""
 }
 
 user_access_token() {
@@ -5031,10 +5034,10 @@ run_subscriptions() {
     export ARKFILE_SUBSCRIPTION_BRIDGE_PAIRING_ROOT="000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
     export ADMIN_DEV_TEST_API_ENABLED=true
 
-    mock_pid=$(start_mock_subscription_bridge "$e2e_script_dir" "$go_bin") || {
+    if ! start_mock_subscription_bridge "$e2e_script_dir" "$go_bin"; then
         record_test "Start mock Subscription Bridge" "FAIL"
         return 0
-    }
+    fi
     record_test "Start mock Subscription Bridge" "PASS"
 
     scenario "Dev subscription plan exists"
@@ -5389,7 +5392,7 @@ run_subscriptions() {
         record_test "Invoice API creates a Bitcart invoice after bridge expire" "FAIL"
     fi
 
-    stop_mock_subscription_bridge "$mock_pid"
+    stop_mock_subscription_bridge
     stop_mock_bitcart
     info "Subscriptions complete"
 }
@@ -6054,8 +6057,8 @@ run_report() {
 
 # MAIN EXECUTION
 
-# Ensure agent and Bitcart mock are stopped on exit (covers error paths too)
-trap 'stop_mock_bitcart; stop_agent' EXIT
+# Ensure agent and mocks are stopped on exit (covers error paths too)
+trap 'stop_mock_subscription_bridge; stop_mock_bitcart; stop_agent' EXIT
 
 # OPAQUE re-registration: an operator flags the existing user for a one-time
 # OPAQUE credential rotation, then the user re-registers transparently within a
