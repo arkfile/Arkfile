@@ -5236,16 +5236,13 @@ run_subscriptions() {
 
     scenario "Subscription checkout returns checkout id"
     user_token=$(user_access_token)
-    checkout_out=$(curl -sk -X POST \
+    checkout_raw=$(curl -sk -w '\n%{http_code}' -X POST \
         -H "Authorization: Bearer $user_token" \
         -H "Content-Type: application/json" \
         -d '{"plan_id":"plan_dev_250gb"}' \
         "$SERVER_URL/api/subscriptions/checkout")
-    checkout_http=$(curl -sk -o /dev/null -w '%{http_code}' -X POST \
-        -H "Authorization: Bearer $user_token" \
-        -H "Content-Type: application/json" \
-        -d '{"plan_id":"plan_dev_250gb"}' \
-        "$SERVER_URL/api/subscriptions/checkout")
+    checkout_http=$(echo "$checkout_raw" | tail -n1)
+    checkout_out=$(echo "$checkout_raw" | sed '$d')
     checkout_id=$(echo "$checkout_out" | jq -r '.data.checkout_id // empty' 2>/dev/null)
     if [ "$checkout_http" = "200" ] && [ -n "$checkout_id" ]; then
         record_test "Subscription checkout returns checkout id" "PASS"

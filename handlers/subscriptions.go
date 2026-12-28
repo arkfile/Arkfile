@@ -104,6 +104,15 @@ func CreateSubscriptionCheckoutHandler(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Paid subscriptions are disabled on this instance")
 	}
 
+	var req subscriptionCheckoutRequest
+	if err := c.Bind(&req); err != nil || strings.TrimSpace(req.PlanID) == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "plan_id is required")
+	}
+	plan, err := models.GetSubscriptionPlan(database.DB, req.PlanID)
+	if err != nil || !plan.IsActive || !plan.IsPublic {
+		return echo.NewHTTPError(http.StatusBadRequest, "Invalid or unavailable plan")
+	}
+
 	active, err := billing.GetActiveSubscription(database.DB, username)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to check subscription state")
@@ -115,29 +124,27 @@ func CreateSubscriptionCheckoutHandler(c echo.Context) error {
 	if err := models.ExpireStalePendingSubscriptionCheckouts(database.DB, username); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to check checkout state")
 	}
-	if pending, err := models.GetPendingSubscriptionCheckout(database.DB, username); err == nil && pending != nil {
-		return echo.NewHTTPError(http.StatusConflict, "You already have a subscription checkout in progress.")
+
+	checkoutID := ""
+	pending, err := models.GetPendingSubscriptionCheckout(database.DB, username)
+	if err == nil && pending != nil {
+		if pending.PlanID != plan.PlanID {
+			return echo.NewHTTPError(http.StatusConflict, "You already have a subscription checkout in progress.")
+		}
+		// Retrying the same plan reuses the pending checkout and mints a fresh start token.
+		checkoutID = pending.CheckoutID
 	} else if err != nil && err != sql.ErrNoRows {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to check checkout state")
-	}
-
-	var req subscriptionCheckoutRequest
-	if err := c.Bind(&req); err != nil || strings.TrimSpace(req.PlanID) == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "plan_id is required")
-	}
-	plan, err := models.GetSubscriptionPlan(database.DB, req.PlanID)
-	if err != nil || !plan.IsActive || !plan.IsPublic {
-		return echo.NewHTTPError(http.StatusBadRequest, "Invalid or unavailable plan")
-	}
-
-	checkoutID := "subchk_" + strings.ReplaceAll(uuid.New().String(), "-", "")
-	if err := models.CreateSubscriptionCheckout(database.DB, &models.SubscriptionCheckout{
-		CheckoutID: checkoutID,
-		Username:   username,
-		PlanID:     plan.PlanID,
-		Status:     "pending",
-	}); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create checkout")
+	} else {
+		checkoutID = "subchk_" + strings.ReplaceAll(uuid.New().String(), "-", "")
+		if err := models.CreateSubscriptionCheckout(database.DB, &models.SubscriptionCheckout{
+			CheckoutID: checkoutID,
+			Username:   username,
+			PlanID:     plan.PlanID,
+			Status:     "pending",
+		}); err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create checkout")
+		}
 	}
 
 	returnURL := cfg.Subscriptions.ReturnURL

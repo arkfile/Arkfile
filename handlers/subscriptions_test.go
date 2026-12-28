@@ -200,6 +200,51 @@ func TestCreateSubscriptionCheckoutHandler_Success(t *testing.T) {
 	assert.Contains(t, data["checkout_url"], "/v1/start?token=")
 }
 
+func TestCreateSubscriptionCheckoutHandler_ResumesPendingSamePlan(t *testing.T) {
+	_, cleanup := withSubscriptionsTestEnv(t)
+	defer cleanup()
+
+	body, _ := json.Marshal(map[string]string{"plan_id": subscriptionsTestPlanID})
+	c1, rec1 := newPaymentsEchoContext(t, http.MethodPost, "/api/subscriptions/checkout", bytes.NewReader(body), paymentsTestUser)
+	require.NoError(t, CreateSubscriptionCheckoutHandler(c1))
+	require.Equal(t, http.StatusOK, rec1.Code)
+	first := parseJSONResponse(t, rec1)
+	firstData, ok := first["data"].(map[string]interface{})
+	require.True(t, ok)
+	firstID, _ := firstData["checkout_id"].(string)
+	require.NotEmpty(t, firstID)
+
+	c2, rec2 := newPaymentsEchoContext(t, http.MethodPost, "/api/subscriptions/checkout", bytes.NewReader(body), paymentsTestUser)
+	require.NoError(t, CreateSubscriptionCheckoutHandler(c2))
+	require.Equal(t, http.StatusOK, rec2.Code)
+	second := parseJSONResponse(t, rec2)
+	secondData, ok := second["data"].(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, firstID, secondData["checkout_id"])
+	assert.Contains(t, secondData["checkout_url"], "/v1/start?token=")
+}
+
+func TestCreateSubscriptionCheckoutHandler_ConflictWhenPendingDifferentPlan(t *testing.T) {
+	db, cleanup := withSubscriptionsTestEnv(t)
+	defer cleanup()
+
+	if _, err := db.Exec(
+		`INSERT INTO subscription_checkouts (checkout_id, username, plan_id, status) VALUES (?, ?, ?, 'pending')`,
+		"subchk_pending_other", paymentsTestUser, "plan_other_500gb",
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	body, _ := json.Marshal(map[string]string{"plan_id": subscriptionsTestPlanID})
+	c, rec := newPaymentsEchoContext(t, http.MethodPost, "/api/subscriptions/checkout", bytes.NewReader(body), paymentsTestUser)
+	err := CreateSubscriptionCheckoutHandler(c)
+	require.Error(t, err)
+	he, ok := err.(*echo.HTTPError)
+	require.True(t, ok)
+	assert.Equal(t, http.StatusConflict, he.Code)
+	_ = rec
+}
+
 func TestCreateUploadSession_SubscribedSkipsPaygCap(t *testing.T) {
 	db, cleanup := withSubscriptionsTestEnv(t)
 	defer cleanup()
