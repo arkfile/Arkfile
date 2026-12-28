@@ -129,8 +129,8 @@ type SnapshotResponse struct {
 }
 
 func SignStartToken(key Key, payload StartTokenPayload) (string, error) {
-	if payload.CheckoutID == "" {
-		return "", errors.New("token missing checkout fields")
+	if err := ValidateCheckoutID(payload.CheckoutID); err != nil {
+		return "", err
 	}
 	if err := ValidatePlanID(payload.PlanID); err != nil {
 		return "", err
@@ -145,8 +145,8 @@ func SignStartToken(key Key, payload StartTokenPayload) (string, error) {
 }
 
 func SignPortalToken(key Key, payload PortalTokenPayload) (string, error) {
-	if payload.SubscriptionRef == "" {
-		return "", errors.New("token missing subscription_ref")
+	if err := ValidateSubscriptionRef(payload.SubscriptionRef); err != nil {
+		return "", err
 	}
 	if err := validateSignedReturnURL(payload.ReturnURL); err != nil {
 		return "", err
@@ -175,8 +175,8 @@ func VerifyStartToken(key Key, token string) (*StartTokenPayload, error) {
 	if err != nil {
 		return nil, err
 	}
-	if payload.CheckoutID == "" {
-		return nil, errors.New("token missing checkout fields")
+	if err := ValidateCheckoutID(payload.CheckoutID); err != nil {
+		return nil, err
 	}
 	if err := ValidatePlanID(payload.PlanID); err != nil {
 		return nil, err
@@ -194,8 +194,8 @@ func VerifyPortalToken(key Key, token string) (*PortalTokenPayload, error) {
 	if err != nil {
 		return nil, err
 	}
-	if payload.SubscriptionRef == "" {
-		return nil, errors.New("token missing subscription_ref")
+	if err := ValidateSubscriptionRef(payload.SubscriptionRef); err != nil {
+		return nil, err
 	}
 	if err := validateSignedReturnURL(payload.ReturnURL); err != nil {
 		return nil, err
@@ -231,21 +231,34 @@ func verifyTokenAt(key Key, token string, dest interface{}, fields []string, now
 		return nil, fmt.Errorf("parse token payload: %w", err)
 	}
 	type timeCarrier struct {
-		Iat int64 `json:"iat"`
-		Exp int64 `json:"exp"`
+		Iat json.Number `json:"iat"`
+		Exp json.Number `json:"exp"`
 	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
 	var carrier timeCarrier
-	if err := json.Unmarshal(body, &carrier); err != nil {
+	if err := dec.Decode(&carrier); err != nil {
 		return nil, err
 	}
-	if err := validateTokenLifetime(carrier.Iat, carrier.Exp); err != nil {
+	if !isCanonicalUnixTimestamp(carrier.Iat.String()) || !isCanonicalUnixTimestamp(carrier.Exp.String()) {
+		return nil, errors.New("token timestamps must be canonical non-negative integers")
+	}
+	iat, err := strconv.ParseInt(carrier.Iat.String(), 10, 64)
+	if err != nil {
+		return nil, errors.New("invalid token iat")
+	}
+	exp, err := strconv.ParseInt(carrier.Exp.String(), 10, 64)
+	if err != nil {
+		return nil, errors.New("invalid token exp")
+	}
+	if err := validateTokenLifetime(iat, exp); err != nil {
 		return nil, err
 	}
 	nowUnix := now.UTC().Unix()
-	if carrier.Iat > nowUnix+int64(SignatureMaxSkew.Seconds()) {
+	if iat > nowUnix+int64(SignatureMaxSkew.Seconds()) {
 		return nil, errors.New("token issued in the future")
 	}
-	if nowUnix > carrier.Exp+int64(SignatureMaxSkew.Seconds()) {
+	if nowUnix > exp+int64(SignatureMaxSkew.Seconds()) {
 		return nil, errors.New("token expired")
 	}
 	return body, nil
@@ -267,6 +280,34 @@ func validateSignedReturnURL(returnURL string) error {
 		return errors.New("return_url is not normalized")
 	}
 	return nil
+}
+
+const MaxIdentifierLength = 160
+
+func ValidateOpaqueID(value, prefix string) error {
+	if !strings.HasPrefix(value, prefix) || len(value) <= len(prefix) || len(value) > MaxIdentifierLength {
+		return fmt.Errorf("invalid %s identifier", prefix)
+	}
+	for i := len(prefix); i < len(value); i++ {
+		c := value[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return fmt.Errorf("invalid %s identifier", prefix)
+		}
+	}
+	return nil
+}
+
+func ValidateCheckoutID(id string) error {
+	return ValidateOpaqueID(id, "subchk_")
+}
+
+func ValidateSubscriptionRef(id string) error {
+	return ValidateOpaqueID(id, "sub_")
+}
+
+func ValidateEventID(id string) error {
+	return ValidateOpaqueID(id, "evt_")
 }
 
 func ValidatePlanID(planID string) error {
@@ -466,8 +507,11 @@ func ParseUTCSecond(value string) (time.Time, error) {
 }
 
 func NormalizeReturnURL(value string) (string, error) {
+	if value == "" || strings.Contains(value, " ") || strings.Contains(value, "#") {
+		return "", errors.New("invalid return_url")
+	}
 	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Opaque != "" || parsed.User != nil || parsed.Fragment != "" || parsed.RawFragment != "" {
 		return "", errors.New("invalid return_url")
 	}
 	scheme := strings.ToLower(parsed.Scheme)
@@ -475,12 +519,13 @@ func NormalizeReturnURL(value string) (string, error) {
 	if hostname == "" {
 		return "", errors.New("invalid return_url host")
 	}
-	isLoopback := hostname == "localhost" || hostname == "127.0.0.1" || hostname == "::1"
+	ip := net.ParseIP(hostname)
+	isLoopback := hostname == "localhost" || hostname == "127.0.0.1" || hostname == "::1" || (ip != nil && ip.IsLoopback())
 	if scheme != "https" && !(scheme == "http" && isLoopback) {
 		return "", errors.New("return_url must use HTTPS except on loopback")
 	}
 	port := parsed.Port()
-	if scheme == "https" && port == "443" {
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
 		port = ""
 	}
 	host := hostname
@@ -527,11 +572,14 @@ func decodeExactObject(body []byte, dest interface{}, fields []string) error {
 		if _, ok := allowed[key]; !ok {
 			return fmt.Errorf("unknown protocol field %q", key)
 		}
-		seen[key] = struct{}{}
 		var raw json.RawMessage
 		if err := decoder.Decode(&raw); err != nil {
 			return fmt.Errorf("invalid protocol field %q", key)
 		}
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return fmt.Errorf("null protocol field %q", key)
+		}
+		seen[key] = struct{}{}
 	}
 	if token, err = decoder.Token(); err != nil || token != json.Delim('}') {
 		return errors.New("invalid protocol object")

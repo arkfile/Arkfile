@@ -195,6 +195,15 @@ func CreateSubscriptionCheckoutTx(tx *sql.Tx, checkout *SubscriptionCheckout) er
 }
 
 func createSubscriptionCheckout(exec subscriptionExecutor, checkout *SubscriptionCheckout) error {
+	if !checkout.CreatedAt.IsZero() {
+		ts := checkout.CreatedAt.UTC().Truncate(time.Second).Format("2006-01-02 15:04:05")
+		_, err := exec.Exec(`
+			INSERT INTO subscription_checkouts (checkout_id, username, plan_id, status, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			checkout.CheckoutID, checkout.Username, checkout.PlanID, checkout.Status, ts, ts,
+		)
+		return err
+	}
 	_, err := exec.Exec(`
 		INSERT INTO subscription_checkouts (checkout_id, username, plan_id, status)
 		VALUES (?, ?, ?, ?)`,

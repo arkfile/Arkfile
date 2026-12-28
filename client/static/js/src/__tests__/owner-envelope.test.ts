@@ -42,7 +42,7 @@ describe('owner FEK envelope v2', () => {
     expect(() => parseOwnerEnvelopeHeader(badProfile)).toThrow();
   });
 
-  test('decrypts the shared account envelope', async () => {
+  test('decrypts the shared account and custom envelopes', async () => {
     const accountKey = await deriveFileEncryptionKey(
       fixture.password_kdf.password,
       fromHex(fixture.public_salt_hex),
@@ -54,5 +54,17 @@ describe('owner FEK envelope v2', () => {
       fixture.file_id,
     );
     expect(toHex(fek)).toBe(fixture.owner_envelope.fek_hex);
-  }, 30000);
+
+    const customKey = await deriveFileEncryptionKey(
+      fixture.password_kdf.password,
+      fromHex(fixture.public_salt_hex),
+      'custom',
+    );
+    const customFek = await decryptFEK(
+      toBase64(fromHex(fixture.owner_envelope.custom_envelope_hex)),
+      customKey,
+      fixture.file_id,
+    );
+    expect(toHex(customFek)).toBe(fixture.owner_envelope.fek_hex);
+  }, 60000);
 });

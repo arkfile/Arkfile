@@ -168,10 +168,13 @@ describe('buildFEKEnvelopeAAD -- determinism and distinction', () => {
     expect(toHex(a)).not.toBe(toHex(b));
   });
 
-  test('matches the shared complete-header fixture', () => {
-    const header = fromHex(fixture.owner_headers.account_hex);
-    expect(toHex(buildFEKEnvelopeAAD(fixture.file_id, header)))
+  test('matches the shared complete-header account and custom fixtures', () => {
+    const accountHeader = fromHex(fixture.owner_headers.account_hex);
+    expect(toHex(buildFEKEnvelopeAAD(fixture.file_id, accountHeader)))
       .toBe(fixture.aad.account_fek_envelope_hex);
+    const customHeader = fromHex(fixture.owner_headers.custom_hex);
+    expect(toHex(buildFEKEnvelopeAAD(fixture.file_id, customHeader)))
+      .toBe(fixture.aad.custom_fek_envelope_hex);
   });
 });
 

@@ -83,10 +83,12 @@ func TestAADSharedFixture(t *testing.T) {
 		OwnerUsername string `json:"owner_username"`
 		OwnerHeaders  struct {
 			AccountHex string `json:"account_hex"`
+			CustomHex  string `json:"custom_hex"`
 		} `json:"owner_headers"`
 		AAD struct {
 			Chunk        string `json:"chunk_zero_of_three_hex"`
 			FEK          string `json:"account_fek_envelope_hex"`
+			CustomFEK    string `json:"custom_fek_envelope_hex"`
 			Filename     string `json:"encrypted_filename_hex"`
 			SHA256       string `json:"encrypted_sha256sum_hex"`
 			PasswordHint string `json:"encrypted_password_hint_hex"`
@@ -96,13 +98,15 @@ func TestAADSharedFixture(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	header, _ := hex.DecodeString(fixture.OwnerHeaders.AccountHex)
+	accountHeader, _ := hex.DecodeString(fixture.OwnerHeaders.AccountHex)
+	customHeader, _ := hex.DecodeString(fixture.OwnerHeaders.CustomHex)
 	cases := map[string]struct {
 		got  []byte
 		want string
 	}{
 		"chunk":         {BuildChunkAAD(fixture.FileID, 0, 3), fixture.AAD.Chunk},
-		"fek":           {BuildFEKEnvelopeAAD(fixture.FileID, header), fixture.AAD.FEK},
+		"fek":           {BuildFEKEnvelopeAAD(fixture.FileID, accountHeader), fixture.AAD.FEK},
+		"custom_fek":    {BuildFEKEnvelopeAAD(fixture.FileID, customHeader), fixture.AAD.CustomFEK},
 		"filename":      {BuildMetadataFieldAAD(fixture.FileID, AADFieldFilename, fixture.OwnerUsername), fixture.AAD.Filename},
 		"sha256":        {BuildMetadataFieldAAD(fixture.FileID, AADFieldSha256, fixture.OwnerUsername), fixture.AAD.SHA256},
 		"password_hint": {BuildMetadataFieldAAD(fixture.FileID, AADFieldPasswordHint, fixture.OwnerUsername), fixture.AAD.PasswordHint},

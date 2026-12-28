@@ -25,7 +25,7 @@ object AesGcm {
 
     fun decryptPrefixed(key: ByteArray, nonceAndCiphertext: ByteArray, aad: ByteArray?): ByteArray {
         val aes = CryptoFloors.chunking.aes
-        require(nonceAndCiphertext.size > aes.overheadBytes) { "ciphertext is too short" }
+        require(nonceAndCiphertext.size >= aes.overheadBytes) { "ciphertext is too short" }
         val nonce = nonceAndCiphertext.copyOfRange(0, aes.nonceSizeBytes)
         val body = nonceAndCiphertext.copyOfRange(aes.nonceSizeBytes, nonceAndCiphertext.size)
         return decrypt(key, nonce, body, aad)

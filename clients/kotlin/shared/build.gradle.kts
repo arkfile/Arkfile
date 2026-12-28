@@ -121,6 +121,7 @@ tasks.register<Test>("jvmSanitizerTest") {
     filter {
         includeTestsMatching("*NativeBoundary*")
         includeTestsMatching("*NativeConstants*")
+        includeTestsMatching("*ConformanceTest*")
     }
     systemProperty("arkfile.repo", repoRoot.absolutePath)
     systemProperty("arkfile.native.path", sanitizeNativeSo.absolutePath)

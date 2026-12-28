@@ -21,20 +21,30 @@ func TestOwnerEnvelopeSharedFixtureDecrypt(t *testing.T) {
 			Password string `json:"password"`
 		} `json:"password_kdf"`
 		OwnerEnvelope struct {
-			FEK      string `json:"fek_hex"`
-			Envelope string `json:"account_envelope_hex"`
+			FEK            string `json:"fek_hex"`
+			Envelope       string `json:"account_envelope_hex"`
+			CustomEnvelope string `json:"custom_envelope_hex"`
 		} `json:"owner_envelope"`
 	}
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	envelope, _ := hex.DecodeString(fixture.OwnerEnvelope.Envelope)
-	fek, keyType, err := DecryptFEK(envelope, []byte(fixture.PasswordKDF.Password), fixture.FileID)
+	accountEnvelope, _ := hex.DecodeString(fixture.OwnerEnvelope.Envelope)
+	fek, keyType, err := DecryptFEK(accountEnvelope, []byte(fixture.PasswordKDF.Password), fixture.FileID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if keyType != AccountKDFContext || hex.EncodeToString(fek) != fixture.OwnerEnvelope.FEK {
-		t.Fatal("owner envelope does not match shared fixture")
+		t.Fatal("account owner envelope does not match shared fixture")
+	}
+
+	customEnvelope, _ := hex.DecodeString(fixture.OwnerEnvelope.CustomEnvelope)
+	customFEK, customKeyType, err := DecryptFEK(customEnvelope, []byte(fixture.PasswordKDF.Password), fixture.FileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if customKeyType != CustomKDFContext || hex.EncodeToString(customFEK) != fixture.OwnerEnvelope.FEK {
+		t.Fatal("custom owner envelope does not match shared fixture")
 	}
 }
 

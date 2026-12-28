@@ -6,9 +6,10 @@
 #   bash scripts/testing/kotlin-live-interop.sh
 #
 # Creates a dedicated user, registers and logs in through the Kotlin shared
-# client, then round-trips files, shares, and .arkbackup bundles with
-# arkfile-client. Also checks that the live config endpoints match the repo
-# crypto parameter files. Writes only under /tmp/arkfile-kotlin-interop.
+# client, then round-trips account, custom, and multi-chunk files, encrypted
+# tags, shares (in both directions), and .arkbackup bundles with arkfile-client.
+# Writes only under /tmp/arkfile-kotlin-interop and exports privacy canaries to
+# /tmp/arkfile-kotlin-interop/canaries.tsv for online-integrity-test.sh.
 
 set -uo pipefail
 
@@ -32,8 +33,10 @@ USERNAME="kotlinlive-${RUN_ID}"
 ACCOUNT_PASSWORD="KotlinLive-${RUN_ID}-Password!"
 CUSTOM_PASSWORD="KotlinCustom-${RUN_ID}-Password!"
 SHARE_PASSWORD="KotlinShare-${RUN_ID}-Password!"
+CLI_CUSTOM_HINT="cli-custom-hint-${RUN_ID}"
 TESTS_RUN=0
 TESTS_PASSED=0
+USER_CLEANED=false
 
 log_info() { printf '[INFO] %s\n' "$1"; }
 log_ok() { printf '[OK] %s\n' "$1"; }
@@ -52,9 +55,22 @@ record() {
 }
 
 cleanup() {
+    if [ "$USER_CLEANED" = true ]; then
+        return 0
+    fi
     if [ -x "$ADMIN" ] && [ -f "$TEST_ROOT/home/.arkfile-admin-session.json" ]; then
         HOME="$TEST_ROOT/home" "$ADMIN" --server-url "$SERVER_URL" --tls-insecure \
             delete-user --username "$USERNAME" --confirm >/dev/null 2>&1 || true
+        local admin_token
+        admin_token="$(jq -r '.access_token // empty' "$TEST_ROOT/home/.arkfile-admin-session.json" 2>/dev/null)"
+        if [ -n "$admin_token" ]; then
+            curl -skf -X POST \
+                -H "Authorization: Bearer $admin_token" \
+                -H "Content-Type: application/json" \
+                -d "{\"username\":\"$USERNAME\",\"confirm\":true}" \
+                "$SERVER_URL/api/admin/dev-test/users/cleanup" >/dev/null 2>&1 || true
+        fi
+        USER_CLEANED=true
     fi
 }
 
@@ -170,6 +186,28 @@ cli_login() {
         --cache-key >/dev/null
 }
 
+write_canaries() {
+    local totp_secret account_name custom_name custom_hint
+    totp_secret="$(jq -r '.totp_secret // empty' "$TEST_ROOT/kotlin-state.json" 2>/dev/null)"
+    account_name="$(jq -r '.account_filename // empty' "$TEST_ROOT/kotlin-state.json" 2>/dev/null)"
+    custom_name="$(jq -r '.custom_filename // empty' "$TEST_ROOT/kotlin-state.json" 2>/dev/null)"
+    custom_hint="$(jq -r '.custom_hint // empty' "$TEST_ROOT/kotlin-state.json" 2>/dev/null)"
+    {
+        printf 'kotlin_account_password\t%s\n' "$ACCOUNT_PASSWORD"
+        printf 'kotlin_custom_password\t%s\n' "$CUSTOM_PASSWORD"
+        printf 'kotlin_share_password\t%s\n' "$SHARE_PASSWORD"
+        printf 'kotlin_plaintext_account\t%s\n' "kotlin-account-payload-${USERNAME}"
+        printf 'kotlin_plaintext_custom\t%s\n' "kotlin-custom-payload-${USERNAME}"
+        printf 'kotlin_plaintext_multi\t%s\n' "kotlin-multi-payload-${USERNAME}"
+        printf 'kotlin_filename_account\t%s\n' "$account_name"
+        printf 'kotlin_filename_custom\t%s\n' "$custom_name"
+        printf 'kotlin_custom_hint\t%s\n' "$custom_hint"
+        printf 'kotlin_cli_custom_hint\t%s\n' "$CLI_CUSTOM_HINT"
+        printf 'kotlin_totp_secret\t%s\n' "$totp_secret"
+    } >"$TEST_ROOT/canaries.tsv"
+    chmod 600 "$TEST_ROOT/canaries.tsv"
+}
+
 main() {
     preflight || exit 1
 
@@ -181,15 +219,17 @@ main() {
     fi
 
     if run_kotlin_phase setup; then
-        record "Kotlin OPAQUE register, TOTP setup, upload, share, and export" "PASS"
+        record "Kotlin OPAQUE register, TOTP, account/custom/multi-chunk upload, tags, cancel, share, export" "PASS"
     else
-        record "Kotlin OPAQUE register, TOTP setup, upload, share, and export" "FAIL"
+        record "Kotlin OPAQUE register, TOTP, account/custom/multi-chunk upload, tags, cancel, share, export" "FAIL"
         exit 1
     fi
+    write_canaries
 
-    local account_id custom_id share_url share_id kotlin_bundle
+    local account_id custom_id multi_id share_url share_id kotlin_bundle
     account_id="$(jq -r '.account_file_id' "$TEST_ROOT/kotlin-state.json")"
     custom_id="$(jq -r '.custom_file_id' "$TEST_ROOT/kotlin-state.json")"
+    multi_id="$(jq -r '.multi_file_id' "$TEST_ROOT/kotlin-state.json")"
     share_url="$(jq -r '.share_url' "$TEST_ROOT/kotlin-state.json")"
     share_id="${share_url##*/}"
     kotlin_bundle="$(jq -r '.kotlin_bundle' "$TEST_ROOT/kotlin-state.json")"
@@ -199,11 +239,24 @@ main() {
             --file-id "$account_id" --output "$TEST_ROOT/cli/kotlin-account.bin" >/dev/null &&
         printf '%s\n' "$CUSTOM_PASSWORD" | "$CLIENT" --server-url "$SERVER_URL" --tls-insecure download \
             --file-id "$custom_id" --password-stdin --output "$TEST_ROOT/cli/kotlin-custom.bin" >/dev/null &&
+        "$CLIENT" --server-url "$SERVER_URL" --tls-insecure download \
+            --file-id "$multi_id" --output "$TEST_ROOT/cli/kotlin-multi.bin" >/dev/null &&
         [ "$(sha256sum "$TEST_ROOT/cli/kotlin-account.bin" | awk '{print $1}')" = "$(jq -r '.account_sha256' "$TEST_ROOT/kotlin-state.json")" ] &&
-        [ "$(sha256sum "$TEST_ROOT/cli/kotlin-custom.bin" | awk '{print $1}')" = "$(jq -r '.custom_sha256' "$TEST_ROOT/kotlin-state.json")" ]; then
-        record "arkfile-client downloads Kotlin account and custom files" "PASS"
+        [ "$(sha256sum "$TEST_ROOT/cli/kotlin-custom.bin" | awk '{print $1}')" = "$(jq -r '.custom_sha256' "$TEST_ROOT/kotlin-state.json")" ] &&
+        [ "$(sha256sum "$TEST_ROOT/cli/kotlin-multi.bin" | awk '{print $1}')" = "$(jq -r '.multi_sha256' "$TEST_ROOT/kotlin-state.json")" ]; then
+        record "arkfile-client downloads Kotlin account, custom, and 18 MiB multi-chunk files" "PASS"
     else
-        record "arkfile-client downloads Kotlin account and custom files" "FAIL"
+        record "arkfile-client downloads Kotlin account, custom, and 18 MiB multi-chunk files" "FAIL"
+        exit 1
+    fi
+
+    local tagged_json
+    if tagged_json="$("$CLIENT" --server-url "$SERVER_URL" --tls-insecure list-files --json --tags 'kotlin,interop,updated' 2>/dev/null)" &&
+        printf '%s\n' "$tagged_json" | jq -e --arg id "$account_id" 'any(.[]; .file_id == $id and (.tags | index("updated") != null))' >/dev/null 2>&1; then
+        record "arkfile-client decrypts and filters Kotlin-updated encrypted tags" "PASS"
+    else
+        log_error "CLI tag listing output: $tagged_json"
+        record "arkfile-client decrypts and filters Kotlin-updated encrypted tags" "FAIL"
         exit 1
     fi
 
@@ -228,39 +281,77 @@ main() {
     fi
 
     printf 'cli-account-payload-%s\n' "$USERNAME" >"$TEST_ROOT/cli/cli-account.bin"
+    printf 'cli-custom-payload-%s\n' "$USERNAME" >"$TEST_ROOT/cli/cli-custom.bin"
     local cli_upload cli_file_id cli_sha cli_bundle
+    local cli_custom_upload cli_custom_file_id cli_custom_sha cli_custom_bundle
+    local cli_share_out cli_share_id cli_share_url
+
     if ! cli_upload="$("$CLIENT" --server-url "$SERVER_URL" --tls-insecure upload \
-        --file "$TEST_ROOT/cli/cli-account.bin" --password-type account 2>&1)"; then
-        log_error "CLI upload failed: $cli_upload"
-        record "arkfile-client uploads a file for Kotlin download" "FAIL"
+        --file "$TEST_ROOT/cli/cli-account.bin" --password-type account --tags 'cli,from-go' 2>&1)"; then
+        log_error "CLI account upload failed: $cli_upload"
+        record "arkfile-client uploads account/custom files, tags, share, and bundles for Kotlin" "FAIL"
         exit 1
     fi
     cli_file_id="$(printf '%s\n' "$cli_upload" | grep -o 'file_id=[^ )]*' | head -n1 | cut -d= -f2)"
     cli_sha="$(sha256sum "$TEST_ROOT/cli/cli-account.bin" | awk '{print $1}')"
-    if [ -z "$cli_file_id" ]; then
-        record "arkfile-client uploads a file for Kotlin download" "FAIL"
+
+    if ! cli_custom_upload="$(printf '%s\n' "$CUSTOM_PASSWORD" | "$CLIENT" --server-url "$SERVER_URL" --tls-insecure upload \
+        --password-stdin --file "$TEST_ROOT/cli/cli-custom.bin" --password-type custom --hint "$CLI_CUSTOM_HINT" 2>&1)"; then
+        log_error "CLI custom upload failed: $cli_custom_upload"
+        record "arkfile-client uploads account/custom files, tags, share, and bundles for Kotlin" "FAIL"
+        exit 1
+    fi
+    cli_custom_file_id="$(printf '%s\n' "$cli_custom_upload" | grep -o 'file_id=[^ )]*' | head -n1 | cut -d= -f2)"
+    cli_custom_sha="$(sha256sum "$TEST_ROOT/cli/cli-custom.bin" | awk '{print $1}')"
+
+    if ! cli_share_out="$(printf '%s\n' "$SHARE_PASSWORD" | "$CLIENT" --server-url "$SERVER_URL" --tls-insecure \
+        share create --password-stdin --file-id "$cli_file_id" --expires 0 2>&1)"; then
+        log_error "CLI share create failed: $cli_share_out"
+        record "arkfile-client uploads account/custom files, tags, share, and bundles for Kotlin" "FAIL"
+        exit 1
+    fi
+    cli_share_id="$(printf '%s\n' "$cli_share_out" | awk '/Share ID:/ {print $3; exit}')"
+    cli_share_url="${SERVER_URL}/shared/${cli_share_id}"
+
+    if [ -z "$cli_file_id" ] || [ -z "$cli_custom_file_id" ] || [ -z "$cli_share_id" ]; then
+        record "arkfile-client uploads account/custom files, tags, share, and bundles for Kotlin" "FAIL"
         exit 1
     fi
     if ! "$CLIENT" --server-url "$SERVER_URL" --tls-insecure export \
-        --file-id "$cli_file_id" --output "$TEST_ROOT/cli/cli-account.bin.arkbackup" >/dev/null; then
-        record "arkfile-client exports a bundle for Kotlin decrypt" "FAIL"
+        --file-id "$cli_file_id" --output "$TEST_ROOT/cli/cli-account.bin.arkbackup" >/dev/null ||
+        ! "$CLIENT" --server-url "$SERVER_URL" --tls-insecure export \
+        --file-id "$cli_custom_file_id" --output "$TEST_ROOT/cli/cli-custom.bin.arkbackup" >/dev/null; then
+        record "arkfile-client uploads account/custom files, tags, share, and bundles for Kotlin" "FAIL"
         exit 1
     fi
     cli_bundle="$TEST_ROOT/cli/cli-account.bin.arkbackup"
-    jq -n --arg id "$cli_file_id" --arg sha "$cli_sha" --arg bundle "$cli_bundle" \
-        '{cli_file_id:$id, cli_sha256:$sha, cli_bundle:$bundle}' >"$TEST_ROOT/cli-state.json"
-    record "arkfile-client uploads a file for Kotlin download" "PASS"
+    cli_custom_bundle="$TEST_ROOT/cli/cli-custom.bin.arkbackup"
+    jq -n \
+        --arg id "$cli_file_id" \
+        --arg sha "$cli_sha" \
+        --arg bundle "$cli_bundle" \
+        --arg cid "$cli_custom_file_id" \
+        --arg csha "$cli_custom_sha" \
+        --arg chint "$CLI_CUSTOM_HINT" \
+        --arg cbundle "$cli_custom_bundle" \
+        --arg surl "$cli_share_url" \
+        '{cli_file_id:$id, cli_sha256:$sha, cli_bundle:$bundle, cli_custom_file_id:$cid, cli_custom_sha256:$csha, cli_custom_hint:$chint, cli_custom_bundle:$cbundle, cli_share_url:$surl}' \
+        >"$TEST_ROOT/cli-state.json"
+    record "arkfile-client uploads account/custom files, tags, share, and bundles for Kotlin" "PASS"
 
     wait_for_fresh_totp_window
     if run_kotlin_phase download-cli; then
-        record "Kotlin downloads the CLI file and decrypts the CLI bundle" "PASS"
+        record "Kotlin receives CLI share, reads CLI tags/hint, downloads account/custom files, and decrypts bundles" "PASS"
     else
-        record "Kotlin downloads the CLI file and decrypts the CLI bundle" "FAIL"
+        record "Kotlin receives CLI share, reads CLI tags/hint, downloads account/custom files, and decrypts bundles" "FAIL"
         exit 1
     fi
 
-    admin_login || true
-    cleanup
+    if admin_login; then
+        cleanup
+    else
+        log_error "Admin login failed during cleanup of $USERNAME"
+    fi
 
     printf '\n[STATS] Kotlin live interop results\n'
     printf 'Tests run:    %d\n' "$TESTS_RUN"

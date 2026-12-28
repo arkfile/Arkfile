@@ -23,6 +23,8 @@ MAX_RSS_KB="${ARKFILE_CLI_MAX_RSS_KB:-262144}"
 MAX_RSS_GROWTH_KB="${ARKFILE_CLI_MAX_RSS_GROWTH_KB:-98304}"
 SKIP_RESOURCES="${ARKFILE_INTEGRITY_SKIP_RESOURCES:-false}"
 SKIP_RACES="${ARKFILE_INTEGRITY_SKIP_RACES:-false}"
+SKIP_KOTLIN="${ARKFILE_INTEGRITY_SKIP_KOTLIN:-false}"
+SUBSCRIPTION_BRIDGE_REPO="${SUBSCRIPTION_BRIDGE_REPO:-$PROJECT_ROOT/../SubscriptionBridge}"
 
 RUN_ID="$(date -u +%Y%m%d%H%M%S)-$$"
 INTEGRITY_USERNAME="integrity-${RUN_ID}"
@@ -901,27 +903,53 @@ start_mock_subscription_bridge() {
     local mock_bin="$TEST_ROOT/subscription-bridge-mock"
     local mock_log="$TEST_ROOT/subscription-bridge-mock.log"
     local e2e_mock="/tmp/arkfile-e2e-test-data/subscription-bridge-mock"
+    local using_real_bridge=false
 
     if curl -s --connect-timeout 1 http://127.0.0.1:8787/health >/dev/null 2>&1; then
         log_error "Port 8787 is already in use; stop the leftover mock bridge first"
         return 1
     fi
 
-    if ! build_go_helper "$mock_bin" "$PROJECT_ROOT/scripts/testing/subscription-bridge-mock.go"; then
-        if [ -x "$e2e_mock" ]; then
-            log_info "Reusing the mock Subscription Bridge binary built by e2e-test.sh"
-            cp "$e2e_mock" "$mock_bin" || return 1
+    if [ -d "$SUBSCRIPTION_BRIDGE_REPO/cmd/mock-bridge" ]; then
+        local go_bin
+        go_bin="$(find_go_binary || true)"
+        if [ -n "$go_bin" ] && prepare_go_build_env && (
+            cd "$SUBSCRIPTION_BRIDGE_REPO" || exit 1
+            "$go_bin" build -o "$mock_bin" ./cmd/mock-bridge
+        ); then
+            using_real_bridge=true
+            log_info "Built real SubscriptionBridge cmd/mock-bridge from $SUBSCRIPTION_BRIDGE_REPO"
         else
-            log_error "Could not build mock Subscription Bridge"
-            return 1
+            log_info "Could not build real SubscriptionBridge cmd/mock-bridge; falling back to local mock"
+        fi
+    fi
+
+    if [ "$using_real_bridge" != true ]; then
+        if ! build_go_helper "$mock_bin" "$PROJECT_ROOT/scripts/testing/subscription-bridge-mock.go"; then
+            if [ -x "$e2e_mock" ]; then
+                log_info "Reusing the mock Subscription Bridge binary built by e2e-test.sh"
+                cp "$e2e_mock" "$mock_bin" || return 1
+            else
+                log_error "Could not build mock Subscription Bridge"
+                return 1
+            fi
         fi
     fi
     chmod 700 "$mock_bin"
 
     : >"$mock_log"
-    SUBSCRIPTION_BRIDGE_PAIRING_ROOT="$pairing_root" \
-        ARKFILE_WEBHOOK_URL="${SERVER_URL}/api/webhooks/subscription-bridge" \
-        "$mock_bin" >>"$mock_log" 2>&1 &
+    if [ "$using_real_bridge" = true ]; then
+        BRIDGE_CONSUMER_PAIRING_ROOT="$pairing_root" \
+            CONSUMER_WEBHOOK_URL="${SERVER_URL}/api/webhooks/subscription-bridge" \
+            BRIDGE_MOCK_PLANS="plan_dev_250gb,plan_500gb" \
+            BRIDGE_MOCK_INSECURE_WEBHOOK_TLS="true" \
+            BRIDGE_LISTEN="127.0.0.1:8787" \
+            "$mock_bin" >>"$mock_log" 2>&1 &
+    else
+        SUBSCRIPTION_BRIDGE_PAIRING_ROOT="$pairing_root" \
+            ARKFILE_WEBHOOK_URL="${SERVER_URL}/api/webhooks/subscription-bridge" \
+            "$mock_bin" >>"$mock_log" 2>&1 &
+    fi
     MOCK_BRIDGE_PID=$!
 
     local attempt
@@ -1046,12 +1074,66 @@ run_subscription_protocol() {
         return 1
     fi
 
+    # Retry checkout for the same plan across a wall-clock second boundary; Arkfile
+    # must reuse the exact same checkout_id and signed start token so SubscriptionBridge
+    # sees an identical RequestFingerprint and resumes instead of returning HTTP 409.
+    sleep 1.2
+    local retry_raw retry_http retry_body retry_id retry_url retry_start_http
+    retry_raw="$(curl -sk -w '\n%{http_code}' -X POST \
+        -H "Authorization: Bearer $user_token" \
+        -H "Content-Type: application/json" \
+        -d '{"plan_id":"plan_dev_250gb"}' \
+        "$SERVER_URL/api/subscriptions/checkout")"
+    retry_http="$(printf '%s\n' "$retry_raw" | tail -n1)"
+    retry_body="$(printf '%s\n' "$retry_raw" | sed '$d')"
+    retry_id="$(printf '%s\n' "$retry_body" | jq -r '.data.checkout_id // empty')"
+    retry_url="$(printf '%s\n' "$retry_body" | jq -r '.data.checkout_url // empty')"
+    if [ "$retry_http" != "200" ] || [ "$retry_id" != "$checkout_id" ] || [ "$retry_url" != "$checkout_url" ]; then
+        log_error "Same-plan checkout retry changed checkout_id or start token fingerprint (http=$retry_http)"
+        return 1
+    fi
+    retry_start_http="$(curl -s -o /dev/null -w '%{http_code}' "$retry_url")"
+    if [ "$retry_start_http" != "302" ]; then
+        log_error "Bridge rejected retried same-plan checkout start token (http=$retry_start_http)"
+        return 1
+    fi
+
     activate_out="$(curl -s -X POST "http://127.0.0.1:8787/v1/mock/activate" \
         -H "Content-Type: application/json" \
         -d "{\"checkout_id\":\"$checkout_id\"}")"
     subscription_ref="$(printf '%s\n' "$activate_out" | jq -r '.subscription_ref // empty')"
     if [ -z "$subscription_ref" ] || ! printf '%s\n' "$activate_out" | jq -e '.status == "delivered"' >/dev/null 2>&1; then
         log_error "Mock bridge activate failed: $activate_out"
+        return 1
+    fi
+
+    # Verify /api/subscriptions/portal issues a valid, username-free signed portal token
+    # accepted by the bridge /v1/portal endpoint.
+    local portal_raw portal_http portal_body portal_url portal_token portal_start_http
+    portal_raw="$(curl -sk -w '\n%{http_code}' -X POST \
+        -H "Authorization: Bearer $user_token" \
+        -H "Content-Type: application/json" \
+        -d '{}' \
+        "$SERVER_URL/api/subscriptions/portal")"
+    portal_http="$(printf '%s\n' "$portal_raw" | tail -n1)"
+    portal_body="$(printf '%s\n' "$portal_raw" | sed '$d')"
+    portal_url="$(printf '%s\n' "$portal_body" | jq -r '.data.portal_url // empty')"
+    if [ "$portal_http" != "200" ] || [ -z "$portal_url" ]; then
+        log_error "Portal endpoint did not return a signed bridge URL (http=$portal_http): $portal_body"
+        return 1
+    fi
+    if ! portal_token="$("$PROTOCOL_CHECK" verify-portal \
+        --pairing-root "$pairing_root" \
+        --portal-url "$portal_url" \
+        --subscription-ref "$subscription_ref" \
+        --forbid-username "$INTEGRITY_USERNAME")"; then
+        log_error "Portal token failed protocol verification"
+        return 1
+    fi
+    printf 'bridge_portal_token\t%s\n' "$portal_token" >>"$CANARY_FILE"
+    portal_start_http="$(curl -s -o /dev/null -w '%{http_code}' "$portal_url")"
+    if [ "$portal_start_http" != "302" ]; then
+        log_error "Bridge rejected signed portal token (http=$portal_start_http)"
         return 1
     fi
 
@@ -1163,6 +1245,28 @@ finalize_integrity_state() {
     verify_preserved_e2e_state
 }
 
+run_kotlin_canary_interop() {
+    if [ -z "${SUDO_USER:-}" ] || [ "${SUDO_USER}" = "root" ]; then
+        log_info "Skipping Kotlin canary interop (SUDO_USER is unavailable)"
+        return 0
+    fi
+    if [ ! -x /tmp/arkfile-kotlin-build/jdk-21/bin/java ] && ! su -s /bin/bash "$SUDO_USER" -c 'java -version 2>&1 | grep -Eq "version \"21"' >/dev/null 2>&1; then
+        log_info "Skipping Kotlin canary interop (JDK 21 not installed)"
+        return 0
+    fi
+    if ! runuser -u "$SUDO_USER" -- env SERVER_URL="$SERVER_URL" bash "$PROJECT_ROOT/scripts/testing/kotlin-live-interop.sh"; then
+        log_error "Kotlin live interop failed inside online integrity run"
+        return 1
+    fi
+    if [ -s /tmp/arkfile-kotlin-interop/canaries.tsv ]; then
+        cat /tmp/arkfile-kotlin-interop/canaries.tsv >>"$CANARY_FILE"
+        log_ok "Imported Kotlin privacy canaries for server delta inspection"
+    else
+        log_error "Kotlin live interop did not produce /tmp/arkfile-kotlin-interop/canaries.tsv"
+        return 1
+    fi
+}
+
 main() {
     preflight || exit 1
     admin_login || exit 1
@@ -1170,6 +1274,11 @@ main() {
     capture_baseline || exit 1
 
     record_group canary-flows run_canary_flows || exit 1
+    if [ "$SKIP_KOTLIN" != true ]; then
+        record_group kotlin-canary-interop run_kotlin_canary_interop || exit 1
+    else
+        log_info "Kotlin canary interop skipped by explicit environment setting"
+    fi
     record_group subscription-protocol run_subscription_protocol || exit 1
     if [ "$SKIP_RESOURCES" != true ]; then
         record_group streaming-memory run_resource_measurements || exit 1

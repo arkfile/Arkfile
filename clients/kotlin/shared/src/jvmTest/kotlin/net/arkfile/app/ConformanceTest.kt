@@ -40,7 +40,7 @@ class ConformanceTest {
     @Test
     fun fixtureBytesStayPinned() {
         assertEquals(
-            "2de09f87c1f1f24fc0fffa256be709c0a09c2243728d2dc6d9e7eb663e0d2c1e",
+            "ac975c0f4b8b90eb0a9c294b6709a568868a08c6f099a18d61ed5246cd2fea1e",
             sha256Hex(repo.resolve("crypto/testdata/crypto-conformance-v2.json").readBytes()),
         )
         assertEquals(
@@ -101,6 +101,7 @@ class ConformanceTest {
         assertEquals(root.jsonObject("owner_headers").primitive("account_hex"), ownerEnvelopeHeader("account", salt).toHex())
         assertEquals(root.jsonObject("owner_headers").primitive("custom_hex"), ownerEnvelopeHeader("custom", salt).toHex())
         assertEquals(aad.primitive("account_fek_envelope_hex"), buildFekEnvelopeAad(fileId, accountHeader).toHex())
+        assertEquals(aad.primitive("custom_fek_envelope_hex"), buildFekEnvelopeAad(fileId, customHeader).toHex())
         assertEquals(aad.primitive("encrypted_filename_hex"), buildMetadataFieldAad(fileId, AAD_FIELD_FILENAME, owner).toHex())
         assertEquals(aad.primitive("encrypted_sha256sum_hex"), buildMetadataFieldAad(fileId, AAD_FIELD_SHA256, owner).toHex())
         assertEquals(aad.primitive("encrypted_password_hint_hex"), buildMetadataFieldAad(fileId, AAD_FIELD_PASSWORD_HINT, owner).toHex())
@@ -124,6 +125,23 @@ class ConformanceTest {
         val envelope = root.jsonObject("owner_envelope")
         val fek = decryptOwnerFek(account, hexToBytes(envelope.primitive("account_envelope_hex")), fileId)
         assertEquals(envelope.primitive("fek_hex"), fek.toHex())
+        val customFek = decryptOwnerFek(custom, hexToBytes(envelope.primitive("custom_envelope_hex")), fileId)
+        assertEquals(envelope.primitive("fek_hex"), customFek.toHex())
+
+        val chunk = root.jsonObject("file_chunk")
+        val chunkIndex = chunk.primitive("chunk_index").toLong()
+        val totalChunks = chunk.primitive("total_chunks").toLong()
+        val chunkAad = buildChunkAad(fileId, chunkIndex, totalChunks)
+        assertEquals(chunk.primitive("aad_hex"), chunkAad.toHex())
+        val chunkEncrypted = hexToBytes(chunk.primitive("encrypted_chunk_hex"))
+        val chunkPlain = AesGcm.decryptPrefixed(fek, chunkEncrypted, chunkAad)
+        assertEquals(chunk.primitive("plaintext_hex"), chunkPlain.toHex())
+        assertFails { AesGcm.decryptPrefixed(fek, chunkEncrypted, buildChunkAad(fileId, chunkIndex + 1, totalChunks)) }
+        assertFails { AesGcm.decryptPrefixed(fek, chunkEncrypted, buildChunkAad(fileId, chunkIndex, totalChunks - 1)) }
+
+        // Empty plaintext AES-GCM round-trip must succeed through decryptPrefixed (overheadBytes exact boundary).
+        val emptySealed = AesGcm.encryptPrefixed(fek, ByteArray(0), chunkAad)
+        assertEquals(0, AesGcm.decryptPrefixed(fek, emptySealed, chunkAad).size)
 
         val wrappedAccount = base64ToBytes(wrapFek(fek, account, salt, "account", fileId))
         assertEquals(fek.toHex(), decryptOwnerFek(account, wrappedAccount, fileId).toHex())
@@ -136,6 +154,7 @@ class ConformanceTest {
         account.fill(0)
         custom.fill(0)
         fek.fill(0)
+        customFek.fill(0)
 
         val share = root.jsonObject("share_envelope")
         val sharePassword = share.primitive("password").utf8()

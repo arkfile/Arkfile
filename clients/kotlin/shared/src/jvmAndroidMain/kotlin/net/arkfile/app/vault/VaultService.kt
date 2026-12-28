@@ -43,6 +43,8 @@ import net.arkfile.app.crypto.AAD_FIELD_FILENAME
 import net.arkfile.app.crypto.AAD_FIELD_PASSWORD_HINT
 import net.arkfile.app.crypto.AAD_FIELD_SHA256
 import net.arkfile.app.crypto.AAD_FIELD_TAGS
+import net.arkfile.app.crypto.applyServerCrypto
+import net.arkfile.app.crypto.canonicalizeTags
 import net.arkfile.app.crypto.parseAndCanonicalizeTags
 import net.arkfile.app.crypto.serializeTags
 import net.arkfile.app.crypto.AesGcm
@@ -150,10 +152,11 @@ class VaultService(
                 } else {
                     null
                 }
-                val tagPair = if (tags.isEmpty()) {
+                val canonicalTags = canonicalizeTags(tags)
+                val tagPair = if (canonicalTags.isEmpty()) {
                     null
                 } else {
-                    encryptMetadataField(serializeTags(tags), accountKey, fileId, AAD_FIELD_TAGS, username)
+                    encryptMetadataField(serializeTags(canonicalTags), accountKey, fileId, AAD_FIELD_TAGS, username)
                 }
                 val envelope = wrapFek(fek, kek, salt, passwordType, fileId)
                 val body = buildJsonObject {
@@ -554,6 +557,12 @@ class VaultService(
             throw HostMismatch(parsed.host ?: "another server")
         }
         onStatus("Reading the share...")
+        try {
+            val argon = http.get("/api/config/argon2").toString()
+            applyServerCrypto(argon, null, null, null)
+        } catch (_: Exception) {
+            // Keep the compiled floor or last known server policy when offline/unreachable.
+        }
         val envelope = try {
             http.get("/api/public/shares/${parsed.id}/envelope")
         } catch (err: ApiException) {

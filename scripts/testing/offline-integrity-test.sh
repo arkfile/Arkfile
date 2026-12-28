@@ -158,6 +158,14 @@ run_group() {
 run_conformance() {
     go test ./crypto -run '^(TestBuildChunkAAD_CrossLanguageVector|TestAADSharedFixture|TestPasswordKDFConformance|TestAESGCMSharedFixture|TestOwnerEnvelopeSharedFixtureDecrypt|TestShareEnvelopeSharedFixture(Decrypt|RejectsTampering)|TestArgon2ConformanceFixture|TestMetadataFieldSharedFixture|TestCryptoFixtureBytesPinned)$' -count=1 || return 1
     go test ./subbridge -count=1 || return 1
+    local bridge_fixture="${SUBSCRIPTION_BRIDGE_REPO:-$PROJECT_ROOT/../SubscriptionBridge}/fixtures/protocol-v1.json"
+    if [ -f "$bridge_fixture" ]; then
+        if ! cmp -s "$PROJECT_ROOT/subbridge/testdata/protocol-v1.json" "$bridge_fixture"; then
+            log_error "subbridge/testdata/protocol-v1.json drifted from $bridge_fixture"
+            return 1
+        fi
+        log_info "Verified byte-identical protocol-v1.json against $bridge_fixture"
+    fi
     go test ./billing -run '^TestValidBridgeIdentifierBoundaries$' -count=1 || return 1
     (
         cd client/static/js || exit 1
@@ -211,10 +219,10 @@ run_short_fuzzing() {
 
 run_state_invariants() {
     go test ./handlers \
-        -run '^(TestClaimUploadCompletionIsSingleWinner|TestReleaseUploadCompletionClaimOnlyReopensCompletingState|TestDownloadShareChunk_AtomicDoubleSpendBlocked|TestDownloadShareChunk_AtomicConditionalFailure)$' \
+        -run '^(TestClaimUploadCompletionIsSingleWinner|TestReleaseUploadCompletionClaimOnlyReopensCompletingState|TestDownloadShareChunk_AtomicDoubleSpendBlocked|TestDownloadShareChunk_AtomicConditionalFailure|TestSubscriptionBridgeWebhookHandler|TestCreateSubscriptionCheckoutHandler|TestCreateInvoiceHandler_ConflictWhenSubscribed|TestListSubscriptionPlansHandler)' \
         -count=1 || return 1
     go test ./billing \
-        -run '^(TestValidateSubscriptionBridgePayloadRejectsMalformedWireValues|TestProcessSubscriptionBridgeCallback_ActivatedCreatesSubscription|TestProcessSubscriptionBridgeCallback_Idempotent|TestProcessSubscriptionBridgeCallback_IgnoresOutOfOrderAndFindsExpiredRow|TestProcessSubscriptionBridgeCallback_CanceledAndExpired|TestProcessSubscriptionBridgeCallback_StoresExactRawBodyHash)$' \
+        -run '^(TestValidateSubscriptionBridgePayloadRejectsMalformedWireValues|TestProcessSubscriptionBridgeCallback_(ActivatedCreatesSubscription|Idempotent|RejectsCheckoutMismatch|PastDueSetsTimestamp|IgnoresOutOfOrderAndFindsExpiredRow|RenewedClearsPastDue|CanceledAndExpired|StoresExactRawBodyHash)|TestProcessSubscriptionBridgeSnapshot_LifecycleAndReplay)$' \
         -count=1 || return 1
     go test ./logging -run '^TestSecurityEventSensitiveDataExclusion$' -count=1
 }

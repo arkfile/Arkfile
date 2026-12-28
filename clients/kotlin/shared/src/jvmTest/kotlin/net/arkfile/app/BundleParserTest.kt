@@ -90,10 +90,43 @@ class BundleParserTest {
         val saved = runBlocking {
             decryptBackup(goBundle, outDir, account, null) { }
         }
-        account.fill(0)
         assertEquals("arkfile-go-bundle-interop", saved.readText())
+
+        val goCustom = File(dir, "go-custom-multi.arkbackup")
+        assertTrue(goCustom.isFile)
+        val customOutDir = File(dir, "kotlin-from-go-custom").apply { mkdirs() }
+        val customPass = INTEROP_CUSTOM_PASSWORD.utf8()
+        val savedCustom = runBlocking {
+            decryptBackup(goCustom, customOutDir, account, customPass) { }
+        }
+        customPass.fill(0)
+        assertEquals("arkfile-go-multi-chunk-custom-padded-interop-payload", savedCustom.readText())
+
+        val customMeta = net.arkfile.app.vault.bundleMetaObject(goCustom)
+        val customHead = readBundleHead(goCustom)
+        val tagsPlain = net.arkfile.app.crypto.decryptMetadataField(
+            account,
+            net.arkfile.app.crypto.base64ToBytes(customMeta["tags_nonce"]!!.toString().trim('"')),
+            net.arkfile.app.crypto.base64ToBytes(customMeta["encrypted_tags"]!!.toString().trim('"')),
+            net.arkfile.app.crypto.buildMetadataFieldAad(customHead.fileId, net.arkfile.app.crypto.AAD_FIELD_TAGS, customHead.owner),
+        ).toString(Charsets.UTF_8)
+        assertEquals("kotlin,interop-v2", tagsPlain)
+        val hintPlain = net.arkfile.app.crypto.decryptMetadataField(
+            account,
+            net.arkfile.app.crypto.base64ToBytes(customMeta["password_hint_nonce"]!!.toString().trim('"')),
+            net.arkfile.app.crypto.base64ToBytes(customMeta["encrypted_password_hint"]!!.toString().trim('"')),
+            net.arkfile.app.crypto.buildMetadataFieldAad(customHead.fileId, net.arkfile.app.crypto.AAD_FIELD_PASSWORD_HINT, customHead.owner),
+        ).toString(Charsets.UTF_8)
+        assertEquals("vector-custom-hint", hintPlain)
+
+        account.fill(0)
         writeInteropBundle(File(dir, "kotlin.arkbackup"), "arkfile-kotlin-bundle-interop".toByteArray())
+        writeCustomMultiChunkInteropBundle(
+            File(dir, "kotlin-custom-multi.arkbackup"),
+            "arkfile-kotlin-multi-chunk-custom-padded-interop-payload".toByteArray(),
+        )
         assertTrue(File(dir, "kotlin.arkbackup").isFile)
+        assertTrue(File(dir, "kotlin-custom-multi.arkbackup").isFile)
     }
 
     private fun write(dir: File, name: String, bytes: ByteArray): File {

@@ -71,7 +71,7 @@ func TestSignAndVerifyStartToken(t *testing.T) {
 func TestVerifyToken_RejectsBadSignature(t *testing.T) {
 	keys := testKeys(t)
 	iat := time.Now().UTC().Unix()
-	token, err := SignStartToken(keys.Token, StartTokenPayload{CheckoutID: "x", PlanID: "y", ReturnURL: "https://example.com/", Iat: iat, Exp: iat + 300})
+	token, err := SignStartToken(keys.Token, StartTokenPayload{CheckoutID: "subchk_bad_sig", PlanID: "plan_dev_250gb", ReturnURL: "https://example.com/", Iat: iat, Exp: iat + 300})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,14 +97,18 @@ func TestVerifyToken_RejectsExpired(t *testing.T) {
 func TestVerifyToken_RejectsNonCanonicalPayloads(t *testing.T) {
 	keys := testKeys(t)
 	iat := time.Now().UTC().Unix()
-	validPrefix := `{"checkout_id":"x","plan_id":"y","return_url":"https://example.com/","iat":`
+	validPrefix := `{"checkout_id":"subchk_test","plan_id":"plan_test","return_url":"https://example.com/","iat":`
 	for name, body := range map[string]string{
-		"missing":    `{"checkout_id":"x","plan_id":"y","return_url":"https://example.com/","exp":9999999999}`,
+		"missing":    `{"checkout_id":"subchk_test","plan_id":"plan_test","return_url":"https://example.com/","exp":9999999999}`,
 		"unknown":    validPrefix + strconv.FormatInt(iat, 10) + `,"exp":` + strconv.FormatInt(iat+300, 10) + `,"extra":true}`,
-		"duplicate":  validPrefix + strconv.FormatInt(iat, 10) + `,"exp":` + strconv.FormatInt(iat+300, 10) + `,"plan_id":"z"}`,
+		"duplicate":  validPrefix + strconv.FormatInt(iat, 10) + `,"exp":` + strconv.FormatInt(iat+300, 10) + `,"plan_id":"plan_other"}`,
 		"too_long":   validPrefix + strconv.FormatInt(iat, 10) + `,"exp":` + strconv.FormatInt(iat+int64(TokenLifetime.Seconds())+1, 10) + `}`,
-		"blank_plan": `{"checkout_id":"x","plan_id":" \t","return_url":"https://example.com/","iat":` + strconv.FormatInt(iat, 10) + `,"exp":` + strconv.FormatInt(iat+300, 10) + `}`,
-		"long_plan":  `{"checkout_id":"x","plan_id":"` + strings.Repeat("a", 129) + `","return_url":"https://example.com/","iat":` + strconv.FormatInt(iat, 10) + `,"exp":` + strconv.FormatInt(iat+300, 10) + `}`,
+		"blank_plan": `{"checkout_id":"subchk_test","plan_id":" \t","return_url":"https://example.com/","iat":` + strconv.FormatInt(iat, 10) + `,"exp":` + strconv.FormatInt(iat+300, 10) + `}`,
+		"long_plan":  `{"checkout_id":"subchk_test","plan_id":"` + strings.Repeat("a", 129) + `","return_url":"https://example.com/","iat":` + strconv.FormatInt(iat, 10) + `,"exp":` + strconv.FormatInt(iat+300, 10) + `}`,
+		"bad_id":     `{"checkout_id":"chk_wrong","plan_id":"plan_test","return_url":"https://example.com/","iat":` + strconv.FormatInt(iat, 10) + `,"exp":` + strconv.FormatInt(iat+300, 10) + `}`,
+		"null_iat":   `{"checkout_id":"subchk_test","plan_id":"plan_test","return_url":"https://example.com/","iat":null,"exp":` + strconv.FormatInt(iat+300, 10) + `}`,
+		"float_iat":  `{"checkout_id":"subchk_test","plan_id":"plan_test","return_url":"https://example.com/","iat":` + strconv.FormatInt(iat, 10) + `.0,"exp":` + strconv.FormatInt(iat+300, 10) + `}`,
+		"sci_exp":    `{"checkout_id":"subchk_test","plan_id":"plan_test","return_url":"https://example.com/","iat":` + strconv.FormatInt(iat, 10) + `,"exp":1e9}`,
 	} {
 		token := signRawToken(keys.Token, []byte(body))
 		if _, err := VerifyStartToken(keys.Token, token); err == nil {

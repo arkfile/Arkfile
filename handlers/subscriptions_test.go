@@ -201,8 +201,17 @@ func TestCreateSubscriptionCheckoutHandler_Success(t *testing.T) {
 }
 
 func TestCreateSubscriptionCheckoutHandler_ResumesPendingSamePlan(t *testing.T) {
-	_, cleanup := withSubscriptionsTestEnv(t)
+	db, cleanup := withSubscriptionsTestEnv(t)
 	defer cleanup()
+
+	// Seed a pending checkout 30 seconds old so the retry spans different wall-clock seconds.
+	priorIssuedAt := time.Now().UTC().Add(-30 * time.Second).Truncate(time.Second).Format("2006-01-02 15:04:05")
+	if _, err := db.Exec(
+		`INSERT INTO subscription_checkouts (checkout_id, username, plan_id, status, created_at, updated_at) VALUES (?, ?, ?, 'pending', ?, ?)`,
+		"subchk_resume_same", paymentsTestUser, subscriptionsTestPlanID, priorIssuedAt, priorIssuedAt,
+	); err != nil {
+		t.Fatal(err)
+	}
 
 	body, _ := json.Marshal(map[string]string{"plan_id": subscriptionsTestPlanID})
 	c1, rec1 := newPaymentsEchoContext(t, http.MethodPost, "/api/subscriptions/checkout", bytes.NewReader(body), paymentsTestUser)
@@ -212,7 +221,8 @@ func TestCreateSubscriptionCheckoutHandler_ResumesPendingSamePlan(t *testing.T) 
 	firstData, ok := first["data"].(map[string]interface{})
 	require.True(t, ok)
 	firstID, _ := firstData["checkout_id"].(string)
-	require.NotEmpty(t, firstID)
+	firstURL, _ := firstData["checkout_url"].(string)
+	require.Equal(t, "subchk_resume_same", firstID)
 
 	c2, rec2 := newPaymentsEchoContext(t, http.MethodPost, "/api/subscriptions/checkout", bytes.NewReader(body), paymentsTestUser)
 	require.NoError(t, CreateSubscriptionCheckoutHandler(c2))
@@ -221,7 +231,35 @@ func TestCreateSubscriptionCheckoutHandler_ResumesPendingSamePlan(t *testing.T) 
 	secondData, ok := second["data"].(map[string]interface{})
 	require.True(t, ok)
 	assert.Equal(t, firstID, secondData["checkout_id"])
-	assert.Contains(t, secondData["checkout_url"], "/v1/start?token=")
+	assert.Equal(t, firstURL, secondData["checkout_url"], "retried checkout must preserve the exact signed start token and fingerprint")
+}
+
+func TestCreateSubscriptionCheckoutHandler_ReplacesExpiredTokenPendingCheckout(t *testing.T) {
+	db, cleanup := withSubscriptionsTestEnv(t)
+	defer cleanup()
+
+	// Seed a pending checkout 14 minutes old (within the 1h DB sweep, past the 13m token reuse window).
+	oldIssuedAt := time.Now().UTC().Add(-14 * time.Minute).Truncate(time.Second).Format("2006-01-02 15:04:05")
+	if _, err := db.Exec(
+		`INSERT INTO subscription_checkouts (checkout_id, username, plan_id, status, created_at, updated_at) VALUES (?, ?, ?, 'pending', ?, ?)`,
+		"subchk_stale_token", paymentsTestUser, subscriptionsTestPlanID, oldIssuedAt, oldIssuedAt,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	body, _ := json.Marshal(map[string]string{"plan_id": subscriptionsTestPlanID})
+	c, rec := newPaymentsEchoContext(t, http.MethodPost, "/api/subscriptions/checkout", bytes.NewReader(body), paymentsTestUser)
+	require.NoError(t, CreateSubscriptionCheckoutHandler(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	resp := parseJSONResponse(t, rec)
+	data, ok := resp["data"].(map[string]interface{})
+	require.True(t, ok)
+	assert.NotEqual(t, "subchk_stale_token", data["checkout_id"])
+
+	var oldStatus string
+	require.NoError(t, db.QueryRow(`SELECT status FROM subscription_checkouts WHERE checkout_id = ?`, "subchk_stale_token").Scan(&oldStatus))
+	assert.Equal(t, "expired", oldStatus)
 }
 
 func TestCreateSubscriptionCheckoutHandler_ConflictWhenPendingDifferentPlan(t *testing.T) {
@@ -321,4 +359,125 @@ func TestListSubscriptionPlansHandler_ReturnsPublicPlans(t *testing.T) {
 	plans, ok := resp["plans"].([]interface{})
 	require.True(t, ok)
 	assert.Len(t, plans, 1)
+}
+
+func TestSubscriptionBridgeWebhookHandler_ProtocolStatusClassification(t *testing.T) {
+	db, cleanup := withSubscriptionsTestEnv(t)
+	defer cleanup()
+
+	checkoutID := "subchk_proto_matrix"
+	subRef := "sub_proto_matrix"
+	if _, err := db.Exec(
+		`INSERT INTO subscription_checkouts (checkout_id, username, plan_id, status) VALUES (?, ?, ?, 'pending')`,
+		checkoutID, paymentsTestUser, subscriptionsTestPlanID,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	baseTime := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	trial := subbridge.CallbackPayload{
+		Protocol:           "subscription-bridge",
+		Version:            1,
+		EventID:            "evt_trial_1",
+		EventType:          "subscription.activated",
+		CheckoutID:         checkoutID,
+		SubscriptionRef:    subRef,
+		PlanID:             subscriptionsTestPlanID,
+		StateVersion:       1,
+		Status:             "trialing",
+		CurrentPeriodStart: baseTime.Format(time.RFC3339),
+		CurrentPeriodEnd:   baseTime.Add(14 * 24 * time.Hour).Format(time.RFC3339),
+		CancelAtPeriodEnd:  false,
+		StateChangedAt:     baseTime.Format(time.RFC3339),
+	}
+	c, rec := signedSubscriptionBridgeWebhookContext(t, trial, subscriptionsTestSecret)
+	require.NoError(t, SubscriptionBridgeWebhookHandler(c))
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	// Event ID reused with different body bytes must return HTTP 400 (deterministic dead-letter).
+	bodyMismatch := trial
+	bodyMismatch.Status = "active"
+	c, _ = signedSubscriptionBridgeWebhookContext(t, bodyMismatch, subscriptionsTestSecret)
+	err := SubscriptionBridgeWebhookHandler(c)
+	require.Error(t, err)
+	assert.Equal(t, http.StatusBadRequest, err.(*echo.HTTPError).Code)
+
+	// subscription.sync is consumer-local and forbidden as a bridge callback (HTTP 400).
+	syncCallback := trial
+	syncCallback.EventID = "evt_sync_forbidden"
+	syncCallback.EventType = "subscription.sync"
+	syncCallback.StateVersion = 2
+	syncCallback.Status = "active"
+	c, _ = signedSubscriptionBridgeWebhookContext(t, syncCallback, subscriptionsTestSecret)
+	err = SubscriptionBridgeWebhookHandler(c)
+	require.Error(t, err)
+	assert.Equal(t, http.StatusBadRequest, err.(*echo.HTTPError).Code)
+
+	// plan_changed to an unknown plan must return HTTP 400, never HTTP 500.
+	unknownPlan := trial
+	unknownPlan.EventID = "evt_unknown_plan"
+	unknownPlan.EventType = "subscription.plan_changed"
+	unknownPlan.PlanID = "plan_does_not_exist"
+	unknownPlan.StateVersion = 2
+	unknownPlan.Status = "active"
+	c, _ = signedSubscriptionBridgeWebhookContext(t, unknownPlan, subscriptionsTestSecret)
+	err = SubscriptionBridgeWebhookHandler(c)
+	require.Error(t, err)
+	assert.Equal(t, http.StatusBadRequest, err.(*echo.HTTPError).Code)
+
+	// state_changed_at regression must return HTTP 400.
+	regressedTime := trial
+	regressedTime.EventID = "evt_time_regress"
+	regressedTime.EventType = "subscription.renewed"
+	regressedTime.StateVersion = 2
+	regressedTime.Status = "active"
+	regressedTime.StateChangedAt = baseTime.Add(-time.Minute).Format(time.RFC3339)
+	c, _ = signedSubscriptionBridgeWebhookContext(t, regressedTime, subscriptionsTestSecret)
+	err = SubscriptionBridgeWebhookHandler(c)
+	require.Error(t, err)
+	assert.Equal(t, http.StatusBadRequest, err.(*echo.HTTPError).Code)
+
+	// Period boundary regression must return HTTP 400.
+	regressedPeriod := trial
+	regressedPeriod.EventID = "evt_period_regress"
+	regressedPeriod.EventType = "subscription.renewed"
+	regressedPeriod.StateVersion = 2
+	regressedPeriod.Status = "active"
+	regressedPeriod.CurrentPeriodStart = baseTime.Add(-time.Hour).Format(time.RFC3339)
+	c, _ = signedSubscriptionBridgeWebhookContext(t, regressedPeriod, subscriptionsTestSecret)
+	err = SubscriptionBridgeWebhookHandler(c)
+	require.Error(t, err)
+	assert.Equal(t, http.StatusBadRequest, err.(*echo.HTTPError).Code)
+
+	// Portal endpoint issues a valid signed portal token for an active bridge subscription.
+	portalCtx, portalRec := newPaymentsEchoContext(t, http.MethodPost, "/api/subscriptions/portal", bytes.NewReader([]byte(`{}`)), paymentsTestUser)
+	require.NoError(t, CreateSubscriptionPortalHandler(portalCtx))
+	assert.Equal(t, http.StatusOK, portalRec.Code)
+	portalResp := parseJSONResponse(t, portalRec)
+	portalData, ok := portalResp["data"].(map[string]interface{})
+	require.True(t, ok)
+	assert.Contains(t, portalData["portal_url"], "/v1/portal?token=")
+
+	// Immediate active/trialing -> expired without entering canceled must succeed (HTTP 200).
+	expired := trial
+	expired.EventID = "evt_expire_now"
+	expired.EventType = "subscription.expired"
+	expired.StateVersion = 2
+	expired.Status = "expired"
+	expired.StateChangedAt = baseTime.Add(time.Minute).Format(time.RFC3339)
+	c, rec = signedSubscriptionBridgeWebhookContext(t, expired, subscriptionsTestSecret)
+	require.NoError(t, SubscriptionBridgeWebhookHandler(c))
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	// Regressing a terminal expired subscription back to active must return HTTP 400.
+	revive := expired
+	revive.EventID = "evt_revive_terminal"
+	revive.EventType = "subscription.renewed"
+	revive.StateVersion = 3
+	revive.Status = "active"
+	revive.StateChangedAt = baseTime.Add(2 * time.Minute).Format(time.RFC3339)
+	c, _ = signedSubscriptionBridgeWebhookContext(t, revive, subscriptionsTestSecret)
+	err = SubscriptionBridgeWebhookHandler(c)
+	require.Error(t, err)
+	assert.Equal(t, http.StatusBadRequest, err.(*echo.HTTPError).Code)
 }

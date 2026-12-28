@@ -91,6 +91,31 @@ class NativeBoundaryTest {
     }
 
     @Test
+    fun validNativeOpaqueAndArgon2PathsExecuteCleanly() {
+        val password = "Sanitizer-Password-2026!".toByteArray()
+        val salt = ByteArray(NativeLengths.ARGON2_SALT) { 0x2a }
+        val derived = ArkfileNative.argon2idHashRaw(password, salt, 1, 1024, 1, NativeLengths.ARGON2_OUT)
+        assertEquals(NativeLengths.ARGON2_OUT, derived.size)
+
+        val regPair = ArkfileNative.opaqueCreateRegistrationRequest(password)
+        assertEquals(2, regPair.size)
+        assertEquals(NativeLengths.REGISTER_USER_SEC + password.size, regPair[0].size)
+        assertEquals(NativeLengths.REGISTER_REQUEST, regPair[1].size)
+        net.arkfile.app.crypto.validateEmbeddedPasswordBlob(regPair[0], NativeLengths.REGISTER_USER_SEC)
+
+        val credPair = ArkfileNative.opaqueCreateCredentialRequest(password)
+        assertEquals(2, credPair.size)
+        assertEquals(NativeLengths.USER_SESSION_SECRET + password.size, credPair[0].size)
+        assertEquals(NativeLengths.USER_SESSION_PUBLIC, credPair[1].size)
+        net.arkfile.app.crypto.validateEmbeddedPasswordBlob(credPair[0], NativeLengths.USER_SESSION_SECRET)
+
+        password.fill(0)
+        derived.fill(0)
+        regPair[0].fill(0)
+        credPair[0].fill(0)
+    }
+
+    @Test
     fun ed25519AgreesWithJvm() {
         val keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
         val message = "arkfile-ed25519".toByteArray()

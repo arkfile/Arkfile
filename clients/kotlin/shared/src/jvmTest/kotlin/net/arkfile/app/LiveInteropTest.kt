@@ -1,8 +1,13 @@
 package net.arkfile.app
 
 import java.io.File
+import java.util.Random
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -13,13 +18,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import net.arkfile.app.auth.LoginResult
 import net.arkfile.app.auth.LoginService
-import net.arkfile.app.crypto.sha256Hex
+import net.arkfile.app.crypto.addTag
 import net.arkfile.app.crypto.utf8
 import net.arkfile.app.http.ArkfileHttp
+import net.arkfile.app.vault.TransferStopped
 import net.arkfile.app.vault.VaultService
 import net.arkfile.app.vault.decryptBackup
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
+import net.arkfile.app.vault.sha256File
 
 class LiveInteropTest {
     private val json = Json { ignoreUnknownKeys = true }
@@ -46,6 +51,7 @@ class LiveInteropTest {
         val password = required("arkfile.live.password")
         val customPassword = required("arkfile.live.custom.password")
         val sharePassword = required("arkfile.live.share.password")
+        val hint = "kotlin-hint-$username"
         val login = LoginService()
         val http = ArkfileHttp(server)
         val registered = login.register(http, username, password)
@@ -56,21 +62,62 @@ class LiveInteropTest {
         val key = session.accountKey ?: error("Account Key missing after TOTP setup")
         val vault = VaultService(session.http, username)
 
-        val accountPlain = File(dir, "kotlin-account.bin")
+        val accountPlain = File(dir, "kotlin-account-$username.bin")
         accountPlain.writeText("kotlin-account-payload-$username")
         vault.upload(accountPlain, key, null, null, listOf("kotlin", "interop"), {})
-        val customPlain = File(dir, "kotlin-custom.bin")
+
+        val customPlain = File(dir, "kotlin-custom-$username.bin")
         customPlain.writeText("kotlin-custom-payload-$username")
-        vault.upload(customPlain, key, customPassword.utf8(), "kotlin-hint", listOf("kotlin"), {})
+        vault.upload(customPlain, key, customPassword.utf8(), hint, listOf("kotlin"), {})
+
+        // Multi-chunk file (18 MiB) crossing the 16 MiB chunk boundary.
+        val multiPlain = File(dir, "kotlin-multi-$username.bin")
+        writeMultiChunkFixture(multiPlain, "kotlin-multi-payload-$username\n", 18 * 1024 * 1024)
+        vault.upload(multiPlain, key, null, null, listOf("kotlin", "multichunk"), {})
 
         val listing = login.listOwnedFiles(session.http, key, username)
         val accountFile = listing.files.first { it.name == accountPlain.name }
         val customFile = listing.files.first { it.name == customPlain.name }
+        val multiFile = listing.files.first { it.name == multiPlain.name }
+        assertTrue(multiFile.chunkCount >= 2L, "multi-chunk upload should span at least 2 chunks")
+
+        // Exercise live encrypted tags update (optimistic concurrency revision bump).
+        val (updatedTags, updatedRev) = vault.changeTags(
+            accountFile.fileId,
+            key,
+            accountFile.tags,
+            accountFile.tagsRevision,
+        ) { current -> addTag(current, "updated") }
+        assertEquals(listOf("kotlin", "interop", "updated"), updatedTags)
+        assertTrue(updatedRev > accountFile.tagsRevision)
+
         val downDir = File(dir, "kotlin-download").apply { mkdirs() }
         vault.download(accountFile.fileId, downDir, key, null, {})
         vault.download(customFile.fileId, downDir, key, customPassword.utf8(), {})
+        vault.download(multiFile.fileId, downDir, key, null, {})
         assertEquals(accountPlain.readText(), File(downDir, accountPlain.name).readText())
         assertEquals(customPlain.readText(), File(downDir, customPlain.name).readText())
+        assertEquals(sha256File(multiPlain), sha256File(File(downDir, multiPlain.name)))
+        assertEquals(hint, vault.hint(customFile.fileId, key))
+
+        // Exercise upload cancellation cleanup (TransferStopped must abort cleanly and delete session).
+        val cancelSource = File(dir, "kotlin-cancel-$username.bin")
+        writeMultiChunkFixture(cancelSource, "kotlin-cancel-payload-$username\n", 18 * 1024 * 1024)
+        val statusCalls = AtomicInteger(0)
+        val cancelErr = runCatching {
+            vault.upload(
+                cancelSource,
+                key,
+                null,
+                null,
+                emptyList(),
+                onStatus = { statusCalls.incrementAndGet() },
+                stop = { statusCalls.get() >= 2 },
+            )
+        }.exceptionOrNull()
+        assertTrue(cancelErr is TransferStopped, "expected TransferStopped on cancelled upload, got $cancelErr")
+        val afterCancel = login.listOwnedFiles(session.http, key, username)
+        assertTrue(afterCancel.files.none { it.name == cancelSource.name }, "cancelled upload must not leave a file row")
 
         val share = vault.createShare(accountFile.fileId, sharePassword, key, null, null, null, {})
         val exportDir = File(dir, "kotlin-export").apply { mkdirs() }
@@ -81,8 +128,13 @@ class LiveInteropTest {
             put("username", username)
             put("account_file_id", accountFile.fileId)
             put("custom_file_id", customFile.fileId)
-            put("account_sha256", sha256Hex(accountPlain.readBytes()))
-            put("custom_sha256", sha256Hex(customPlain.readBytes()))
+            put("multi_file_id", multiFile.fileId)
+            put("account_sha256", sha256File(accountPlain))
+            put("custom_sha256", sha256File(customPlain))
+            put("multi_sha256", sha256File(multiPlain))
+            put("account_filename", accountPlain.name)
+            put("custom_filename", customPlain.name)
+            put("custom_hint", hint)
             put("share_url", share.url)
             put("share_password", share.password)
             put("kotlin_bundle", bundle.absolutePath)
@@ -96,7 +148,22 @@ class LiveInteropTest {
         val server = required("arkfile.live.server")
         val username = required("arkfile.live.username")
         val password = required("arkfile.live.password")
+        val customPassword = required("arkfile.live.custom.password")
+        val sharePassword = required("arkfile.live.share.password")
         val state = json.parseToJsonElement(File(dir, "cli-state.json").readText()).jsonObject
+
+        // 1. Anonymous share reception (before login) against CLI-created share + wrong-password rejection.
+        val anonVault = VaultService(ArkfileHttp(server), "anonymous")
+        val shareOutDir = File(dir, "kotlin-from-cli-share").apply { mkdirs() }
+        val cliShareUrl = state.primitive("cli_share_url")
+        assertFails {
+            anonVault.receiveShare(cliShareUrl, "WrongSharePassword-2026!", shareOutDir, allowOtherHost = false) {}
+        }
+        assertEquals(0, shareOutDir.listFiles()?.size ?: 0, "wrong share password must not leave output files")
+        val shareSaved = anonVault.receiveShare(cliShareUrl, sharePassword, shareOutDir, allowOtherHost = false) {}
+        assertEquals(state.primitive("cli_sha256"), sha256File(shareSaved))
+
+        // 2. Authenticated download of CLI account file, CLI custom file + hint, tags, and both .arkbackup bundles.
         val login = LoginService()
         val http = ArkfileHttp(server)
         val pending = login.login(http, username, password) as? LoginResult.NeedTotp
@@ -105,17 +172,57 @@ class LiveInteropTest {
         val session = login.submitCode(pending, totpCode(secret), false)
         val key = session.accountKey ?: error("Account Key missing after login")
         val vault = VaultService(session.http, username)
+
         val cliFileId = state.primitive("cli_file_id")
+        val cliCustomFileId = state.primitive("cli_custom_file_id")
+        val listing = login.listOwnedFiles(session.http, key, username)
+        val cliListed = listing.files.firstOrNull { it.fileId == cliFileId }
+            ?: error("Kotlin listing did not contain CLI account file")
+        assertEquals(listOf("cli", "from-go"), cliListed.tags)
+        assertEquals(state.primitive("cli_custom_hint"), vault.hint(cliCustomFileId, key))
+
         val downDir = File(dir, "kotlin-from-cli").apply { mkdirs() }
         vault.download(cliFileId, downDir, key, null, {})
-        val downloaded = downDir.listFiles()?.firstOrNull { it.isFile } ?: error("Kotlin did not download the CLI file")
-        assertEquals(state.primitive("cli_sha256"), sha256Hex(downloaded.readBytes()))
+        val downloaded = File(downDir, cliListed.name)
+        assertTrue(downloaded.isFile, "Kotlin did not download CLI account file")
+        assertEquals(state.primitive("cli_sha256"), sha256File(downloaded))
+
+        val customDownDir = File(dir, "kotlin-from-cli-custom").apply { mkdirs() }
+        val customPassBytes = customPassword.utf8()
+        vault.download(cliCustomFileId, customDownDir, key, customPassBytes, {})
+        val customDownloaded = customDownDir.listFiles()?.firstOrNull { it.isFile }
+            ?: error("Kotlin did not download CLI custom file")
+        assertEquals(state.primitive("cli_custom_sha256"), sha256File(customDownloaded))
 
         val cliBundle = File(state.primitive("cli_bundle"))
         val bundleOut = File(dir, "kotlin-from-cli-bundle").apply { mkdirs() }
         val saved = decryptBackup(cliBundle, bundleOut, key, null) { }
-        assertEquals(state.primitive("cli_sha256"), sha256Hex(saved.readBytes()))
+        assertEquals(state.primitive("cli_sha256"), sha256File(saved))
+
+        val cliCustomBundle = File(state.primitive("cli_custom_bundle"))
+        val customBundleOut = File(dir, "kotlin-from-cli-custom-bundle").apply { mkdirs() }
+        val savedCustom = decryptBackup(cliCustomBundle, customBundleOut, key, customPassword.utf8()) { }
+        assertEquals(state.primitive("cli_custom_sha256"), sha256File(savedCustom))
+
+        customPassBytes.fill(0)
         key.fill(0)
+    }
+
+    private fun writeMultiChunkFixture(file: File, header: String, totalSize: Int) {
+        val rng = Random(20260401L)
+        val buf = ByteArray(1024 * 1024)
+        var remaining = totalSize
+        file.outputStream().use { out ->
+            val prefix = header.toByteArray(Charsets.UTF_8)
+            out.write(prefix)
+            remaining -= prefix.size
+            while (remaining > 0) {
+                val n = minOf(buf.size, remaining)
+                rng.nextBytes(buf)
+                out.write(buf, 0, n)
+                remaining -= n
+            }
+        }
     }
 
     private fun required(name: String): String {

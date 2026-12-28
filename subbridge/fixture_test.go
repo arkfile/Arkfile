@@ -222,3 +222,60 @@ func TestFetchSubscriptionSnapshotPreservesExactBody(t *testing.T) {
 		t.Fatalf("unexpected snapshot: %+v", response.Payload)
 	}
 }
+
+func TestProtocolNegativeParityVectors(t *testing.T) {
+	fixture := loadProtocolFixture(t)
+	keys, err := DeriveKeys(fixture.PairingRoot.ConfiguredHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Null required fields must fail closed in both callbacks and snapshots.
+	nullCallback := bytes.Replace([]byte(fixture.Callback.BodyJSON), []byte(`"cancel_at_period_end":false`), []byte(`"cancel_at_period_end":null`), 1)
+	var cb CallbackPayload
+	if err := DecodeCallback(nullCallback, &cb); err == nil {
+		t.Fatal("callback with null cancel_at_period_end should fail")
+	}
+	nullSnapshot := bytes.Replace([]byte(fixture.Snapshot.BodyJSON), []byte(`"state_version":1`), []byte(`"state_version":null`), 1)
+	var snap SnapshotPayload
+	if err := DecodeSnapshot(nullSnapshot, &snap); err == nil {
+		t.Fatal("snapshot with null state_version should fail")
+	}
+
+	// Return URL normalization parity with SubscriptionBridge.
+	got, err := NormalizeReturnURL("http://127.0.0.1:80/billing")
+	if err != nil || got != "http://127.0.0.1/billing" {
+		t.Fatalf("loopback :80 normalization = (%q, %v), want http://127.0.0.1/billing", got, err)
+	}
+	for _, badURL := range []string{
+		"https://app.example.com/billing#",
+		"https://app.example.com/billing#frag",
+		"https://app.example.com/billing path",
+		"http://example.com/billing",
+		"https://user:pass@app.example.com/billing",
+	} {
+		if _, err := NormalizeReturnURL(badURL); err == nil {
+			t.Fatalf("NormalizeReturnURL accepted %q", badURL)
+		}
+	}
+
+	// Token identifier prefixes must be enforced on both sign and verify.
+	iat := time.Now().UTC().Unix()
+	if _, err := SignStartToken(keys.Token, StartTokenPayload{
+		CheckoutID: "bad_prefix",
+		PlanID:     "plan_500gb",
+		ReturnURL:  "https://app.example.com/billing",
+		Iat:        iat,
+		Exp:        iat + 300,
+	}); err == nil {
+		t.Fatal("SignStartToken accepted invalid checkout_id prefix")
+	}
+	if _, err := SignPortalToken(keys.Token, PortalTokenPayload{
+		SubscriptionRef: "bad_sub",
+		ReturnURL:       "https://app.example.com/billing",
+		Iat:             iat,
+		Exp:             iat + 300,
+	}); err == nil {
+		t.Fatal("SignPortalToken accepted invalid subscription_ref prefix")
+	}
+}

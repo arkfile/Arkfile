@@ -137,6 +137,15 @@ func applySubscriptionBridgeState(db *sql.DB, payload *subbridge.CallbackPayload
 	hash := sha256.Sum256(body)
 	payloadHash := hex.EncodeToString(hash[:])
 
+	if payload.EventType == "subscription.plan_changed" || payload.EventType == "subscription.sync" {
+		if _, perr := models.GetSubscriptionPlan(db, payload.PlanID); perr != nil {
+			if errors.Is(perr, sql.ErrNoRows) {
+				return invalidSubscriptionBridgePayload("unknown plan_id")
+			}
+			return fmt.Errorf("resolve plan %s: %w", payload.PlanID, perr)
+		}
+	}
+
 	var username string
 	sub, err := models.GetUserSubscriptionBySubscriptionRef(db, payload.SubscriptionRef)
 	if err == nil {
@@ -367,16 +376,7 @@ func validateSubscriptionBridgeState(status, periodStartValue, periodEndValue, s
 }
 
 func validBridgeIdentifier(value, prefix string) bool {
-	if !strings.HasPrefix(value, prefix) || len(value) <= len(prefix) || len(value) > 160 {
-		return false
-	}
-	for _, char := range value[len(prefix):] {
-		if !((char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
-			(char >= '0' && char <= '9') || char == '_' || char == '-') {
-			return false
-		}
-	}
-	return true
+	return subbridge.ValidateOpaqueID(value, prefix) == nil
 }
 
 func eventStatusCompatible(eventType, status string) bool {
@@ -559,6 +559,10 @@ func ReconcileBridgeSubscriptions(db *sql.DB, withinDays int) (int, error) {
 }
 
 func CreateCheckoutURL(cfg config.SubscriptionsConfig, checkoutID, planID, returnURL string) (string, error) {
+	return CreateCheckoutURLAt(cfg, checkoutID, planID, returnURL, time.Now().UTC().Truncate(time.Second))
+}
+
+func CreateCheckoutURLAt(cfg config.SubscriptionsConfig, checkoutID, planID, returnURL string, issuedAt time.Time) (string, error) {
 	if !cfg.Enabled || !cfg.BridgeEnabled {
 		return "", errors.New("subscription bridge is disabled")
 	}
@@ -570,7 +574,7 @@ func CreateCheckoutURL(cfg config.SubscriptionsConfig, checkoutID, planID, retur
 	if err != nil {
 		return "", err
 	}
-	issuedAt := time.Now().UTC().Truncate(time.Second)
+	issuedAt = issuedAt.UTC().Truncate(time.Second)
 	token, err := subbridge.SignStartToken(keys.Token, subbridge.StartTokenPayload{
 		CheckoutID: checkoutID,
 		PlanID:     planID,

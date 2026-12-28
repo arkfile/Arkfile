@@ -4,7 +4,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,10 +23,15 @@ import (
 	"github.com/google/uuid"
 )
 
+type mockCheckout struct {
+	PlanID      string
+	Fingerprint string
+}
+
 var (
 	bridgeKeys    subbridge.DerivedKeys
-	subscriptions sync.Map // subscription_ref -> snapshot
-	checkouts     sync.Map // checkout_id -> plan_id
+	subscriptions sync.Map // subscription_ref -> mockSubscription
+	checkouts     sync.Map // checkout_id -> mockCheckout
 )
 
 type mockSubscription struct {
@@ -61,7 +69,21 @@ func main() {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		checkouts.Store(payload.CheckoutID, payload.PlanID)
+		rawPayload, err := base64.RawURLEncoding.DecodeString(strings.Split(token, ".")[0])
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		fpSum := sha256.Sum256(rawPayload)
+		fp := hex.EncodeToString(fpSum[:])
+		entry := mockCheckout{PlanID: payload.PlanID, Fingerprint: fp}
+		if existing, loaded := checkouts.LoadOrStore(payload.CheckoutID, entry); loaded {
+			prev, _ := existing.(mockCheckout)
+			if prev.Fingerprint != fp || prev.PlanID != payload.PlanID {
+				http.Error(w, "checkout conflict", http.StatusConflict)
+				return
+			}
+		}
 		redirectURL, err := url.Parse(payload.ReturnURL)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -126,8 +148,12 @@ func main() {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		planID, _ := checkouts.Load(req.CheckoutID)
-		planStr, _ := planID.(string)
+		planStr := ""
+		if storedCheckout, ok := checkouts.Load(req.CheckoutID); ok {
+			if co, ok := storedCheckout.(mockCheckout); ok {
+				planStr = co.PlanID
+			}
+		}
 		if planStr == "" {
 			planStr = "plan_dev_250gb"
 		}

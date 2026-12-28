@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -126,22 +127,40 @@ func CreateSubscriptionCheckoutHandler(c echo.Context) error {
 	}
 
 	checkoutID := ""
+	now := time.Now().UTC().Truncate(time.Second)
+	issuedAt := now
+	const checkoutTokenReuseWindow = subbridge.TokenLifetime - 2*time.Minute
 	pending, err := models.GetPendingSubscriptionCheckout(database.DB, username)
 	if err == nil && pending != nil {
 		if pending.PlanID != plan.PlanID {
 			return echo.NewHTTPError(http.StatusConflict, "You already have a subscription checkout in progress.")
 		}
-		// Retrying the same plan reuses the pending checkout and mints a fresh start token.
-		checkoutID = pending.CheckoutID
+		// Reuse the pending checkout with its original issue timestamp while its
+		// start token is still well inside the lifetime window so SubscriptionBridge
+		// sees the exact same request fingerprint on retry. Once near/past expiry,
+		// expire the pending row and start a fresh checkout_id.
+		pendingIssuedAt := pending.CreatedAt.UTC().Truncate(time.Second)
+		age := now.Sub(pendingIssuedAt)
+		if !pendingIssuedAt.IsZero() && age >= -subbridge.SignatureMaxSkew && age < checkoutTokenReuseWindow {
+			checkoutID = pending.CheckoutID
+			issuedAt = pendingIssuedAt
+		} else {
+			if err := models.UpdateSubscriptionCheckout(database.DB, pending.CheckoutID, "expired", ""); err != nil {
+				return echo.NewHTTPError(http.StatusInternalServerError, "Failed to expire stale checkout")
+			}
+		}
 	} else if err != nil && err != sql.ErrNoRows {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to check checkout state")
-	} else {
+	}
+
+	if checkoutID == "" {
 		checkoutID = "subchk_" + strings.ReplaceAll(uuid.New().String(), "-", "")
 		if err := models.CreateSubscriptionCheckout(database.DB, &models.SubscriptionCheckout{
 			CheckoutID: checkoutID,
 			Username:   username,
 			PlanID:     plan.PlanID,
 			Status:     "pending",
+			CreatedAt:  issuedAt,
 		}); err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create checkout")
 		}
@@ -151,7 +170,7 @@ func CreateSubscriptionCheckoutHandler(c echo.Context) error {
 	if returnURL == "" {
 		returnURL = strings.TrimRight(cfg.Server.BaseURL, "/") + "/?subscription=return"
 	}
-	checkoutURL, err := billing.CreateCheckoutURL(cfg.Subscriptions, checkoutID, plan.PlanID, returnURL)
+	checkoutURL, err := billing.CreateCheckoutURLAt(cfg.Subscriptions, checkoutID, plan.PlanID, returnURL, issuedAt)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to sign checkout token")
 	}
