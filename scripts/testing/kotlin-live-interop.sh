@@ -37,6 +37,7 @@ CLI_CUSTOM_HINT="cli-custom-hint-${RUN_ID}"
 TESTS_RUN=0
 TESTS_PASSED=0
 USER_CLEANED=false
+USER_MAY_EXIST=false
 
 log_info() { printf '[INFO] %s\n' "$1"; }
 log_ok() { printf '[OK] %s\n' "$1"; }
@@ -55,8 +56,11 @@ record() {
 }
 
 cleanup() {
-    if [ "$USER_CLEANED" = true ]; then
+    if [ "$USER_CLEANED" = true ] || [ "$USER_MAY_EXIST" != true ]; then
         return 0
+    fi
+    if [ -x "$ADMIN" ] && [ ! -f "$TEST_ROOT/home/.arkfile-admin-session.json" ]; then
+        admin_login >/dev/null 2>&1 || true
     fi
     if [ -x "$ADMIN" ] && [ -f "$TEST_ROOT/home/.arkfile-admin-session.json" ]; then
         HOME="$TEST_ROOT/home" "$ADMIN" --server-url "$SERVER_URL" --tls-insecure \
@@ -218,6 +222,7 @@ main() {
         exit 1
     fi
 
+    USER_MAY_EXIST=true
     if run_kotlin_phase setup; then
         record "Kotlin OPAQUE register, TOTP, account/custom/multi-chunk upload, tags, cancel, share, export" "PASS"
     else

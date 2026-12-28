@@ -79,7 +79,10 @@ class LiveInteropTest {
         val accountFile = listing.files.first { it.name == accountPlain.name }
         val customFile = listing.files.first { it.name == customPlain.name }
         val multiFile = listing.files.first { it.name == multiPlain.name }
-        assertTrue(multiFile.chunkCount >= 2L, "multi-chunk upload should span at least 2 chunks")
+        assertTrue(multiFile.sizeBytes > 18L * 1024L * 1024L, "multi-chunk listing size_bytes should include AEAD overhead")
+        val multiMeta = ArkfileHttp.unwrap(session.http.get("/api/files/${multiFile.fileId}/meta", authenticated = true))
+        val multiChunkCount = multiMeta["chunk_count"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+        assertTrue(multiChunkCount >= 2L, "multi-chunk upload should span at least 2 chunks (got $multiChunkCount)")
 
         // Exercise live encrypted tags update (optimistic concurrency revision bump).
         val (updatedTags, updatedRev) = vault.changeTags(
