@@ -7,6 +7,7 @@
 # cli-rss-baseline.sh, fdre2e.sh) require sudo. Every other test script runs as
 # the developer, refuses root, and writes only under /tmp/arkfile-* directories
 # owned by that developer. Test scripts never write into the repository.
+# kotlin-live-interop.sh is one of those developer-mode scripts.
 #
 # Source this file; do not execute it.
 

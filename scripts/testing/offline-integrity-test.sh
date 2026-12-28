@@ -40,7 +40,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 usage() {
-    printf 'Usage: %s [all|conformance|parsers|fuzz|state|race|analyzers|production]\n' "$0"
+    printf 'Usage: %s [all|conformance|parsers|fuzz|state|race|analyzers|production|kotlin]\n' "$0"
 }
 
 require_command() {
@@ -57,11 +57,26 @@ require_file() {
     fi
 }
 
+require_kotlin_jdk21() {
+    local temurin="/tmp/arkfile-kotlin-build/jdk-21"
+    if [ -x "$temurin/bin/java" ]; then
+        export JAVA_HOME="$temurin"
+        export PATH="$temurin/bin:${PATH}"
+        return 0
+    fi
+    if command -v java >/dev/null 2>&1 && java -version 2>&1 | grep -Eq 'version "21'; then
+        return 0
+    fi
+    log_error "JDK 21 is required for Kotlin integrity checks"
+    log_error "Install Temurin 21 with: bash scripts/setup/ensure-temurin-jdk21.sh"
+    return 1
+}
+
 preflight() {
     cd "$PROJECT_ROOT" || return 1
 
     case "$SELECTED_GROUP" in
-        all|conformance|parsers|fuzz|state|race|analyzers|production) ;;
+        all|conformance|parsers|fuzz|state|race|analyzers|production|kotlin) ;;
         help|-h|--help)
             usage
             exit 0
@@ -92,6 +107,11 @@ preflight() {
     fi
     if [ "$SELECTED_GROUP" = "all" ] || [ "$SELECTED_GROUP" = "conformance" ]; then
         require_file "$PROJECT_ROOT/subbridge/testdata/protocol-v1.json" || return 1
+        require_file "$PROJECT_ROOT/crypto/testdata/argon2-conformance-vectors.json" || return 1
+    fi
+    if [ "$SELECTED_GROUP" = "all" ] || [ "$SELECTED_GROUP" = "kotlin" ] || [ "$SELECTED_GROUP" = "parsers" ]; then
+        require_file "$PROJECT_ROOT/clients/kotlin/gradlew" || return 1
+        require_kotlin_jdk21 || return 1
     fi
 
     source "$PROJECT_ROOT/scripts/setup/build-config.sh"
@@ -136,7 +156,7 @@ run_group() {
 }
 
 run_conformance() {
-    go test ./crypto -run '^(TestBuildChunkAAD_CrossLanguageVector|TestAADSharedFixture|TestPasswordKDFConformance|TestAESGCMSharedFixture|TestOwnerEnvelopeSharedFixtureDecrypt|TestShareEnvelopeSharedFixture(Decrypt|RejectsTampering)|TestArgon2ConformanceFixture|TestMetadataFieldSharedFixture)$' -count=1 || return 1
+    go test ./crypto -run '^(TestBuildChunkAAD_CrossLanguageVector|TestAADSharedFixture|TestPasswordKDFConformance|TestAESGCMSharedFixture|TestOwnerEnvelopeSharedFixtureDecrypt|TestShareEnvelopeSharedFixture(Decrypt|RejectsTampering)|TestArgon2ConformanceFixture|TestMetadataFieldSharedFixture|TestCryptoFixtureBytesPinned)$' -count=1 || return 1
     go test ./subbridge -count=1 || return 1
     go test ./billing -run '^TestValidBridgeIdentifierBoundaries$' -count=1 || return 1
     (
@@ -161,7 +181,22 @@ run_parser_regressions() {
     (
         cd client/static/js || exit 1
         bun test src/__tests__/metadata-helpers.test.ts src/__tests__/owner-envelope.test.ts src/__tests__/share-crypto.test.ts
+    ) || return 1
+    (
+        cd clients/kotlin || exit 1
+        ./gradlew :shared:jvmTest --tests net.arkfile.app.BundleParserTest --tests net.arkfile.app.ConformanceTest
     )
+}
+
+run_kotlin_conformance() {
+    local interop_dir="$TEST_ROOT/bundle-interop"
+    mkdir -p "$interop_dir" || return 1
+    ARKFILE_BUNDLE_INTEROP_DIR="$interop_dir" go test ./cmd/arkfile-client -run '^TestBundleInteropWithKotlin$' -count=1 || return 1
+    (
+        cd clients/kotlin || exit 1
+        ARKFILE_BUNDLE_INTEROP_DIR="$interop_dir" ./gradlew :shared:jvmTest :shared:jvmSanitizerTest
+    ) || return 1
+    ARKFILE_BUNDLE_INTEROP_DIR="$interop_dir" go test ./cmd/arkfile-client -run '^TestBundleInteropWithKotlin$' -count=1
 }
 
 run_short_fuzzing() {
@@ -247,6 +282,7 @@ main() {
     run_group race run_race_invariants
     run_group analyzers run_analyzers
     run_group production run_production_profiles
+    run_group kotlin run_kotlin_conformance
 
     printf '\n[STATS] Offline integrity results\n'
     printf 'Groups run:    %d\n' "$TESTS_RUN"

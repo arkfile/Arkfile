@@ -289,7 +289,7 @@ Exports `MFA_SECRET`, test file paths, and `PLAYWRIGHT_OUTPUT_DIR` to `scripts/t
 
 #### `testing-common.sh`
 **Purpose**: Shared identity and ownership checks sourced by the test scripts  
-**Rule**: scripts that change the deployment or read root-only deployment state (`dev-reset.sh`, `local-deploy.sh`, `*-update.sh`, `online-integrity-test.sh`, `cli-rss-baseline.sh`, `fdre2e.sh`) require `sudo`. Every other test script (`e2e-test.sh`, `e2e-playwright.sh`, `offline-integrity-test.sh`, `test-typescript.sh`) runs as the developer, refuses root, and writes only under `/tmp/arkfile-*` directories owned by that developer. `e2e-test.sh` also points `HOME` at `/tmp/arkfile-e2e-test-data/home` so CLI session files and the agent socket never touch the developer's real home directory.
+**Rule**: scripts that change the deployment or read root-only deployment state (`dev-reset.sh`, `local-deploy.sh`, `*-update.sh`, `online-integrity-test.sh`, `cli-rss-baseline.sh`, `fdre2e.sh`) require `sudo`. Every other test script (`e2e-test.sh`, `e2e-playwright.sh`, `offline-integrity-test.sh`, `kotlin-live-interop.sh`, `test-typescript.sh`) runs as the developer, refuses root, and writes only under `/tmp/arkfile-*` directories owned by that developer. `e2e-test.sh` also points `HOME` at `/tmp/arkfile-e2e-test-data/home` so CLI session files and the agent socket never touch the developer's real home directory.
 
 #### `fdre2e.sh` (repository root)
 **Purpose**: Full local reset and test sequence  

@@ -17,6 +17,7 @@ type shareEnvelopeConformanceFixture struct {
 	FileID                  string `json:"file_id"`
 	FEKHex                  string `json:"fek_hex"`
 	DownloadTokenBase64     string `json:"download_token_base64"`
+	DownloadTokenHashBase64 string `json:"download_token_hash_base64"`
 	Filename                string `json:"filename"`
 	SizeBytes               int64  `json:"size_bytes"`
 	SHA256                  string `json:"sha256"`
@@ -103,6 +104,13 @@ func TestShareEnvelopeSharedFixtureDecrypt(t *testing.T) {
 		envelope.SizeBytes != fixture.SizeBytes ||
 		envelope.SHA256 != fixture.SHA256 {
 		t.Fatal("share envelope metadata does not match shared fixture")
+	}
+	gotHash, err := HashDownloadToken(fixture.DownloadTokenBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotHash != fixture.DownloadTokenHashBase64 {
+		t.Fatal("download token hash does not match shared fixture")
 	}
 }
 

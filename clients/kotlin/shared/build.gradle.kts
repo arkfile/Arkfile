@@ -84,6 +84,30 @@ tasks.named<Test>("jvmTest") {
     useJUnitPlatform()
     systemProperty("arkfile.repo", repoRoot.absolutePath)
     systemProperty("arkfile.native.path", linuxNativeSo.absolutePath)
+    System.getenv("ARKFILE_BUNDLE_INTEROP_DIR")?.takeIf { it.isNotBlank() }?.let {
+        systemProperty("arkfile.bundle.interop", it)
+    }
+    System.getenv("ARKFILE_LIVE_PHASE")?.takeIf { it.isNotBlank() }?.let {
+        systemProperty("arkfile.live.phase", it)
+    }
+    System.getenv("ARKFILE_LIVE_DIR")?.takeIf { it.isNotBlank() }?.let {
+        systemProperty("arkfile.live.dir", it)
+    }
+    System.getenv("ARKFILE_LIVE_SERVER")?.takeIf { it.isNotBlank() }?.let {
+        systemProperty("arkfile.live.server", it)
+    }
+    System.getenv("ARKFILE_LIVE_USERNAME")?.takeIf { it.isNotBlank() }?.let {
+        systemProperty("arkfile.live.username", it)
+    }
+    System.getenv("ARKFILE_LIVE_PASSWORD")?.takeIf { it.isNotBlank() }?.let {
+        systemProperty("arkfile.live.password", it)
+    }
+    System.getenv("ARKFILE_LIVE_CUSTOM_PASSWORD")?.takeIf { it.isNotBlank() }?.let {
+        systemProperty("arkfile.live.custom.password", it)
+    }
+    System.getenv("ARKFILE_LIVE_SHARE_PASSWORD")?.takeIf { it.isNotBlank() }?.let {
+        systemProperty("arkfile.live.share.password", it)
+    }
     timeout.set(Duration.ofMinutes(20))
 }
 

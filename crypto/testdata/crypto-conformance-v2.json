@@ -56,6 +56,7 @@
     "file_id": "12345678-90ab-cdef-1234-567890abcdef",
     "fek_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
     "download_token_base64": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8=",
+    "download_token_hash_base64": "TY0nT/fhdq+XepWgBVyMXzR404ZANDoGDO6JPlbzmVc=",
     "filename": "share-vector.bin",
     "size_bytes": 6291456,
     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",

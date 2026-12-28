@@ -6,7 +6,7 @@
 
 Run from the repository root and stop immediately if any step fails.
 
-Who runs what: scripts that change the deployment or read root-only deployment state (`dev-reset.sh`, `online-integrity-test.sh`) require `sudo`. Every other step runs as your regular user and refuses root. Developer-mode scripts write only under `/tmp/arkfile-*` directories owned by you (mode 700) and never into the repository. `/tmp/arkfile-e2e-test-data` is the single handoff between `e2e-test.sh`, `online-integrity-test.sh` (which only reads it), and `e2e-playwright.sh`; `dev-reset.sh` wipes it and `/tmp/arkfile-integrity-test-data` so every reset starts from clean test state. Playwright traces and screenshots land in `/tmp/arkfile-e2e-test-data/playwright/results` and are kept only when a run fails.
+Who runs what: scripts that change the deployment or read root-only deployment state (`dev-reset.sh`, `online-integrity-test.sh`) require `sudo`. Every other step runs as your regular user and refuses root. `kotlin-live-interop.sh` also runs as that same user after `e2e-test.sh`. Developer-mode scripts write only under `/tmp/arkfile-*` directories owned by you (mode 700) and never into the repository. `/tmp/arkfile-e2e-test-data` is the single handoff between `e2e-test.sh`, `online-integrity-test.sh` (which only reads it), and `e2e-playwright.sh`; `dev-reset.sh` wipes it and `/tmp/arkfile-integrity-test-data` so every reset starts from clean test state. Playwright traces and screenshots land in `/tmp/arkfile-e2e-test-data/playwright/results` and are kept only when a run fails.
 
 `e2e-playwright.sh` installs Playwright Chromium and Headless Shell into `$HOME/.cache/ms-playwright` when either is missing (`bunx playwright install chromium`, needs network).
 
@@ -58,7 +58,7 @@ sudo bash scripts/dev-reset.sh
 bash scripts/testing/offline-integrity-test.sh
 ```
 
-   The conformance group also runs the Subscription Bridge Protocol v1 fixture suite, pins `subbridge/testdata/protocol-v1.json` by SHA-256, and checks identifier, pairing-root, and canonical auth boundaries. The state group applies a short callback matrix: illegal event/status pairs, stale `state_version`, canceled-then-renewed, and `event_id` reuse with different body bytes.
+   The conformance group also runs the Subscription Bridge Protocol v1 fixture suite, pins `subbridge/testdata/protocol-v1.json` by SHA-256, and checks identifier, pairing-root, and canonical auth boundaries. The state group applies a short callback matrix: illegal event/status pairs, stale `state_version`, canceled-then-renewed, and `event_id` reuse with different body bytes. The parsers and kotlin groups run the shared Kotlin JVM fixture, parser, sanitizer, and Go/Kotlin `.arkbackup` interop checks. Those groups need JDK 21.
 
 6. **Primary CLI E2E test** (no sudo):
 
@@ -79,6 +79,14 @@ sudo bash scripts/testing/online-integrity-test.sh
 ```bash
 bash scripts/testing/e2e-playwright.sh
 ```
+
+9. **Kotlin live interop test** (no sudo; same user as step 6, after e2e):
+
+```bash
+bash scripts/testing/kotlin-live-interop.sh
+```
+
+   This creates a dedicated user, registers and logs in through the Kotlin shared client, then round-trips account and custom files, a share, and `.arkbackup` bundles with `arkfile-client`. It also checks that the live `/api/config/argon2`, password-requirements, chunking, and file-tags endpoints match the repo parameter files.
 
 The full reset-plus-test sequence for a local dev machine is `sudo bash fdre2e.sh`, which runs `dev-reset.sh` as root and then drops to your user for `e2e-test.sh` and `e2e-playwright.sh`.
 
