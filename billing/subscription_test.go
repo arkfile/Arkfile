@@ -25,6 +25,10 @@ func TestValidateSubscriptionBridgePayloadRejectsMalformedWireValues(t *testing.
 		"cancel mismatch":  func(payload *subbridge.CallbackPayload) { payload.CancelAtPeriodEnd = true },
 		"blank plan":       func(payload *subbridge.CallbackPayload) { payload.PlanID = "\u2003" },
 		"overlong plan":    func(payload *subbridge.CallbackPayload) { payload.PlanID = strings.Repeat("a", 129) },
+		"activated expired": func(payload *subbridge.CallbackPayload) {
+			payload.EventType = "subscription.activated"
+			payload.Status = "expired"
+		},
 	}
 	for name, mutate := range tests {
 		payload := *base

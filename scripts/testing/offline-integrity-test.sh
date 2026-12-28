@@ -90,6 +90,9 @@ preflight() {
     if [ "$SELECTED_GROUP" = "all" ] || [ "$SELECTED_GROUP" = "conformance" ] || [ "$SELECTED_GROUP" = "fuzz" ]; then
         require_file "$PROJECT_ROOT/crypto/testdata/crypto-conformance-v2.json" || return 1
     fi
+    if [ "$SELECTED_GROUP" = "all" ] || [ "$SELECTED_GROUP" = "conformance" ]; then
+        require_file "$PROJECT_ROOT/subbridge/testdata/protocol-v1.json" || return 1
+    fi
 
     source "$PROJECT_ROOT/scripts/setup/build-config.sh"
     init_fido_paths
@@ -134,6 +137,8 @@ run_group() {
 
 run_conformance() {
     go test ./crypto -run '^(TestBuildChunkAAD_CrossLanguageVector|TestAADSharedFixture|TestPasswordKDFConformance|TestAESGCMSharedFixture|TestOwnerEnvelopeSharedFixtureDecrypt|TestShareEnvelopeSharedFixture(Decrypt|RejectsTampering)|TestArgon2ConformanceFixture|TestMetadataFieldSharedFixture)$' -count=1 || return 1
+    go test ./subbridge -count=1 || return 1
+    go test ./billing -run '^TestValidBridgeIdentifierBoundaries$' -count=1 || return 1
     (
         cd client/static/js || exit 1
         bun test \
@@ -172,6 +177,9 @@ run_short_fuzzing() {
 run_state_invariants() {
     go test ./handlers \
         -run '^(TestClaimUploadCompletionIsSingleWinner|TestReleaseUploadCompletionClaimOnlyReopensCompletingState|TestDownloadShareChunk_AtomicDoubleSpendBlocked|TestDownloadShareChunk_AtomicConditionalFailure)$' \
+        -count=1 || return 1
+    go test ./billing \
+        -run '^(TestValidateSubscriptionBridgePayloadRejectsMalformedWireValues|TestProcessSubscriptionBridgeCallback_ActivatedCreatesSubscription|TestProcessSubscriptionBridgeCallback_Idempotent|TestProcessSubscriptionBridgeCallback_IgnoresOutOfOrderAndFindsExpiredRow|TestProcessSubscriptionBridgeCallback_CanceledAndExpired|TestProcessSubscriptionBridgeCallback_StoresExactRawBodyHash)$' \
         -count=1 || return 1
     go test ./logging -run '^TestSecurityEventSensitiveDataExclusion$' -count=1
 }

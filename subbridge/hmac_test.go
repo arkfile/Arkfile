@@ -174,6 +174,106 @@ func TestWebhookSignatureRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSignStartTokenPayloadContainsOnlyProtocolFields(t *testing.T) {
+	keys := testKeys(t)
+	iat := time.Now().UTC().Unix()
+	token, err := SignStartToken(keys.Token, StartTokenPayload{
+		CheckoutID: "subchk_privacy",
+		PlanID:     "plan_dev_250gb",
+		ReturnURL:  "https://example.com/?subscription=return",
+		Iat:        iat,
+		Exp:        iat + 300,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(token, ".")
+	body, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]interface{}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	allowed := map[string]struct{}{
+		"checkout_id": {},
+		"plan_id":     {},
+		"return_url":  {},
+		"iat":         {},
+		"exp":         {},
+	}
+	if len(payload) != len(allowed) {
+		t.Fatalf("start token fields = %v, want only protocol fields", payload)
+	}
+	for key := range payload {
+		if _, ok := allowed[key]; !ok {
+			t.Fatalf("start token contains unexpected field %q", key)
+		}
+	}
+	for _, forbidden := range []string{"username", "email", "account", "account_id"} {
+		if _, ok := payload[forbidden]; ok {
+			t.Fatalf("start token must not contain %q", forbidden)
+		}
+	}
+}
+
+func TestVerifyStartTokenRejectsPaddedBase64(t *testing.T) {
+	keys := testKeys(t)
+	iat := time.Now().UTC().Unix()
+	token, err := SignStartToken(keys.Token, StartTokenPayload{
+		CheckoutID: "subchk_pad",
+		PlanID:     "plan_dev_250gb",
+		ReturnURL:  "https://example.com/",
+		Iat:        iat,
+		Exp:        iat + 300,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(token, ".")
+	if _, err := VerifyStartToken(keys.Token, parts[0]+"="+"."+parts[1]); err == nil {
+		t.Fatal("padded token payload should fail")
+	}
+	if _, err := VerifyStartToken(keys.Token, parts[0]+".="+parts[1]); err == nil {
+		t.Fatal("padded token signature should fail")
+	}
+}
+
+func TestVerifyWebhookSignatureRejectsLeadingZeroTimestamp(t *testing.T) {
+	keys := testKeys(t)
+	body := []byte(`{"event_id":"evt_leading_zero"}`)
+	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
+	mac := hmac.New(sha256.New, keys.Callback[:])
+	mac.Write([]byte("0" + ts + "."))
+	mac.Write(body)
+	header := "t=0" + ts + ",v1=" + hex.EncodeToString(mac.Sum(nil))
+	if err := VerifyWebhookSignature(keys.Callback, body, header); err == nil {
+		t.Fatal("leading-zero signature timestamp should fail")
+	}
+}
+
+func TestVerifyBridgeGETRejectsNonCanonicalHeaders(t *testing.T) {
+	keys := testKeys(t)
+	path := "/v1/subscriptions/sub_abc"
+	valid := SignBridgeGET(keys.Reconcile, "GET", path)
+	parts := strings.SplitN(valid, " ", 2)
+	if len(parts) != 2 {
+		t.Fatalf("unexpected auth header: %q", valid)
+	}
+	macParts := strings.Split(parts[1], ",")
+	for name, header := range map[string]string{
+		"padded":     "Subscription-Bridge-HMAC  " + parts[1],
+		"uppercase":  parts[0] + " " + macParts[0] + ",v1=" + strings.ToUpper(strings.TrimPrefix(macParts[1], "v1=")),
+		"reordered":  parts[0] + " " + macParts[1] + "," + macParts[0],
+		"whitespace": parts[0] + " " + macParts[0] + ", " + macParts[1],
+	} {
+		if err := VerifyBridgeGET(keys.Reconcile, "GET", path, header); err == nil {
+			t.Fatalf("%s reconcile header should fail", name)
+		}
+	}
+}
+
 func TestVerifyWebhookSignatureRejectsNonCanonicalHeaders(t *testing.T) {
 	keys := testKeys(t)
 	body := []byte(`{"event_id":"evt_header"}`)

@@ -2,6 +2,7 @@ package subbridge
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"time"
 )
+
+const protocolV1FixtureSHA256 = "ee8733a264a941ef184c9495b85bb895449fc839728b516b331eea26cf579875"
 
 type protocolFixture struct {
 	PairingRoot struct {
@@ -48,6 +51,18 @@ type protocolFixture struct {
 	Snapshot struct {
 		BodyJSON string `json:"body_json_utf8"`
 	} `json:"snapshot"`
+}
+
+func TestProtocolV1FixtureBytesPinned(t *testing.T) {
+	body, err := os.ReadFile("testdata/protocol-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	got := hex.EncodeToString(sum[:])
+	if got != protocolV1FixtureSHA256 {
+		t.Fatalf("protocol-v1.json SHA-256 = %s, want %s", got, protocolV1FixtureSHA256)
+	}
 }
 
 func loadProtocolFixture(t *testing.T) protocolFixture {

@@ -140,6 +140,9 @@ func AdminCleanupTestUser(c echo.Context) error {
 		table string
 		query string
 	}{
+		{"subscription_events", "DELETE FROM subscription_events WHERE username = ?"},
+		{"user_subscriptions", "DELETE FROM user_subscriptions WHERE username = ?"},
+		{"subscription_checkouts", "DELETE FROM subscription_checkouts WHERE username = ?"},
 		{"users", "DELETE FROM users WHERE username = ?"},
 		{"opaque_user_data", "DELETE FROM opaque_user_data WHERE username = ?"},
 		{"user_mfa_credentials", "DELETE FROM user_mfa_credentials WHERE username = ?"},

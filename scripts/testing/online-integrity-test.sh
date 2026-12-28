@@ -5,6 +5,8 @@
 
 set -uo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 SERVER_URL="${SERVER_URL:-https://localhost:8443}"
 ADMIN_USERNAME="${ADMIN_USERNAME:-arkfile-dev-admin}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-DevAdmin2025!SecureInitialPassword}"
@@ -40,6 +42,8 @@ TESTS_RUN=0
 TESTS_PASSED=0
 CANARY_FILE=""
 TEST_ROOT_READY=false
+MOCK_BRIDGE_PID=""
+PROTOCOL_CHECK=""
 
 log_info() {
     printf '[INFO] %s\n' "$1"
@@ -105,8 +109,17 @@ cleanup_user() {
     return "$failed"
 }
 
+stop_mock_subscription_bridge() {
+    if [ -n "$MOCK_BRIDGE_PID" ] && kill -0 "$MOCK_BRIDGE_PID" 2>/dev/null; then
+        kill "$MOCK_BRIDGE_PID" 2>/dev/null || true
+        wait "$MOCK_BRIDGE_PID" 2>/dev/null || true
+    fi
+    MOCK_BRIDGE_PID=""
+}
+
 cleanup() {
     stop_agent
+    stop_mock_subscription_bridge
     cleanup_user
     if [ "$TEST_ROOT_READY" = true ]; then
         rm -rf "$TEST_ROOT"
@@ -139,8 +152,11 @@ preflight() {
     require_command sha256sum || return 1
     require_command timeout || return 1
     require_command /usr/bin/time || return 1
+    require_command date || return 1
     require_file "$CLIENT" || return 1
     require_file "$ADMIN" || return 1
+    require_file "$PROJECT_ROOT/scripts/testing/subscription-bridge-mock.go" || return 1
+    require_file "$PROJECT_ROOT/scripts/testing/subscription-protocol-check.go" || return 1
 
     if [ "$(id -u)" -ne 0 ]; then
         log_error "Online integrity must run as root."
@@ -833,6 +849,300 @@ scan_changed_files() {
     done <"$list"
 }
 
+secrets_value() {
+    local key="$1"
+    awk -F= -v key="$key" '$1 == key {print substr($0, index($0, "=") + 1); exit}' "$SECRETS_FILE" | tr -d '\r'
+}
+
+find_go_binary() {
+    if command -v go >/dev/null 2>&1; then
+        command -v go
+        return 0
+    fi
+    local path
+    for path in /usr/local/go/bin/go /usr/local/bin/go /usr/bin/go; do
+        if [ -x "$path" ]; then
+            printf '%s\n' "$path"
+            return 0
+        fi
+    done
+    return 1
+}
+
+prepare_go_build_env() {
+    mkdir -p "$TEST_ROOT/gocache" || return 1
+    export GOCACHE="$TEST_ROOT/gocache"
+    if [ -n "${SUDO_USER:-}" ]; then
+        local sudo_home
+        sudo_home="$(getent passwd "$SUDO_USER" | awk -F: '{print $6}')"
+        if [ -n "$sudo_home" ] && [ -d "$sudo_home/go/pkg/mod" ]; then
+            export GOMODCACHE="$sudo_home/go/pkg/mod"
+        fi
+    fi
+}
+
+build_go_helper() {
+    local output="$1"
+    local source="$2"
+    local go_bin
+    go_bin="$(find_go_binary)" || {
+        log_error "Go is required to build $source"
+        return 1
+    }
+    prepare_go_build_env || return 1
+    (
+        cd "$PROJECT_ROOT" || exit 1
+        "$go_bin" build -o "$output" "$source"
+    )
+}
+
+start_mock_subscription_bridge() {
+    local pairing_root="$1"
+    local mock_bin="$TEST_ROOT/subscription-bridge-mock"
+    local mock_log="$TEST_ROOT/subscription-bridge-mock.log"
+    local e2e_mock="/tmp/arkfile-e2e-test-data/subscription-bridge-mock"
+
+    if curl -s --connect-timeout 1 http://127.0.0.1:8787/health >/dev/null 2>&1; then
+        log_error "Port 8787 is already in use; stop the leftover mock bridge first"
+        return 1
+    fi
+
+    if ! build_go_helper "$mock_bin" "$PROJECT_ROOT/scripts/testing/subscription-bridge-mock.go"; then
+        if [ -x "$e2e_mock" ]; then
+            log_info "Reusing the mock Subscription Bridge binary built by e2e-test.sh"
+            cp "$e2e_mock" "$mock_bin" || return 1
+        else
+            log_error "Could not build mock Subscription Bridge"
+            return 1
+        fi
+    fi
+    chmod 700 "$mock_bin"
+
+    : >"$mock_log"
+    SUBSCRIPTION_BRIDGE_PAIRING_ROOT="$pairing_root" \
+        ARKFILE_WEBHOOK_URL="${SERVER_URL}/api/webhooks/subscription-bridge" \
+        "$mock_bin" >>"$mock_log" 2>&1 &
+    MOCK_BRIDGE_PID=$!
+
+    local attempt
+    for attempt in $(seq 1 60); do
+        if curl -s --connect-timeout 1 http://127.0.0.1:8787/health >/dev/null 2>&1; then
+            return 0
+        fi
+        if ! kill -0 "$MOCK_BRIDGE_PID" 2>/dev/null; then
+            log_error "Mock Subscription Bridge exited early"
+            cat "$mock_log" >&2
+            MOCK_BRIDGE_PID=""
+            return 1
+        fi
+        sleep 1
+    done
+    log_error "Mock Subscription Bridge did not become ready"
+    cat "$mock_log" >&2
+    stop_mock_subscription_bridge
+    return 1
+}
+
+integrity_user_token() {
+    jq -r '.access_token // empty' "$HOME/.arkfile-session.json" 2>/dev/null
+}
+
+admin_subscription_json() {
+    local output
+    if output="$("$ADMIN" --server-url "$SERVER_URL" --tls-insecure \
+        subscriptions show --user "$INTEGRITY_USERNAME" --json 2>/dev/null)"; then
+        printf '%s\n' "$output"
+        return 0
+    fi
+    admin_login || return 1
+    "$ADMIN" --server-url "$SERVER_URL" --tls-insecure \
+        subscriptions show --user "$INTEGRITY_USERNAME" --json
+}
+
+same_unix_second() {
+    local left right
+    left="$(date -u -d "$1" +%s 2>/dev/null || true)"
+    right="$(date -u -d "$2" +%s 2>/dev/null || true)"
+    [ -n "$left" ] && [ "$left" = "$right" ]
+}
+
+post_bridge_webhook() {
+    local body_file="$1"
+    local signature="$2"
+    curl -sk -o /dev/null -w '%{http_code}' -X POST \
+        -H "Content-Type: application/json" \
+        -H "Subscription-Bridge-Signature: $signature" \
+        --data-binary @"$body_file" \
+        "$SERVER_URL/api/webhooks/subscription-bridge"
+}
+
+run_subscription_protocol() {
+    local bridge_enabled pairing_root bridge_url user_token
+    local checkout_raw checkout_http checkout_body checkout_id checkout_url
+    local start_token start_http activate_out subscription_ref
+    local snapshot_json admin_before admin_after replay_out
+    local unknown_body missing_body oversized_body bad_sig unknown_sig missing_sig
+    local webhook_http credits_json expire_out
+
+    bridge_enabled="$(secrets_value ARKFILE_SUBSCRIPTION_BRIDGE_ENABLED)"
+    pairing_root="$(secrets_value ARKFILE_SUBSCRIPTION_BRIDGE_PAIRING_ROOT)"
+    bridge_url="$(secrets_value ARKFILE_SUBSCRIPTION_BRIDGE_URL)"
+    if [ "$bridge_enabled" != "true" ] || [ -z "$pairing_root" ] || [ -z "$bridge_url" ]; then
+        log_error "Development deployment must enable the subscription bridge for protocol checks"
+        return 1
+    fi
+
+    PROTOCOL_CHECK="$TEST_ROOT/subscription-protocol-check"
+    if ! build_go_helper "$PROTOCOL_CHECK" "$PROJECT_ROOT/scripts/testing/subscription-protocol-check.go"; then
+        log_error "Could not build subscription protocol helper"
+        return 1
+    fi
+    chmod 700 "$PROTOCOL_CHECK"
+
+    start_mock_subscription_bridge "$pairing_root" || return 1
+
+    user_token="$(integrity_user_token)"
+    if [ -z "$user_token" ]; then
+        log_error "Integrity user session token is missing"
+        return 1
+    fi
+
+    checkout_raw="$(curl -sk -w '\n%{http_code}' -X POST \
+        -H "Authorization: Bearer $user_token" \
+        -H "Content-Type: application/json" \
+        -d '{"plan_id":"plan_dev_250gb"}' \
+        "$SERVER_URL/api/subscriptions/checkout")"
+    checkout_http="$(printf '%s\n' "$checkout_raw" | tail -n1)"
+    checkout_body="$(printf '%s\n' "$checkout_raw" | sed '$d')"
+    checkout_id="$(printf '%s\n' "$checkout_body" | jq -r '.data.checkout_id // empty')"
+    checkout_url="$(printf '%s\n' "$checkout_body" | jq -r '.data.checkout_url // empty')"
+    if [ "$checkout_http" != "200" ] || [ -z "$checkout_id" ] || [ -z "$checkout_url" ]; then
+        log_error "Checkout did not return a signed bridge URL (http=$checkout_http): $checkout_body"
+        return 1
+    fi
+    case "$checkout_url" in
+        "${bridge_url%/}/v1/start?token="*) ;;
+        *)
+            log_error "checkout_url is not the configured bridge start URL: $checkout_url"
+            return 1
+            ;;
+    esac
+
+    if ! start_token="$("$PROTOCOL_CHECK" verify-start \
+        --pairing-root "$pairing_root" \
+        --checkout-url "$checkout_url" \
+        --checkout-id "$checkout_id" \
+        --plan-id "plan_dev_250gb" \
+        --forbid-username "$INTEGRITY_USERNAME")"; then
+        log_error "Checkout start token failed protocol verification"
+        return 1
+    fi
+    printf 'bridge_pairing_root\t%s\n' "$pairing_root" >>"$CANARY_FILE"
+    printf 'bridge_start_token\t%s\n' "$start_token" >>"$CANARY_FILE"
+
+    start_http="$(curl -s -o /dev/null -w '%{http_code}' "$checkout_url")"
+    if [ "$start_http" != "302" ]; then
+        log_error "Mock bridge rejected the checkout start token (http=$start_http)"
+        return 1
+    fi
+
+    activate_out="$(curl -s -X POST "http://127.0.0.1:8787/v1/mock/activate" \
+        -H "Content-Type: application/json" \
+        -d "{\"checkout_id\":\"$checkout_id\"}")"
+    subscription_ref="$(printf '%s\n' "$activate_out" | jq -r '.subscription_ref // empty')"
+    if [ -z "$subscription_ref" ] || ! printf '%s\n' "$activate_out" | jq -e '.status == "delivered"' >/dev/null 2>&1; then
+        log_error "Mock bridge activate failed: $activate_out"
+        return 1
+    fi
+
+    if ! snapshot_json="$("$PROTOCOL_CHECK" fetch-snapshot \
+        --bridge-url "$bridge_url" \
+        --pairing-root "$pairing_root" \
+        --subscription-ref "$subscription_ref")"; then
+        log_error "Reconcile snapshot fetch failed"
+        return 1
+    fi
+    admin_before="$(admin_subscription_json)" || {
+        log_error "Could not read stored subscription after activate"
+        return 1
+    }
+    if [ "$(printf '%s\n' "$snapshot_json" | jq -r '.subscription_ref')" != "$subscription_ref" ] ||
+        [ "$(printf '%s\n' "$admin_before" | jq -r '.subscription.subscription_ref')" != "$subscription_ref" ] ||
+        [ "$(printf '%s\n' "$snapshot_json" | jq -r '.checkout_id')" != "$checkout_id" ] ||
+        [ "$(printf '%s\n' "$admin_before" | jq -r '.subscription.checkout_id')" != "$checkout_id" ] ||
+        [ "$(printf '%s\n' "$snapshot_json" | jq -r '.status')" != "$(printf '%s\n' "$admin_before" | jq -r '.subscription.status')" ] ||
+        [ "$(printf '%s\n' "$snapshot_json" | jq -r '.state_version')" != "$(printf '%s\n' "$admin_before" | jq -r '.subscription.state_version')" ] ||
+        ! same_unix_second \
+            "$(printf '%s\n' "$snapshot_json" | jq -r '.current_period_start')" \
+            "$(printf '%s\n' "$admin_before" | jq -r '.subscription.current_period_start')" ||
+        ! same_unix_second \
+            "$(printf '%s\n' "$snapshot_json" | jq -r '.current_period_end')" \
+            "$(printf '%s\n' "$admin_before" | jq -r '.subscription.current_period_end')"; then
+        log_error "Reconcile snapshot does not match Arkfile stored state"
+        log_error "snapshot=$snapshot_json"
+        log_error "stored=$admin_before"
+        return 1
+    fi
+
+    replay_out="$(curl -s -X POST "http://127.0.0.1:8787/v1/mock/replay" \
+        -H "Content-Type: application/json" \
+        -d "{\"subscription_ref\":\"$subscription_ref\"}")"
+    admin_after="$(admin_subscription_json)" || {
+        log_error "Could not re-read stored subscription after callback replay"
+        return 1
+    }
+    if ! printf '%s\n' "$replay_out" | jq -e '.success == true' >/dev/null 2>&1 ||
+        [ "$admin_before" != "$admin_after" ]; then
+        log_error "Duplicate callback changed stored subscription state"
+        return 1
+    fi
+
+    unknown_body="$TEST_ROOT/webhook-unknown.json"
+    missing_body="$TEST_ROOT/webhook-missing.json"
+    oversized_body="$TEST_ROOT/webhook-oversized.bin"
+    printf '%s\n' '{"protocol":"subscription-bridge","version":1,"event_id":"evt_unknown","event_type":"subscription.activated","checkout_id":"subchk_unknown","subscription_ref":"sub_unknown","plan_id":"plan_dev_250gb","state_version":1,"status":"active","current_period_start":"2026-01-01T00:00:00Z","current_period_end":"2026-02-01T00:00:00Z","cancel_at_period_end":false,"state_changed_at":"2026-01-01T00:00:00Z","extra":true}' >"$unknown_body"
+    printf '%s\n' '{"protocol":"subscription-bridge","version":1,"event_id":"evt_missing","event_type":"subscription.activated","checkout_id":"subchk_missing","subscription_ref":"sub_missing","plan_id":"plan_dev_250gb","state_version":1,"current_period_start":"2026-01-01T00:00:00Z","current_period_end":"2026-02-01T00:00:00Z","cancel_at_period_end":false,"state_changed_at":"2026-01-01T00:00:00Z"}' >"$missing_body"
+    dd if=/dev/zero bs=65537 count=1 status=none | tr '\0' 'a' >"$oversized_body"
+
+    unknown_sig="$("$PROTOCOL_CHECK" sign-callback --pairing-root "$pairing_root" --body-file "$unknown_body")" || return 1
+    missing_sig="$("$PROTOCOL_CHECK" sign-callback --pairing-root "$pairing_root" --body-file "$missing_body")" || return 1
+    printf 'bridge_callback_signature\t%s\n' "$unknown_sig" >>"$CANARY_FILE"
+
+    webhook_http="$(post_bridge_webhook "$unknown_body" "t=1,v1=deadbeef")"
+    if [ "$webhook_http" != "401" ]; then
+        log_error "Bad webhook signature returned HTTP $webhook_http, want 401"
+        return 1
+    fi
+    webhook_http="$(post_bridge_webhook "$unknown_body" "$unknown_sig")"
+    if [ "$webhook_http" != "400" ]; then
+        log_error "Unknown webhook field returned HTTP $webhook_http, want 400"
+        return 1
+    fi
+    webhook_http="$(post_bridge_webhook "$missing_body" "$missing_sig")"
+    if [ "$webhook_http" != "400" ]; then
+        log_error "Missing webhook field returned HTTP $webhook_http, want 400"
+        return 1
+    fi
+    webhook_http="$(post_bridge_webhook "$oversized_body" "t=1,v1=deadbeef")"
+    if [ "$webhook_http" != "413" ]; then
+        log_error "Oversized webhook body returned HTTP $webhook_http, want 413"
+        return 1
+    fi
+
+    expire_out="$(curl -s -X POST "http://127.0.0.1:8787/v1/mock/expire" \
+        -H "Content-Type: application/json" \
+        -d "{\"subscription_ref\":\"$subscription_ref\"}")"
+    credits_json="$(curl -sk -H "Authorization: Bearer $user_token" "$SERVER_URL/api/credits")"
+    if ! printf '%s\n' "$expire_out" | jq -e '.status == "expired"' >/dev/null 2>&1 ||
+        [ "$(printf '%s\n' "$credits_json" | jq -r '.billing_mode // empty')" = "subscribed" ]; then
+        log_error "Could not expire integrity subscription after protocol checks: expire=$expire_out credits=$credits_json"
+        return 1
+    fi
+
+    stop_mock_subscription_bridge
+    log_ok "Subscription Bridge protocol checks passed"
+}
+
 run_delta_inspection() {
     # The admin login from the start of the run may have ended after 15 minutes
     # without an admin request; the closing admin steps need a fresh one.
@@ -860,6 +1170,7 @@ main() {
     capture_baseline || exit 1
 
     record_group canary-flows run_canary_flows || exit 1
+    record_group subscription-protocol run_subscription_protocol || exit 1
     if [ "$SKIP_RESOURCES" != true ]; then
         record_group streaming-memory run_resource_measurements || exit 1
         record_group interruption-cleanup run_interruption_checks || exit 1

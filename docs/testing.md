@@ -58,6 +58,8 @@ sudo bash scripts/dev-reset.sh
 bash scripts/testing/offline-integrity-test.sh
 ```
 
+   The conformance group also runs the Subscription Bridge Protocol v1 fixture suite, pins `subbridge/testdata/protocol-v1.json` by SHA-256, and checks identifier, pairing-root, and canonical auth boundaries. The state group applies a short callback matrix: illegal event/status pairs, stale `state_version`, canceled-then-renewed, and `event_id` reuse with different body bytes.
+
 6. **Primary CLI E2E test** (no sudo):
 
 ```bash
@@ -69,6 +71,8 @@ bash scripts/testing/e2e-test.sh
 ```bash
 sudo bash scripts/testing/online-integrity-test.sh
 ```
+
+   After the privacy canary flows, this script starts the mock Subscription Bridge again and checks the live consumer contract: signed checkout start URL, token field privacy, mock `/v1/start` acceptance, reconcile snapshot agreement with the stored row, fail-closed webhook status codes, and that the pairing root, start token, and callback signature do not appear in post-baseline logs or database deltas.
 
 8. **Playwright E2E test** (no sudo; same user as step 6):
 
