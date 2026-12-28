@@ -213,7 +213,7 @@ if [ "$RUN_FUZZ" = "true" ]; then
     mkdir -p "$SAN_ROOT/fuzz-cache"
     for target in "${FUZZ_TARGETS[@]}"; do
         echo "[FUZZ] Running ${target} (${FUZZ_TIME}) against ASan+UBSan C archives..."
-        "$GO_BIN" test -tags arkfile_cgo_sanitizers -fuzzcachedir="$SAN_ROOT/fuzz-cache" -run='^$' -fuzz="^${target}$" -fuzztime="${FUZZ_TIME}" ./auth
+        GOCACHE="$SAN_ROOT/fuzz-cache" "$GO_BIN" test -tags arkfile_cgo_sanitizers -run='^$' -fuzz="^${target}$" -fuzztime="${FUZZ_TIME}" ./auth
     done
     echo "[OK] All OPAQUE fuzz targets completed cleanly"
 fi
