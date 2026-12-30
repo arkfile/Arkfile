@@ -729,6 +729,22 @@ button.password-modal-btn-submit:not(.hidden):not(.password-toggle-btn):not(.tag
     font-size: 0.9rem;
 }
 
+.file-list-toolbar .danger-button {
+    background-color: var(--coral);
+    color: var(--salt);
+}
+
+.file-list-toolbar .danger-button:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--coral) 85%, var(--salt));
+}
+
+.file-list-toolbar .danger-button:disabled,
+.file-list-toolbar .btn-primary:disabled,
+.file-list-toolbar .btn-secondary:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
 .file-list-load-status {
     padding: 0.5rem 0;
     color: var(--foam-2);

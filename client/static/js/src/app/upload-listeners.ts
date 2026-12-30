@@ -84,6 +84,15 @@ export function clearUploadSelection(): void {
   clearPendingSelection();
 }
 
+/** Clear the optional upload tag field and its multi-file note. */
+export function clearUploadTagsField(): void {
+  const input = document.getElementById('uploadTagsInput') as HTMLInputElement | null;
+  if (input) {
+    input.value = '';
+  }
+  updateUploadTagsBatchNote(0);
+}
+
 /** Snapshot of files currently queued for upload (base-name display only). */
 export function getPendingUploadFiles(): File[] {
   return pendingSelection.files.slice();

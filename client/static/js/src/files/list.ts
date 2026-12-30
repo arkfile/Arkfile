@@ -43,6 +43,7 @@ import {
 } from './selection';
 import { downloadSelectedFiles } from './download-batch';
 import { exportSelectedFiles } from './export-batch';
+import { deleteOwnerFile, deleteSelectedFiles } from './delete-batch';
 import {
   mergeUniqueByFileId,
   pageMadeNoProgress,
@@ -814,6 +815,7 @@ function ensureSelectionToolbar(): void {
       <button type="button" id="selectAllMatchingFilterBtn" class="btn-secondary">Select all matching filter</button>
       <button type="button" id="downloadSelectedBtn" class="btn-primary" disabled>Download selected</button>
       <button type="button" id="exportSelectedBtn" class="btn-secondary" disabled>Export selected</button>
+      <button type="button" id="deleteSelectedBtn" class="danger-button" disabled>Delete all selected</button>
       <button type="button" id="clearSelectionBtn" class="btn-secondary">Clear selection</button>
       <span class="selection-count" id="selectionCount"></span>
     `;
@@ -870,6 +872,23 @@ function ensureSelectionToolbar(): void {
     );
   });
 
+  document.getElementById('deleteSelectedBtn')?.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    const selected = getVisibleDecryptedFiles().filter((f) => isFileSelected(f.file_id));
+    const cached = decryptedListCache.filter((f) => isFileSelected(f.file_id));
+    const chosen = cached.length > 0 ? cached : selected;
+    void deleteSelectedFiles(
+      chosen.map((f) => ({
+        file_id: f.file_id,
+        filename: f.metadata_decrypted ? f.filename : '',
+      })),
+    ).then(async (result) => {
+      if (!result.cancelled && result.succeeded.length > 0) {
+        await loadFiles();
+      }
+    });
+  });
+
   onSelectionChange(() => {
     updateSelectionToolbar(getVisibleDecryptedFiles().map((f) => f.file_id));
   });
@@ -879,6 +898,7 @@ function updateSelectionToolbar(visibleIds: string[]): void {
   const countEl = document.getElementById('selectionCount');
   const downloadBtn = document.getElementById('downloadSelectedBtn') as HTMLButtonElement | null;
   const exportBtn = document.getElementById('exportSelectedBtn') as HTMLButtonElement | null;
+  const deleteBtn = document.getElementById('deleteSelectedBtn') as HTMLButtonElement | null;
   const selectAllShown = document.getElementById('selectAllShownCheckbox') as HTMLInputElement | null;
   const n = getSelectedCount();
   if (countEl) {
@@ -891,6 +911,10 @@ function updateSelectionToolbar(visibleIds: string[]): void {
   if (exportBtn) {
     exportBtn.disabled = n === 0;
     exportBtn.textContent = n > 0 ? `Export selected (${n})` : 'Export selected';
+  }
+  if (deleteBtn) {
+    deleteBtn.disabled = n === 0;
+    deleteBtn.textContent = n > 0 ? `Delete all selected (${n})` : 'Delete all selected';
   }
   if (selectAllShown) {
     const state = visibleSelectionState(visibleIds);
@@ -1150,17 +1174,9 @@ async function confirmAndDeleteFile(fileId: string, filename: string): Promise<v
   if (!confirmed) return;
 
   try {
-    const response = await authenticatedFetch(`/api/files/${fileId}`, {
-      method: 'DELETE',
-    });
-
-    if (response.ok) {
-      showSuccess(`File deleted: ${displayName}`);
-      await loadFiles();
-    } else {
-      const data = await response.json().catch(() => ({}));
-      showError(data.message || `Failed to delete file (HTTP ${response.status})`);
-    }
+    await deleteOwnerFile(fileId);
+    showSuccess(`File deleted: ${displayName}`);
+    await loadFiles();
   } catch (error) {
     console.error('Delete file error:', error);
     showError('An error occurred while deleting the file.');

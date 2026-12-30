@@ -58,6 +58,10 @@ File tags are optional labels -- up to 5 tags of up to 32 characters per file --
 
 Yes, in either client. In the web app, clear any active tag filter, choose Select all matching filter, and click Download selected. From the command line, run arkfile-client download with the 'all' flag and an output directory. Files wrapped with your Account Password decrypt and save first; files protected by a separate custom password follow afterward, displaying any saved password hint before prompting for that file's password.
 
+## How do I delete several files at once?
+
+In the web app, the desktop app, or the Android app, select the files you want to remove, or choose Select all matching filter, then choose Delete all selected. The app asks you to confirm because deletion cannot be undone. Export a backup first if you still need those files. Each selected file is deleted on its own through the same delete action used for a single file.
+
 ## How do I export encrypted .arkbackup bundles, and will existing backups be overwritten?
 
 In the web app, select individual files, all visible files, or all files matching your filter -- with no filter active, that selects your whole vault -- and choose Export selected. With arkfile-client you can likewise export one file, listed files, tagged files, or your entire vault into a directory, with each file saved as its own standalone .arkbackup bundle rather than a combined archive. Export never asks for a password because the bundles remain encrypted.

@@ -149,6 +149,7 @@ class AppModel {
     var shareCustomPassword by mutableStateOf("")
     var createdShare by mutableStateOf<CreatedShare?>(null)
     var confirmDelete by mutableStateOf<VaultFile?>(null)
+    var confirmDeleteSelected by mutableStateOf(false)
     var customDownload by mutableStateOf<VaultFile?>(null)
     var customDownloadPassword by mutableStateOf("")
     var customDownloadHint by mutableStateOf("")
@@ -740,6 +741,7 @@ class AppModel {
                 uploadCustom = null
                 uploadHint = null
                 uploadTagList = emptyList()
+                uploadTags = ""
             }
             busy = false
             transferring = uploadRest.isNotEmpty() || downloadRest.isNotEmpty() || customDownload != null || exportRest.isNotEmpty()
@@ -912,11 +914,49 @@ class AppModel {
                 VaultService(current.http, current.username).delete(file.fileId)
             }
             confirmDelete = null
+            selectedIds = selectedIds - file.fileId
             reloadFiles()
             status = "File deleted."
         } catch (err: Exception) {
             error = err.userMessage()
             status = ""
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun deleteSelected() {
+        val current = session ?: return
+        if (!current.approved) {
+            error = "This account is waiting for approval. File deletes stay closed until then."
+            return
+        }
+        val files = current.files.filter { it.fileId in selectedIds }
+        if (files.isEmpty()) {
+            error = "Select at least one file."
+            return
+        }
+        if (busy) return
+        busy = true
+        error = null
+        confirmDeleteSelected = false
+        val deleted = mutableListOf<String>()
+        try {
+            for (file in files) {
+                status = "Deleting ${file.name}..."
+                withContext(Dispatchers.IO) {
+                    VaultService(current.http, current.username).delete(file.fileId)
+                }
+                deleted += file.fileId
+            }
+            selectedIds = selectedIds - deleted.toSet()
+            reloadFiles()
+            status = if (deleted.size == 1) "File deleted." else "Deleted ${deleted.size} files."
+        } catch (err: Exception) {
+            selectedIds = selectedIds - deleted.toSet()
+            reloadFiles()
+            error = err.userMessage()
+            status = if (deleted.isEmpty()) "" else "Deleted ${deleted.size} file(s) before the failure."
         } finally {
             busy = false
         }
@@ -1738,6 +1778,7 @@ fun ArkfileApp(model: AppModel) {
     MaterialTheme(colorScheme = arkfileColors(), typography = arkfileTypography()) {
         Box(Modifier.fillMaxSize().statusBarsPadding()) {
         ConfirmDeleteDialog(model, scope)
+        ConfirmDeleteSelectedDialog(model, scope)
         ShareResultDialog(model)
         HostWarningDialog(model, scope)
         SecretDialog(model)
@@ -2588,19 +2629,34 @@ private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope,
         singleLine = true,
         enabled = !model.busy,
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { scope.launch { model.downloadSelected() } }, enabled = filesOpen && !model.busy) {
-            Text("Download selected", color = Foam1)
-        }
-        OutlinedButton(onClick = { scope.launch { model.exportSelected() } }, enabled = filesOpen && !model.busy) {
-            Text("Export selected", color = Foam1)
-        }
-    }
     val filter = runCatching { if (model.tagFilter.isBlank()) emptyList() else parseFilterTags(model.tagFilter) }.getOrNull()
     if (filter == null) {
         Text("Those filter tags are not valid.", color = Coral)
     }
     val visible = if (filter == null) emptyList() else session.files.filter { fileHasAllTags(it.tags, filter) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = {
+            model.selectedIds = visible.map { it.fileId }.toSet()
+        }, enabled = filesOpen && !model.busy && visible.isNotEmpty()) {
+            Text("Select all matching filter", color = Foam1)
+        }
+        OutlinedButton(onClick = { scope.launch { model.downloadSelected() } }, enabled = filesOpen && !model.busy && model.selectedIds.isNotEmpty()) {
+            Text("Download selected", color = Foam1)
+        }
+        OutlinedButton(onClick = { scope.launch { model.exportSelected() } }, enabled = filesOpen && !model.busy && model.selectedIds.isNotEmpty()) {
+            Text("Export selected", color = Foam1)
+        }
+        Button(
+            onClick = { model.confirmDeleteSelected = true },
+            enabled = filesOpen && !model.busy && model.selectedIds.isNotEmpty(),
+            colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Salt),
+        ) {
+            Text("Delete all selected")
+        }
+        OutlinedButton(onClick = { model.selectedIds = emptySet() }, enabled = !model.busy && model.selectedIds.isNotEmpty()) {
+            Text("Clear selection", color = Foam1)
+        }
+    }
     if (visible.isEmpty()) {
         Text(if (session.files.isEmpty()) "No files yet." else "No files match those tags.", color = Foam2)
     }
@@ -3007,6 +3063,33 @@ private fun ConfirmDeleteDialog(model: AppModel, scope: kotlinx.coroutines.Corou
         },
         dismissButton = {
             TextButton(onClick = { model.confirmDelete = null }, enabled = !model.busy) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun ConfirmDeleteSelectedDialog(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
+    if (!model.confirmDeleteSelected) return
+    val selected = model.session?.files?.filter { it.fileId in model.selectedIds }.orEmpty()
+    val count = selected.size.coerceAtLeast(model.selectedIds.size)
+    val names = selected.map { it.name }
+    val shown = names.take(8)
+    val extra = if (names.size > 8) "\n...and ${names.size - 8} more" else ""
+    val list = if (shown.isEmpty()) "" else "\n" + shown.joinToString("\n") + extra
+    val noun = if (count == 1) "file" else "files"
+    AlertDialog(
+        onDismissRequest = { if (!model.busy) model.confirmDeleteSelected = false },
+        title = { DialogTitle(if (count == 1) "Delete 1 selected file" else "Delete $count selected files") },
+        text = { Text("You are about to permanently delete $count $noun.$list\n\nThis cannot be undone. Export a backup first if you still need ${if (count == 1) "this file" else "these files"}.") },
+        confirmButton = {
+            Button(
+                onClick = { scope.launch { model.deleteSelected() } },
+                enabled = !model.busy,
+                colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Salt),
+            ) { Text(if (count == 1) "Delete 1 file" else "Delete $count files") }
+        },
+        dismissButton = {
+            TextButton(onClick = { model.confirmDeleteSelected = false }, enabled = !model.busy) { Text("Cancel") }
         },
     )
 }

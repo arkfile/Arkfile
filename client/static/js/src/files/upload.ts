@@ -82,6 +82,7 @@ import {
   getPendingUploadFiles,
   setActiveUploadAbortController,
   clearUploadSelection,
+  clearUploadTagsField,
 } from '../app/upload-listeners.js';
 
 // Types
@@ -1304,6 +1305,10 @@ export async function handleFileUpload(): Promise<void> {
     uploadButton.disabled = true;
   }
 
+  // Tags are already captured in batchOptions. Clear the field as soon as
+  // the upload starts so a later batch does not reuse the previous tags.
+  clearUploadTagsField();
+
   const phaseLabels: Record<string, string> = {
     'deriving-key': 'Deriving encryption key...',
     'hashing': 'Computing file hash...',
@@ -1383,6 +1388,7 @@ export async function handleFileUpload(): Promise<void> {
 
     // Clear the form regardless of outcome (matches single-file behavior).
     clearUploadSelection();
+    clearUploadTagsField();
     const customPasswordInput = document.getElementById('filePassword') as HTMLInputElement | null;
     if (customPasswordInput) customPasswordInput.value = '';
     if (hintInput) hintInput.value = '';

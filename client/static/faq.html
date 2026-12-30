@@ -117,6 +117,11 @@
         </section>
 
         <section class="faq-section">
+            <h2>How do I delete several files at once?</h2>
+            <p>In the web app, the desktop app, or the Android app, select the files you want to remove, or choose Select all matching filter, then choose Delete all selected. The app asks you to confirm because deletion cannot be undone. Export a backup first if you still need those files. Each selected file is deleted on its own through the same delete action used for a single file.</p>
+        </section>
+
+        <section class="faq-section">
             <h2>How do I export encrypted .arkbackup bundles, and will existing backups be overwritten?</h2>
             <p>In the web app, select individual files, all visible files, or all files matching your filter -- with no filter active, that selects your whole vault -- and choose Export selected. With arkfile-client you can likewise export one file, listed files, tagged files, or your entire vault into a directory, with each file saved as its own standalone .arkbackup bundle rather than a combined archive. Export never asks for a password because the bundles remain encrypted.</p>
             <p>When your browser writes into a chosen folder (or when arkfile-client exports to a directory), bundles are named after your original files, such as photo.png.arkbackup, and existing bundles are never overwritten: any case-insensitive name collision receives a numbered name like photo-1.png.arkbackup instead. Only passing an explicit single-file output path in arkfile-client replaces an existing file, and only after the new export finishes cleanly. Keep in mind that anyone who can browse your local backup folder can read those bundle filenames on disk even though file contents, tags, and hints stay encrypted; if you want filenames hidden on disk, store the folder privately or rename the bundle files, as decryption always restores the true name from inside the encrypted bundle. Browsers without folder-picker support save separate downloads named by file identifier instead.</p>
