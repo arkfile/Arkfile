@@ -2,11 +2,11 @@
 
 # Arkfile: Overview for Agents
 
-Arkfile is designed as a Privacy-First File Vault over S3. It enables file backup for file owners, with client-side encryption happening via the Web Crypto API in browsers or using the `arkfile-client` CLI tool (which handles both encryption and upload/download in a single streaming operation). It can interface with any number of backend storage systems that are S3 compatible in order to store client-side encrypted files.
+Arkfile is designed as a Privacy-First File Vault over S3. It enables file backup for file owners, with client-side encryption happening via the Web Crypto API in browsers or using the `arkfile-client` CLI tool (which handles both encryption and upload/download in a single streaming operation). Kotlin desktop and Android apps under `clients/kotlin/` are a third client. They share one Compose UI and vault protocol, use `libarkfile_native` through JNI, and must stay interoperable with the website and `arkfile-client`. It can interface with any number of backend storage systems that are S3 compatible in order to store client-side encrypted files.
 
 It is vital to maintain the Privacy-First design of the app and to preserve and protect user privacy end-to-end in all the work that we do.
 
-We use OPAQUE for authentication, so that passwords are never sent to the server for logging in. (The libopaque C-library via CGO is used on the server side and libopaque WASM is used on the client side in the browser. The Go CLI utils like `arkfile-client` use libopaque C-library via CGO as well.)
+We use OPAQUE for authentication, so that passwords are never sent to the server for logging in. (The libopaque C-library via CGO is used on the server side and libopaque WASM is used on the client side in the browser. The Go CLI utils like `arkfile-client` use libopaque C-library via CGO as well. The Kotlin apps use the same libopaque C stack through JNI in `libarkfile_native`.)
 
 We use client-side encryption to ensure that file data is never sent to the server until and unless it is encrypted with a strong password.
 
@@ -76,6 +76,8 @@ The following tools are critical to use, improve upon and maintain:
 
 - **Test script identity rule:** scripts that change the deployment or read root-only deployment state (`dev-reset.sh`, `local-deploy.sh`, `*-update.sh`, `online-integrity-test.sh`, `cli-rss-baseline.sh`, `fdre2e.sh`) require `sudo`. Every other test script (`e2e-test.sh`, `e2e-playwright.sh`, `offline-integrity-test.sh`, `kotlin-live-interop.sh`, `test-typescript.sh`, `go test`) runs as the developer, refuses root, and writes only under `/tmp/arkfile-*` directories owned by that developer. `scripts/testing/testing-common.sh` holds the shared checks. `e2e-test.sh` points `HOME` at `/tmp/arkfile-e2e-test-data/home` so CLI sessions and the agent socket never touch the developer's real `~/.arkfile-session.json`.
 
+- Kotlin client work lives in `clients/kotlin/`. Shared JVM checks are `./gradlew :shared:jvmTest` from that directory. Live cross-client proof is `bash scripts/testing/kotlin-live-interop.sh` after `e2e-test.sh`. Do not rebuild the Kotlin apps with `dev-reset.sh`. `dev-reset.sh` still rebuilds the server, CLI, and website. AI agents may run the Kotlin JVM tests directly when validating Kotlin changes.
+
 - `go test ./...` - Go unit tests for the whole module (`auth`, `crypto`, `handlers`, `storage`, `cmd/arkfile-admin`, `cmd/arkfile-client`, `cli/*`, `clictap`, and the rest). These complement `e2e-test.sh` but do not replace it. Most packages link libopaque via CGO; CLI and `clictap` packages also need vendored libfido2. A bare `go test ./...` without the same CGO environment as `scripts/setup/build.sh` will fail (for example with a missing `fido.h`). Vendored C libraries must exist under `/var/tmp/arkfile-build` (or `$ARKFILE_BUILD_DIR`); run `dev-reset.sh` or `scripts/setup/build.sh` at least once on the machine before the first unit test run. From the repo root, with no `sudo`:
 
   `source scripts/setup/build-config.sh && export CGO_ENABLED=1 CGO_CFLAGS="$(cli_fido_cgo_cflags)" CGO_LDFLAGS="$(cli_fido_cgo_ldflags "$PWD")" && go test ./...`
@@ -106,7 +108,7 @@ Arkfile uses the same Account Password for two completely independent purposes: 
 
 ## Use Cases & Consistency
 
-At all times consider an essential example of a user on a mobile device with 3 GB of RAM, attempting to encrypt/decrypt/upload/download a 6 GB file. Same for sharing: Consider an anonymous recipient trying to download and decrypt said 6 GB shared file on his mobile device with 3 GB of RAM. The app must work for all such users on contrained devices while respecting our security and privacy requirements. This means all file operations must used chunked streaming strategies, for example. There also must be only one way to do things for a given client type. e.g. for a Go CLI client, there must be only one way to encrypt and upload files, and download and decrypt files. Same for the TypeScript Web App frontend client functions. As much as possible strive to ensure that the Go CLI client functions and the TypeScript frontend functions mirror each other in naming, structure and logic for said critical functions too.
+At all times consider an essential example of a user on a mobile device with 3 GB of RAM, attempting to encrypt/decrypt/upload/download a 6 GB file. Same for sharing: Consider an anonymous recipient trying to download and decrypt said 6 GB shared file on his mobile device with 3 GB of RAM. The app must work for all such users on contrained devices while respecting our security and privacy requirements. This means all file operations must used chunked streaming strategies, for example. There also must be only one way to do things for a given client type. e.g. for a Go CLI client, there must be only one way to encrypt and upload files, and download and decrypt files. Same for the TypeScript Web App frontend client functions. The same one-path rule applies to the Kotlin client: one streaming encrypt/upload path and one streaming download/decrypt path, shared by the desktop and Android apps. As much as possible strive to ensure that the Go CLI client functions, the TypeScript frontend functions, and the Kotlin client functions mirror each other in naming, structure and logic for said critical functions too.
 
 ## Using Git
 
