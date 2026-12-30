@@ -259,17 +259,21 @@ func TestCreateUploadSession_FileIDConflictStableError(t *testing.T) {
 		expectUser()
 		expectUser()
 
-		// BEGIN transaction
+		// Atomic batch start
 		mock.ExpectBegin()
 
 		// Stale-session sweep UPDATE
 		mock.ExpectExec(`UPDATE upload_sessions\s+SET status = 'abandoned'`).
 			WithArgs(username).WillReturnResult(sqlmock.NewResult(0, 0))
 
-		// In-progress count -> 0 (so we're under the cap)
-		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM upload_sessions WHERE owner_username = \? AND status = 'in_progress'`).
-			WithArgs(username).
-			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+		// Per-user cap assertion passes
+		mock.ExpectExec(`CREATE TEMP TABLE _assert .* upload_session_cap`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`INSERT INTO _assert SELECT`).
+			WithArgs(username, maxInProgressUploadSessionsPerUser).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DROP TABLE _assert`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
 	}
 
 	t.Run("conflict in file_metadata", func(t *testing.T) {
@@ -284,10 +288,12 @@ func TestCreateUploadSession_FileIDConflictStableError(t *testing.T) {
 
 		mockStorageGate(mock)
 
-		// file_metadata uniqueness check: row already exists -> conflict
-		mock.ExpectQuery(`SELECT 1 FROM file_metadata WHERE file_id = \? LIMIT 1`).
+		// file_metadata uniqueness assertion fails -> conflict
+		mock.ExpectExec(`CREATE TEMP TABLE _assert .* file_id_unused_meta`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`INSERT INTO _assert SELECT`).
 			WithArgs(validTestFileID).
-			WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(int64(1)))
+			WillReturnError(fmt.Errorf("CHECK constraint failed: file_id_unused_meta"))
 
 		mock.ExpectRollback()
 
@@ -315,15 +321,21 @@ func TestCreateUploadSession_FileIDConflictStableError(t *testing.T) {
 
 		mockStorageGate(mock)
 
-		// file_metadata uniqueness check: no row
-		mock.ExpectQuery(`SELECT 1 FROM file_metadata WHERE file_id = \? LIMIT 1`).
+		// file_metadata uniqueness assertion passes
+		mock.ExpectExec(`CREATE TEMP TABLE _assert .* file_id_unused_meta`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`INSERT INTO _assert SELECT`).
 			WithArgs(validTestFileID).
-			WillReturnError(sql.ErrNoRows)
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DROP TABLE _assert`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
 
-		// upload_sessions uniqueness check: row exists -> conflict
-		mock.ExpectQuery(`SELECT 1 FROM upload_sessions WHERE file_id = \? LIMIT 1`).
+		// upload_sessions uniqueness assertion fails -> conflict
+		mock.ExpectExec(`CREATE TEMP TABLE _assert .* file_id_unused_sessions`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`INSERT INTO _assert SELECT`).
 			WithArgs(validTestFileID).
-			WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(int64(1)))
+			WillReturnError(fmt.Errorf("CHECK constraint failed: file_id_unused_sessions"))
 
 		mock.ExpectRollback()
 

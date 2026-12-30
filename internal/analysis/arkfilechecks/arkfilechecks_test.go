@@ -17,3 +17,7 @@ func TestSecurityEventAnalyzer(t *testing.T) {
 func TestOPAQUEFileKeyAnalyzer(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), OPAQUEFileKeyAnalyzer, "opaquefilekeyfixture")
 }
+
+func TestNoInteractiveTxAnalyzer(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), NoInteractiveTxAnalyzer, "notxfixture")
+}

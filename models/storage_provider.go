@@ -3,6 +3,8 @@ package models
 import (
 	"database/sql"
 	"time"
+
+	"github.com/arkfile/Arkfile/database"
 )
 
 // StorageProviderRecord represents a row in the storage_providers table.
@@ -100,15 +102,21 @@ func UpdateStorageProviderStats(db interface {
 	return err
 }
 
-// IncrementStorageProviderStats adds to the cached object count and size for a provider.
-func IncrementStorageProviderStats(db interface {
-	Exec(string, ...interface{}) (sql.Result, error)
-}, providerID string, objectsDelta int64, sizeBytesDelta int64) error {
-	_, err := db.Exec(`
+// IncrementStorageProviderStatsStmt builds a batch statement updating cached provider stats.
+func IncrementStorageProviderStatsStmt(providerID string, objectsDelta int64, sizeBytesDelta int64) database.Stmt {
+	return database.NewStmt(`
 		UPDATE storage_providers
 		SET total_objects = total_objects + ?, total_size_bytes = total_size_bytes + ?, updated_at = CURRENT_TIMESTAMP
 		WHERE provider_id = ?`,
 		objectsDelta, sizeBytesDelta, providerID,
 	)
+}
+
+// IncrementStorageProviderStats adds to the cached object count and size for a provider.
+func IncrementStorageProviderStats(db interface {
+	Exec(string, ...interface{}) (sql.Result, error)
+}, providerID string, objectsDelta int64, sizeBytesDelta int64) error {
+	stmt := IncrementStorageProviderStatsStmt(providerID, objectsDelta, sizeBytesDelta)
+	_, err := db.Exec(stmt.Query, stmt.Args...)
 	return err
 }

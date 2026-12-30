@@ -474,16 +474,13 @@ func TestShareRateLimitMiddleware_BlocksAndFailsClosed(t *testing.T) {
 	mock.ExpectQuery(`SELECT next_allowed_attempt`).
 		WithArgs("ratelimit-share", sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"next_allowed_attempt"}).AddRow(futureTime))
-	mock.ExpectExec(`INSERT OR IGNORE INTO share_access_attempts`).
-		WithArgs("ratelimit-share", sqlmock.AnyArg()).
-		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT failed_count FROM share_access_attempts`).
+	mock.ExpectQuery(`INSERT INTO share_access_attempts`).
 		WithArgs("ratelimit-share", sqlmock.AnyArg()).
-		WillReturnRows(sqlmock.NewRows([]string{"failed_count"}).AddRow(5))
+		WillReturnRows(sqlmock.NewRows([]string{"failed_count"}).AddRow(int64(6)))
+	mock.ExpectCommit()
 	mock.ExpectExec(`UPDATE share_access_attempts`).
 		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectCommit()
 
 	called := false
 	err := ShareRateLimitMiddleware(func(echo.Context) error {

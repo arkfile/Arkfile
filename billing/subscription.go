@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/arkfile/Arkfile/config"
+	"github.com/arkfile/Arkfile/database"
 	"github.com/arkfile/Arkfile/logging"
 	"github.com/arkfile/Arkfile/models"
 	"github.com/arkfile/Arkfile/subbridge"
@@ -178,130 +179,158 @@ func applySubscriptionBridgeState(db *sql.DB, payload *subbridge.CallbackPayload
 		}
 	}
 
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	existing, err := models.GetUserSubscriptionBySubscriptionRefTx(tx, payload.SubscriptionRef)
-	if err != nil && err != sql.ErrNoRows {
-		return err
-	}
-	if existing != nil {
-		if payload.CheckoutID != existing.CheckoutID {
-			return invalidSubscriptionBridgePayload("subscription checkout mismatch")
-		}
-		if payload.EventType != "subscription.plan_changed" && payload.EventType != "subscription.sync" && payload.PlanID != existing.PlanID {
-			return invalidSubscriptionBridgePayload("subscription plan mismatch")
-		}
-		if payload.StateVersion > existing.StateVersion {
-			if existing.Status == "expired" {
-				return invalidSubscriptionBridgePayload("subscription bridge attempted to regress a terminal state")
-			}
-			if existing.StateChangedAt != nil && stateChangedAt.Before(*existing.StateChangedAt) {
-				return invalidSubscriptionBridgePayload("subscription bridge state_changed_at regressed")
-			}
-			if periodStart.Before(existing.CurrentPeriodStart) || periodEnd.Before(existing.CurrentPeriodEnd) {
-				return invalidSubscriptionBridgePayload("subscription bridge period boundary regressed")
-			}
-		}
-	}
-	disposition := "applied"
-	if existing != nil && payload.StateVersion <= existing.StateVersion {
-		disposition = "ignored_stale"
-	}
-
-	inserted, err := models.TryInsertSubscriptionEventTx(tx,
-		payload.EventID, payload.EventType, payload.SubscriptionRef,
-		payload.CheckoutID, username, payload.PlanID, payload.StateVersion,
-		&stateChangedAt, disposition, "", payloadHash,
-	)
-	if err != nil {
-		return err
-	}
-	if !inserted {
-		var storedPayloadHash string
-		if err := tx.QueryRow(`SELECT payload_hash FROM subscription_events WHERE event_id = ?`, payload.EventID).Scan(&storedPayloadHash); err != nil {
+	const maxOptimisticAttempts = 5
+	for attempt := 0; attempt < maxOptimisticAttempts; attempt++ {
+		existing, err := models.GetUserSubscriptionBySubscriptionRef(db, payload.SubscriptionRef)
+		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
-		if !hmac.Equal([]byte(storedPayloadHash), []byte(payloadHash)) {
-			return invalidSubscriptionBridgePayload("subscription bridge event_id reused with different payload")
+		if existing != nil {
+			if payload.CheckoutID != existing.CheckoutID {
+				return invalidSubscriptionBridgePayload("subscription checkout mismatch")
+			}
+			if payload.EventType != "subscription.plan_changed" && payload.EventType != "subscription.sync" && payload.PlanID != existing.PlanID {
+				return invalidSubscriptionBridgePayload("subscription plan mismatch")
+			}
+			if payload.StateVersion > existing.StateVersion {
+				if existing.Status == "expired" {
+					return invalidSubscriptionBridgePayload("subscription bridge attempted to regress a terminal state")
+				}
+				if existing.StateChangedAt != nil && stateChangedAt.Before(*existing.StateChangedAt) {
+					return invalidSubscriptionBridgePayload("subscription bridge state_changed_at regressed")
+				}
+				if periodStart.Before(existing.CurrentPeriodStart) || periodEnd.Before(existing.CurrentPeriodEnd) {
+					return invalidSubscriptionBridgePayload("subscription bridge period boundary regressed")
+				}
+			}
 		}
-		return tx.Commit()
-	}
-	if disposition == "ignored_stale" {
-		return tx.Commit()
-	}
 
-	if existing == nil {
-		checkout, cerr := models.GetSubscriptionCheckoutTx(tx, payload.CheckoutID)
-		if cerr == sql.ErrNoRows {
-			return invalidSubscriptionBridgePayload("unknown checkout_id")
+		disposition := "applied"
+		if existing != nil && payload.StateVersion <= existing.StateVersion {
+			disposition = "ignored_stale"
 		}
-		if cerr != nil {
-			return cerr
+
+		var stmts []database.Stmt
+		if existing == nil {
+			checkout, cerr := models.GetSubscriptionCheckout(db, payload.CheckoutID)
+			if cerr == sql.ErrNoRows {
+				return invalidSubscriptionBridgePayload("unknown checkout_id")
+			}
+			if cerr != nil {
+				return cerr
+			}
+			if checkout.Username != username {
+				return invalidSubscriptionBridgePayload("checkout username mismatch")
+			}
+
+			stmts = append(stmts, database.AssertStmts(
+				"sub_still_absent",
+				`NOT EXISTS(SELECT 1 FROM user_subscriptions WHERE subscription_ref = ?)`,
+				payload.SubscriptionRef,
+			)...)
+			stmts = append(stmts, database.AssertStmts(
+				"checkout_matches_user",
+				`EXISTS(SELECT 1 FROM subscription_checkouts WHERE checkout_id = ? AND username = ?)`,
+				payload.CheckoutID, username,
+			)...)
+			stmts = append(stmts, models.InsertSubscriptionEventStmt(
+				payload.EventID, payload.EventType, payload.SubscriptionRef,
+				payload.CheckoutID, username, payload.PlanID, payload.StateVersion,
+				&stateChangedAt, disposition, "", payloadHash,
+			))
+
+			newSub := &models.UserSubscription{
+				Username:           username,
+				PlanID:             payload.PlanID,
+				CheckoutID:         payload.CheckoutID,
+				SubscriptionRef:    payload.SubscriptionRef,
+				IsCurrent:          payload.Status != "expired",
+				Status:             payload.Status,
+				Source:             "bridge",
+				StateVersion:       payload.StateVersion,
+				StateChangedAt:     &stateChangedAt,
+				CurrentPeriodStart: periodStart.UTC(),
+				CurrentPeriodEnd:   periodEnd.UTC(),
+				CancelAtPeriodEnd:  payload.CancelAtPeriodEnd,
+			}
+			if payload.Status == "past_due" {
+				newSub.PastDueSince = &stateChangedAt
+			}
+			if payload.Status == "canceled" {
+				newSub.CanceledAt = &stateChangedAt
+			}
+			stmts = append(stmts,
+				models.InsertUserSubscriptionStmt(newSub),
+				models.UpdateSubscriptionCheckoutStmt(payload.CheckoutID, "completed", payload.SubscriptionRef),
+			)
+		} else {
+			stmts = append(stmts, database.AssertStmts(
+				"sub_version_unchanged",
+				`EXISTS(SELECT 1 FROM user_subscriptions WHERE subscription_ref = ? AND state_version = ?)`,
+				payload.SubscriptionRef, existing.StateVersion,
+			)...)
+			stmts = append(stmts, models.InsertSubscriptionEventStmt(
+				payload.EventID, payload.EventType, payload.SubscriptionRef,
+				payload.CheckoutID, username, payload.PlanID, payload.StateVersion,
+				&stateChangedAt, disposition, "", payloadHash,
+			))
+
+			if disposition == "applied" {
+				updated := *existing
+				updated.PlanID = payload.PlanID
+				updated.IsCurrent = payload.Status != "expired"
+				updated.Status = payload.Status
+				updated.StateVersion = payload.StateVersion
+				updated.StateChangedAt = &stateChangedAt
+				updated.CurrentPeriodStart = periodStart.UTC()
+				updated.CurrentPeriodEnd = periodEnd.UTC()
+				updated.CancelAtPeriodEnd = payload.CancelAtPeriodEnd
+
+				switch payload.Status {
+				case "past_due":
+					if updated.PastDueSince == nil {
+						updated.PastDueSince = &stateChangedAt
+					}
+				case "active", "trialing":
+					updated.PastDueSince = nil
+					updated.CanceledAt = nil
+				}
+				if payload.Status == "canceled" && updated.CanceledAt == nil {
+					updated.CanceledAt = &stateChangedAt
+				}
+				stmts = append(stmts, models.UpdateUserSubscriptionStmt(&updated))
+			}
 		}
-		if checkout.Username != username {
+
+		_, batchErr := database.ExecBatch(db, stmts...)
+		if batchErr == nil {
+			return nil
+		}
+
+		// Optimistic retry when a concurrent callback modified this subscription
+		// between our read and our atomic batch.
+		if database.IsConstraintFailure(batchErr, "sub_still_absent") ||
+			database.IsConstraintFailure(batchErr, "sub_version_unchanged") {
+			continue
+		}
+		if database.IsConstraintFailure(batchErr, "checkout_matches_user") {
 			return invalidSubscriptionBridgePayload("checkout username mismatch")
 		}
-		sub := &models.UserSubscription{
-			Username:           username,
-			PlanID:             payload.PlanID,
-			CheckoutID:         payload.CheckoutID,
-			SubscriptionRef:    payload.SubscriptionRef,
-			IsCurrent:          payload.Status != "expired",
-			Status:             payload.Status,
-			Source:             "bridge",
-			StateVersion:       payload.StateVersion,
-			StateChangedAt:     &stateChangedAt,
-			CurrentPeriodStart: periodStart.UTC(),
-			CurrentPeriodEnd:   periodEnd.UTC(),
-			CancelAtPeriodEnd:  payload.CancelAtPeriodEnd,
-		}
-		if payload.Status == "past_due" {
-			sub.PastDueSince = &stateChangedAt
-		}
-		if payload.Status == "canceled" {
-			sub.CanceledAt = &stateChangedAt
-		}
-		if err := models.InsertUserSubscriptionTx(tx, sub); err != nil {
-			if isUniqueConstraintError(err) {
-				return invalidSubscriptionBridgePayload("user already has a current subscription")
+		if isUniqueConstraintError(batchErr) {
+			// Check whether event_id already exists (idempotent duplicate vs payload reuse).
+			var storedPayloadHash string
+			if qErr := db.QueryRow(`SELECT payload_hash FROM subscription_events WHERE event_id = ?`, payload.EventID).Scan(&storedPayloadHash); qErr == nil {
+				if !hmac.Equal([]byte(storedPayloadHash), []byte(payloadHash)) {
+					return invalidSubscriptionBridgePayload("subscription bridge event_id reused with different payload")
+				}
+				return nil
 			}
-			return err
+			return invalidSubscriptionBridgePayload("user already has a current subscription")
 		}
-		if err := models.UpdateSubscriptionCheckoutTx(tx, payload.CheckoutID, "completed", payload.SubscriptionRef); err != nil {
-			return err
-		}
-		return tx.Commit()
+		return batchErr
 	}
 
-	existing.PlanID = payload.PlanID
-	existing.IsCurrent = payload.Status != "expired"
-	existing.Status = payload.Status
-	existing.StateVersion = payload.StateVersion
-	existing.StateChangedAt = &stateChangedAt
-	existing.CurrentPeriodStart = periodStart.UTC()
-	existing.CurrentPeriodEnd = periodEnd.UTC()
-	existing.CancelAtPeriodEnd = payload.CancelAtPeriodEnd
-
-	switch payload.Status {
-	case "past_due":
-		if existing.PastDueSince == nil {
-			existing.PastDueSince = &stateChangedAt
-		}
-	case "active", "trialing":
-		existing.PastDueSince = nil
-		existing.CanceledAt = nil
-	}
-	if payload.Status == "canceled" && existing.CanceledAt == nil {
-		existing.CanceledAt = &stateChangedAt
-	}
-	if err := models.UpdateUserSubscriptionTx(tx, existing); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return fmt.Errorf("subscription state changed concurrently after %d attempts", maxOptimisticAttempts)
 }
 
 func invalidSubscriptionBridgePayload(message string) error {
@@ -450,32 +479,6 @@ func GrantGiftSubscription(db *sql.DB, username, planID string, days int, note, 
 	subRef := "sub_gift_" + strings.ReplaceAll(uuid.New().String(), "-", "")
 	end := now.Add(time.Duration(days) * 24 * time.Hour)
 
-	tx, err := db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	active, err := models.GetActiveUserSubscriptionTx(tx, username)
-	if err != nil && err != sql.ErrNoRows {
-		return nil, err
-	}
-	if active != nil {
-		return nil, fmt.Errorf("user already has an active subscription")
-	}
-
-	if err := models.CreateSubscriptionCheckoutTx(tx, &models.SubscriptionCheckout{
-		CheckoutID: checkoutID,
-		Username:   username,
-		PlanID:     planID,
-		Status:     "completed",
-	}); err != nil {
-		return nil, err
-	}
-	if err := models.UpdateSubscriptionCheckoutTx(tx, checkoutID, "completed", subRef); err != nil {
-		return nil, err
-	}
-
 	sub := &models.UserSubscription{
 		Username:           username,
 		PlanID:             planID,
@@ -489,16 +492,40 @@ func GrantGiftSubscription(db *sql.DB, username, planID string, days int, note, 
 		CurrentPeriodEnd:   end,
 		GiftNote:           note,
 	}
-	if err := models.InsertUserSubscriptionTx(tx, sub); err != nil {
-		return nil, err
-	}
-
 	eventID := "gift_" + uuid.New().String()
 	hash := sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%d", username, planID, days)))
-	if err := models.InsertSubscriptionEventTx(tx, eventID, "gift.granted", subRef, checkoutID, username, planID, 0, &now, "applied", adminUsername, hex.EncodeToString(hash[:])); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
+
+	stmts := make([]database.Stmt, 0, 7)
+	stmts = append(stmts, database.AssertStmts(
+		"no_active_subscription",
+		`NOT EXISTS(
+			SELECT 1 FROM user_subscriptions
+			WHERE username = ? AND is_current = 1 AND (
+				status IN ('active', 'trialing', 'past_due')
+				OR (status = 'canceled' AND datetime(current_period_end) > datetime('now'))
+			)
+		)`,
+		username,
+	)...)
+	stmts = append(stmts,
+		models.CreateSubscriptionCheckoutStmt(&models.SubscriptionCheckout{
+			CheckoutID: checkoutID,
+			Username:   username,
+			PlanID:     planID,
+			Status:     "completed",
+		}),
+		models.UpdateSubscriptionCheckoutStmt(checkoutID, "completed", subRef),
+		models.InsertUserSubscriptionStmt(sub),
+		models.InsertSubscriptionEventStmt(
+			eventID, "gift.granted", subRef, checkoutID, username, planID,
+			0, &now, "applied", adminUsername, hex.EncodeToString(hash[:]),
+		),
+	)
+
+	if _, err := database.ExecBatch(db, stmts...); err != nil {
+		if database.IsConstraintFailure(err, "no_active_subscription") {
+			return nil, fmt.Errorf("user already has an active subscription")
+		}
 		return nil, err
 	}
 

@@ -87,17 +87,14 @@ func TestIssueShareDownloadTicket_InvalidToken(t *testing.T) {
 		WithArgs(testShareID).
 		WillReturnRows(shareRows)
 
-	// recordFailedAttempt after the bad token: INSERT OR IGNORE + tx + SELECT + UPDATE + commit.
-	mock.ExpectExec(`INSERT OR IGNORE INTO share_access_attempts`).
-		WithArgs(testShareID, sqlmock.AnyArg()).
-		WillReturnResult(sqlmock.NewResult(1, 0))
+	// recordFailedAttempt after the bad token: atomic RETURNING upsert batch + penalty update.
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT failed_count FROM share_access_attempts`).
+	mock.ExpectQuery(`INSERT INTO share_access_attempts`).
 		WithArgs(testShareID, sqlmock.AnyArg()).
-		WillReturnRows(sqlmock.NewRows([]string{"failed_count"}).AddRow(0))
+		WillReturnRows(sqlmock.NewRows([]string{"failed_count"}).AddRow(int64(1)))
+	mock.ExpectCommit()
 	mock.ExpectExec(`UPDATE share_access_attempts`).
 		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectCommit()
 
 	err := IssueShareDownloadTicket(c)
 	require.Error(t, err)

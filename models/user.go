@@ -10,6 +10,7 @@ import (
 	"time"
 
 	arkcrypto "github.com/arkfile/Arkfile/crypto"
+	"github.com/arkfile/Arkfile/database"
 	"github.com/arkfile/Arkfile/logging"
 	"github.com/arkfile/Arkfile/utils"
 )
@@ -71,35 +72,28 @@ func isAdminUsername(username string) bool {
 	return false
 }
 
-// CreateUser creates a new user in the database for OPAQUE authentication.
-// When autoApprove is true (the instance default when REQUIRE_APPROVAL=false),
-// the account is created already approved with approved_by set to the
-// "system" sentinel so the audit trail distinguishes system auto-approval
-// from explicit admin approval. Bootstrap sets is_admin after this insert.
-func CreateUser(dbtx DBTX, username, accountKDFSalt string, accountKDFProfile int, autoApprove bool) (*User, error) {
-	// Validate username
+// CreateUserStmt validates registration inputs and builds the INSERT statement
+// for users so callers can combine user creation with other writes in a single
+// atomic database.ExecBatch call.
+func CreateUserStmt(username, accountKDFSalt string, accountKDFProfile int, autoApprove, isAdmin bool) (database.Stmt, *User, error) {
 	if err := validateUsername(username); err != nil {
-		return nil, fmt.Errorf("invalid username: %w", err)
+		return database.Stmt{}, nil, fmt.Errorf("invalid username: %w", err)
 	}
 	decodedSalt, err := base64.StdEncoding.DecodeString(accountKDFSalt)
 	if err != nil {
-		return nil, fmt.Errorf("invalid account KDF salt encoding")
+		return database.Stmt{}, nil, fmt.Errorf("invalid account KDF salt encoding")
 	}
 	if base64.StdEncoding.EncodeToString(decodedSalt) != accountKDFSalt {
-		return nil, fmt.Errorf("account KDF salt must use canonical base64 encoding")
+		return database.Stmt{}, nil, fmt.Errorf("account KDF salt must use canonical base64 encoding")
 	}
 	if err := arkcrypto.ValidatePasswordSalt(decodedSalt); err != nil {
-		return nil, fmt.Errorf("invalid account KDF salt: %w", err)
+		return database.Stmt{}, nil, fmt.Errorf("invalid account KDF salt: %w", err)
 	}
 	if accountKDFProfile != int(arkcrypto.OwnerEnvelopeKDFProfile()) {
-		return nil, fmt.Errorf("unsupported account KDF profile: %d", accountKDFProfile)
+		return database.Stmt{}, nil, fmt.Errorf("unsupported account KDF profile: %d", accountKDFProfile)
 	}
 
-	// Admin access comes only from the is_admin flag. Bootstrap and the dev
-	// admin seeder set that flag. ADMIN_USERNAMES is a deployment check, not
-	// a second way to grant admin access.
-	isAdmin := false
-	approved := autoApprove
+	approved := autoApprove || isAdmin
 	folded := utils.FoldUsername(username)
 
 	// Only system-auto-approved non-admin accounts carry the "system" sentinel
@@ -118,7 +112,7 @@ func CreateUser(dbtx DBTX, username, accountKDFSalt string, accountKDFProfile in
 		approvedAtTime = sql.NullTime{Time: now, Valid: true}
 	}
 
-	result, err := dbtx.Exec(
+	stmt := database.NewStmt(
 		`INSERT INTO users (
 			username, username_folded, account_kdf_salt, account_kdf_profile,
 			storage_limit_bytes, is_admin, is_approved, approved_by, approved_at
@@ -126,17 +120,8 @@ func CreateUser(dbtx DBTX, username, accountKDFSalt string, accountKDFProfile in
 		username, folded, accountKDFSalt, accountKDFProfile,
 		DefaultStorageLimit, isAdmin, approved, approvedByVal, approvedAtVal,
 	)
-	if err != nil {
-		return nil, err
-	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return nil, err
-	}
-
-	return &User{
-		ID:                id,
+	user := &User{
 		Username:          username,
 		AccountKDFSalt:    accountKDFSalt,
 		AccountKDFProfile: accountKDFProfile,
@@ -146,7 +131,32 @@ func CreateUser(dbtx DBTX, username, accountKDFSalt string, accountKDFProfile in
 		IsAdmin:           isAdmin,
 		ApprovedBy:        approvedByStr,
 		ApprovedAt:        approvedAtTime,
-	}, nil
+	}
+	return stmt, user, nil
+}
+
+// CreateUser creates a new user in the database for OPAQUE authentication.
+// When autoApprove is true (the instance default when REQUIRE_APPROVAL=false),
+// the account is created already approved with approved_by set to the
+// "system" sentinel so the audit trail distinguishes system auto-approval
+// from explicit admin approval.
+func CreateUser(dbtx DBTX, username, accountKDFSalt string, accountKDFProfile int, autoApprove bool) (*User, error) {
+	stmt, user, err := CreateUserStmt(username, accountKDFSalt, accountKDFProfile, autoApprove, false)
+	if err != nil {
+		return nil, err
+	}
+
+	result, err := dbtx.Exec(stmt.Query, stmt.Args...)
+	if err != nil {
+		return nil, err
+	}
+
+	id, err := result.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	user.ID = id
+	return user, nil
 }
 
 // UserFoldedExists checks if any user has a conflicting folded username representation
@@ -293,22 +303,39 @@ func (u *User) CheckStorageAvailable(size int64) bool {
 	return (u.TotalStorageBytes + size) <= u.StorageLimitBytes
 }
 
-// UpdateStorageUsage updates the user's total storage (should be called in a transaction)
-func (u *User) UpdateStorageUsage(tx *sql.Tx, deltaBytes int64) error {
-	// deltaBytes can be positive (for additions) or negative (for deletions)
-	newTotal := u.TotalStorageBytes + deltaBytes
-	if newTotal < 0 {
-		newTotal = 0
-	}
+// UpdateStorageUsageStmt builds a relative atomic SQL statement adjusting
+// total_storage_bytes by deltaBytes (clamped at 0) so concurrent uploads and
+// deletes cannot lose updates.
+func UpdateStorageUsageStmt(username string, deltaBytes int64) database.Stmt {
+	return database.NewStmt(
+		`UPDATE users SET total_storage_bytes = MAX(0, total_storage_bytes + ?) WHERE username = ?`,
+		deltaBytes, username,
+	)
+}
 
-	_, err := tx.Exec(
-		"UPDATE users SET total_storage_bytes = ? WHERE id = ?",
-		newTotal, u.ID,
+// UpdateStorageUsageReturningStmt is the RETURNING form of UpdateStorageUsageStmt
+// for use with database.RequestBatch, returning (total_storage_bytes, storage_limit_bytes).
+func UpdateStorageUsageReturningStmt(username string, deltaBytes int64) database.Stmt {
+	return database.QueryStmt(
+		`UPDATE users SET total_storage_bytes = MAX(0, total_storage_bytes + ?) WHERE username = ? RETURNING total_storage_bytes, storage_limit_bytes`,
+		deltaBytes, username,
+	)
+}
+
+// UpdateStorageUsage adjusts the user's total storage using relative SQL arithmetic.
+func (u *User) UpdateStorageUsage(db DBTX, deltaBytes int64) error {
+	_, err := db.Exec(
+		`UPDATE users SET total_storage_bytes = MAX(0, total_storage_bytes + ?) WHERE id = ?`,
+		deltaBytes, u.ID,
 	)
 	if err != nil {
 		return err
 	}
 
+	newTotal := u.TotalStorageBytes + deltaBytes
+	if newTotal < 0 {
+		newTotal = 0
+	}
 	u.TotalStorageBytes = newTotal
 	return nil
 }
@@ -459,34 +486,14 @@ func FlagAllUsersForReregistration(db DBTX) (int64, error) {
 	return res.RowsAffected()
 }
 
-// Delete removes the user and all associated data
+// Delete removes the user and all associated OPAQUE data in one atomic batch.
 func (u *User) Delete(db *sql.DB) error {
-	// Start transaction for atomic deletion
-	tx, err := db.Begin()
-	if err != nil {
-		return fmt.Errorf("failed to start transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	// First, clean up all OPAQUE records using the transaction
-	_, err = tx.Exec(`
-		DELETE FROM opaque_user_data 
-		WHERE username = ?`,
-		u.Username)
-	if err != nil {
-		return fmt.Errorf("failed to delete OPAQUE user data: %w", err)
-	}
-
-	// Delete user record
-	_, err = tx.Exec("DELETE FROM users WHERE id = ?", u.ID)
+	_, err := database.ExecBatch(db,
+		database.NewStmt(`DELETE FROM opaque_user_data WHERE username = ?`, u.Username),
+		database.NewStmt(`DELETE FROM users WHERE id = ?`, u.ID),
+	)
 	if err != nil {
 		return fmt.Errorf("failed to delete user: %w", err)
 	}
-
-	// Commit transaction
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("failed to commit deletion: %w", err)
-	}
-
 	return nil
 }

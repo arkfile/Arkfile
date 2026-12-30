@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/arkfile/Arkfile/crypto"
+	"github.com/arkfile/Arkfile/database"
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
@@ -91,38 +92,33 @@ func StoreWebAuthnPendingSetup(db *sql.DB, username string, backupCodes []string
 		return "", err
 	}
 
-	tx, err := db.Begin()
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-
 	encrypted, err := encryptWebAuthnBlob(username, webAuthnPendingBlob)
 	if err != nil {
 		return "", err
 	}
 
 	credentialID := newCredentialID()
-	_, err = tx.Exec(`
-		INSERT INTO user_mfa_credentials (
-			credential_id, username, method_type, credential_data,
-			enabled, setup_completed, created_at
-		) VALUES (?, ?, 'webauthn', ?, ?, ?, ?)`,
-		credentialID, username, encrypted,
-		false, false, time.Now().UTC(),
-	)
-	if err != nil {
-		return "", fmt.Errorf("store pending webauthn row: %w", err)
+	stmts := []database.Stmt{
+		database.NewStmt(`
+			INSERT INTO user_mfa_credentials (
+				credential_id, username, method_type, credential_data,
+				enabled, setup_completed, created_at
+			) VALUES (?, ?, 'webauthn', ?, ?, ?, ?)`,
+			credentialID, username, encrypted,
+			false, false, time.Now().UTC(),
+		),
 	}
 
 	if issueBackupCodes && len(backupCodes) > 0 {
-		if err := storeBackupCodesTx(tx, username, backupCodes, true); err != nil {
+		backupStmts, err := buildStoreBackupCodesStmts(username, backupCodes, true)
+		if err != nil {
 			return "", err
 		}
+		stmts = append(stmts, backupStmts...)
 	}
 
-	if err := tx.Commit(); err != nil {
-		return "", err
+	if _, err := database.ExecBatch(db, stmts...); err != nil {
+		return "", fmt.Errorf("store pending webauthn row: %w", err)
 	}
 	return credentialID, nil
 }

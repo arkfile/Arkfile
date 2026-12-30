@@ -7,8 +7,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	_ "github.com/rqlite/gorqlite/stdlib"
 )
 
 // OpenMaintenanceDB connects to rqlite using credentials from the environment.
@@ -38,7 +36,7 @@ func OpenMaintenanceDB() (*sql.DB, error) {
 		}
 	}
 
-	db, err := sql.Open("rqlite", dsn)
+	db, err := sql.Open(RqliteDriverName, dsn)
 	if err != nil {
 		return nil, err
 	}

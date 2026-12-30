@@ -357,11 +357,6 @@ func CreditTransactionExistsForProviderID(db DBTX, providerInvoiceID string) (bo
 	return count > 0, nil
 }
 
-// CreditTransactionExistsForProviderIDTx is the transactional variant.
-func CreditTransactionExistsForProviderIDTx(tx *sql.Tx, providerInvoiceID string) (bool, error) {
-	return CreditTransactionExistsForProviderID(tx, providerInvoiceID)
-}
-
 // ListPaidInvoicesWithoutCredit returns paid invoices that have no matching ledger credit row.
 func ListPaidInvoicesWithoutCredit(db *sql.DB) ([]*PaymentInvoice, error) {
 	rows, err := db.Query(`

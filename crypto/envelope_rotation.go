@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+
+	"github.com/arkfile/Arkfile/database"
 )
 
 // Envelope master rotation re-wraps every system_keys row from the old envelope
@@ -55,25 +57,13 @@ func ReencryptAllSystemKeys(db *sql.DB, oldMaster, newMaster []byte) (EnvelopeRo
 		return stats, fmt.Errorf("envelope master keys must be 32 bytes")
 	}
 
-	tx, err := db.Begin()
-	if err != nil {
-		return stats, err
-	}
-	defer tx.Rollback()
-
-	rows, err := tx.Query(`SELECT key_id, key_type, encrypted_data, nonce FROM system_keys`)
+	rows, err := db.Query(`SELECT key_id, key_type, encrypted_data, nonce FROM system_keys`)
 	if err != nil {
 		return stats, fmt.Errorf("failed to list system_keys: %w", err)
 	}
 
-	// Buffer the re-wrapped rows before issuing UPDATEs so we never hold an open
-	// result cursor and a write on the same connection at the same time.
-	type rewrappedRow struct {
-		keyID    string
-		dataHex  string
-		nonceHex string
-	}
-	var updates []rewrappedRow
+	// Buffer every re-wrapped row before submitting all UPDATEs in one atomic batch.
+	var stmts []database.Stmt
 	regenerated := false
 
 	for rows.Next() {
@@ -116,11 +106,10 @@ func ReencryptAllSystemKeys(db *sql.DB, oldMaster, newMaster []byte) (EnvelopeRo
 			return stats, fmt.Errorf("failed to re-encrypt %s under new master: %w", keyID, eerr)
 		}
 
-		updates = append(updates, rewrappedRow{
-			keyID:    keyID,
-			dataHex:  hex.EncodeToString(newData),
-			nonceHex: hex.EncodeToString(newNonce),
-		})
+		stmts = append(stmts, database.NewStmt(
+			`UPDATE system_keys SET encrypted_data = ?, nonce = ? WHERE key_id = ?`,
+			hex.EncodeToString(newData), hex.EncodeToString(newNonce), keyID,
+		))
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -128,20 +117,13 @@ func ReencryptAllSystemKeys(db *sql.DB, oldMaster, newMaster []byte) (EnvelopeRo
 	}
 	rows.Close()
 
-	for _, u := range updates {
-		if _, err := tx.Exec(
-			`UPDATE system_keys SET encrypted_data = ?, nonce = ? WHERE key_id = ?`,
-			u.dataHex, u.nonceHex, u.keyID,
-		); err != nil {
-			return stats, fmt.Errorf("failed to update system key %s: %w", u.keyID, err)
+	if len(stmts) > 0 {
+		if _, err := database.ExecBatch(db, stmts...); err != nil {
+			return stats, fmt.Errorf("failed to commit system_keys re-encryption: %w", err)
 		}
-		stats.RowsRewrapped++
 	}
 
-	if err := tx.Commit(); err != nil {
-		return stats, fmt.Errorf("failed to commit system_keys re-encryption: %w", err)
-	}
-
+	stats.RowsRewrapped = len(stmts)
 	stats.EntityIDRegenerated = regenerated
 	return stats, nil
 }

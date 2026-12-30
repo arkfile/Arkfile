@@ -12,6 +12,7 @@ import (
 	"os"
 	"sync"
 
+	"github.com/arkfile/Arkfile/database"
 	"golang.org/x/crypto/hkdf"
 )
 
@@ -194,60 +195,40 @@ func (km *KeyManager) GetOrGenerateKey(keyID string, keyType string, keySize int
 		return nil, fmt.Errorf("failed to query system_keys: %w", err)
 	}
 
-	// 2. Key not found - use transaction to acquire exclusive lock
-	// This prevents multiple instances from generating different keys simultaneously
-	tx, err := km.db.Begin()
-	if err != nil {
-		return nil, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	// 3. Check again within transaction (another instance may have created it while we waited)
-	err = tx.QueryRow("SELECT encrypted_data, nonce FROM system_keys WHERE key_id = ?", keyID).Scan(&encryptedDataHex, &nonceHex)
-	if err == nil {
-		// Key was created by another instance while we waited for the lock
-		tx.Rollback()
-		encryptedData, err := hex.DecodeString(encryptedDataHex)
-		if err != nil {
-			return nil, fmt.Errorf("failed to decode encrypted data hex: %w", err)
-		}
-		nonce, err := hex.DecodeString(nonceHex)
-		if err != nil {
-			return nil, fmt.Errorf("failed to decode nonce hex: %w", err)
-		}
-		return km.DecryptSystemKey(encryptedData, nonce, keyType)
-	} else if err != sql.ErrNoRows {
-		return nil, fmt.Errorf("failed to query system_keys in transaction: %w", err)
-	}
-
-	// 4. We have the lock and key still doesn't exist - generate it
+	// 2. Key not found -- generate a candidate and insert with INSERT OR IGNORE.
+	// Because key_id is the PRIMARY KEY, at most one concurrent caller wins;
+	// reading the stored row back guarantees every caller returns the exact
+	// same authoritative key material.
 	rawKey := make([]byte, keySize)
 	if _, err := io.ReadFull(rand.Reader, rawKey); err != nil {
 		return nil, fmt.Errorf("failed to generate random key: %w", err)
 	}
 
-	// 5. Encrypt the key
 	encryptedData, nonce, err := km.EncryptSystemKey(rawKey, keyType)
+	SecureClear(rawKey)
 	if err != nil {
 		return nil, err
 	}
 
-	// 6. Insert the key within the transaction
-	// Use hex encoding for BLOBs to ensure compatibility with rqlite/SQLite
-	_, err = tx.Exec(
-		"INSERT INTO system_keys (key_id, key_type, encrypted_data, nonce) VALUES (?, ?, ?, ?)",
+	if _, err := km.db.Exec(
+		"INSERT OR IGNORE INTO system_keys (key_id, key_type, encrypted_data, nonce) VALUES (?, ?, ?, ?)",
 		keyID, keyType, hex.EncodeToString(encryptedData), hex.EncodeToString(nonce),
-	)
-	if err != nil {
+	); err != nil {
 		return nil, fmt.Errorf("failed to insert key: %w", err)
 	}
 
-	// 7. Commit transaction (releases lock)
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("failed to commit transaction: %w", err)
+	if err := km.db.QueryRow("SELECT encrypted_data, nonce FROM system_keys WHERE key_id = ?", keyID).Scan(&encryptedDataHex, &nonceHex); err != nil {
+		return nil, fmt.Errorf("failed to read back system_keys row: %w", err)
 	}
-
-	return rawKey, nil
+	storedEnc, err := hex.DecodeString(encryptedDataHex)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode encrypted data hex: %w", err)
+	}
+	storedNonce, err := hex.DecodeString(nonceHex)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode nonce hex: %w", err)
+	}
+	return km.DecryptSystemKey(storedEnc, storedNonce, keyType)
 }
 
 // SystemKeyMaterial is one raw key row to store via StoreKeysAtomic.
@@ -256,7 +237,7 @@ type SystemKeyMaterial struct {
 	RawKey []byte
 }
 
-// StoreKeysAtomic encrypts and stores multiple keys in a single transaction.
+// StoreKeysAtomic encrypts and stores multiple keys in a single atomic batch.
 // Either every row is written or none are, so paired keys (e.g. OPAQUE private
 // key + OPRF seed) cannot end up half-updated.
 func (km *KeyManager) StoreKeysAtomic(keyType string, keys ...SystemKeyMaterial) error {
@@ -264,28 +245,20 @@ func (km *KeyManager) StoreKeysAtomic(keyType string, keys ...SystemKeyMaterial)
 		return fmt.Errorf("StoreKeysAtomic: no keys provided")
 	}
 
-	tx, err := km.db.Begin()
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
+	stmts := make([]database.Stmt, 0, len(keys))
 	for _, key := range keys {
 		encryptedData, nonce, err := km.EncryptSystemKey(key.RawKey, keyType)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(
+		stmts = append(stmts, database.NewStmt(
 			"REPLACE INTO system_keys (key_id, key_type, encrypted_data, nonce) VALUES (?, ?, ?, ?)",
 			key.KeyID, keyType, hex.EncodeToString(encryptedData), hex.EncodeToString(nonce),
-		)
-		if err != nil {
-			return fmt.Errorf("failed to store system key %s: %w", key.KeyID, err)
-		}
+		))
 	}
 
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("failed to commit system key transaction: %w", err)
+	if _, err := database.ExecBatch(km.db, stmts...); err != nil {
+		return fmt.Errorf("failed to commit system key batch: %w", err)
 	}
 	return nil
 }

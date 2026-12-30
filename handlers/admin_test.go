@@ -160,10 +160,6 @@ func TestDeleteUser_Success_Admin(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	// Mock GetUserByUsername for admin
-
-	mockDB.ExpectBegin()
-
 	// Mock query for user's files using NEW schema with file_id and storage_id
 	fileRows := sqlmock.NewRows([]string{"file_id", "storage_id"}).
 		AddRow("file-id-1", mockFile1).
@@ -180,6 +176,7 @@ func TestDeleteUser_Success_Admin(t *testing.T) {
 	mockDB.ExpectExec("DELETE FROM file_metadata WHERE file_id = ?").WithArgs("file-id-1").WillReturnResult(sqlmock.NewResult(0, 1))
 	mockDB.ExpectExec("DELETE FROM file_metadata WHERE file_id = ?").WithArgs("file-id-2").WillReturnResult(sqlmock.NewResult(0, 1))
 
+	mockDB.ExpectBegin()
 	// Mock deletion of user shares
 	mockDB.ExpectExec("DELETE FROM file_share_keys WHERE owner_username = ?").
 		WithArgs(targetUsername).
@@ -322,13 +319,9 @@ func TestDeleteUser_Error_GetUserFilesError(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
-
 	mockDB.ExpectQuery("SELECT file_id, storage_id FROM file_metadata WHERE owner_username = ?").
 		WithArgs(targetUsername).
 		WillReturnError(fmt.Errorf("DB error fetching user files"))
-
-	mockDB.ExpectRollback()
 
 	err := DeleteUser(c)
 	require.NoError(t, err)
@@ -354,8 +347,6 @@ func TestDeleteUser_Error_StorageRemoveObjectError(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
-
 	fileRows := sqlmock.NewRows([]string{"file_id", "storage_id"}).AddRow("file-id-error", fileWithError)
 	mockDB.ExpectQuery("SELECT file_id, storage_id FROM file_metadata WHERE owner_username = ?").
 		WithArgs(targetUsername).
@@ -364,8 +355,6 @@ func TestDeleteUser_Error_StorageRemoveObjectError(t *testing.T) {
 	storageErr := fmt.Errorf("simulated storage RemoveObject error")
 	mockStorage.On("RemoveObject", mock.Anything, fileWithError, mock.AnythingOfType("storage.RemoveObjectOptions")).
 		Return(storageErr).Once()
-
-	mockDB.ExpectRollback()
 
 	err := DeleteUser(c)
 	require.NoError(t, err)
@@ -393,8 +382,6 @@ func TestDeleteUser_Error_DeleteFileMetadataError(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
-
 	fileRows := sqlmock.NewRows([]string{"file_id", "storage_id"}).AddRow("file-id-meta-error", fileWithError)
 	mockDB.ExpectQuery("SELECT file_id, storage_id FROM file_metadata WHERE owner_username = ?").
 		WithArgs(targetUsername).
@@ -406,8 +393,6 @@ func TestDeleteUser_Error_DeleteFileMetadataError(t *testing.T) {
 	dbErr := fmt.Errorf("simulated DB error deleting metadata")
 	mockDB.ExpectExec("DELETE FROM file_metadata WHERE file_id = ?").WithArgs("file-id-meta-error").
 		WillReturnError(dbErr)
-
-	mockDB.ExpectRollback()
 
 	err := DeleteUser(c)
 	require.NoError(t, err)
@@ -434,13 +419,12 @@ func TestDeleteUser_Error_DeleteFileSharesError(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
-
 	fileRows := sqlmock.NewRows([]string{"file_id", "storage_id"})
 	mockDB.ExpectQuery("SELECT file_id, storage_id FROM file_metadata WHERE owner_username = ?").
 		WithArgs(targetUsername).
 		WillReturnRows(fileRows)
 
+	mockDB.ExpectBegin()
 	dbErr := fmt.Errorf("simulated DB error deleting file shares")
 	mockDB.ExpectExec("DELETE FROM file_share_keys WHERE owner_username = ?").
 		WithArgs(targetUsername).
@@ -453,7 +437,7 @@ func TestDeleteUser_Error_DeleteFileSharesError(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	var resp map[string]interface{}
 	json.Unmarshal(rec.Body.Bytes(), &resp)
-	assert.Equal(t, "Failed to delete user's file shares", resp["message"])
+	assert.Equal(t, "Failed to commit transaction", resp["message"])
 
 	mockStorage.AssertExpectations(t)
 	assert.NoError(t, mockDB.ExpectationsWereMet())
@@ -472,13 +456,12 @@ func TestDeleteUser_Error_DeleteUserRecordError(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
-
 	fileRows := sqlmock.NewRows([]string{"file_id", "storage_id"})
 	mockDB.ExpectQuery("SELECT file_id, storage_id FROM file_metadata WHERE owner_username = ?").
 		WithArgs(targetUsername).
 		WillReturnRows(fileRows)
 
+	mockDB.ExpectBegin()
 	mockDB.ExpectExec("DELETE FROM file_share_keys WHERE owner_username = ?").
 		WithArgs(targetUsername).
 		WillReturnResult(sqlmock.NewResult(0, 0))
@@ -495,7 +478,7 @@ func TestDeleteUser_Error_DeleteUserRecordError(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	var resp map[string]interface{}
 	json.Unmarshal(rec.Body.Bytes(), &resp)
-	assert.Equal(t, "Failed to soft-delete user record", resp["message"])
+	assert.Equal(t, "Failed to commit transaction", resp["message"])
 
 	mockStorage.AssertExpectations(t)
 	assert.NoError(t, mockDB.ExpectationsWereMet())
@@ -514,8 +497,8 @@ func TestDeleteUser_Error_LogAdminActionFailure(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
 	mockDB.ExpectQuery("SELECT file_id, storage_id FROM file_metadata WHERE owner_username = ?").WithArgs(targetUsername).WillReturnRows(sqlmock.NewRows([]string{"file_id", "storage_id"}))
+	mockDB.ExpectBegin()
 	mockDB.ExpectExec("DELETE FROM file_share_keys WHERE owner_username = ?").WithArgs(targetUsername).WillReturnResult(sqlmock.NewResult(0, 0))
 	mockDB.ExpectExec("UPDATE users SET deleted_at = CURRENT_TIMESTAMP WHERE username = ?").WithArgs(targetUsername).WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -530,7 +513,7 @@ func TestDeleteUser_Error_LogAdminActionFailure(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	var resp map[string]interface{}
 	json.Unmarshal(rec.Body.Bytes(), &resp)
-	assert.Equal(t, "Failed to log admin action", resp["message"])
+	assert.Equal(t, "Failed to commit transaction", resp["message"])
 	mockStorage.AssertExpectations(t)
 	assert.NoError(t, mockDB.ExpectationsWereMet())
 }
@@ -551,9 +534,9 @@ func TestUpdateUser_SetAdmin_Success_Admin(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
 	mockDB.ExpectQuery("SELECT 1 FROM users WHERE username = ?").WithArgs(targetUsername).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 
+	mockDB.ExpectBegin()
 	updateSQL := `UPDATE users SET is_admin = \? WHERE username = \?`
 	mockDB.ExpectExec(updateSQL).
 		WithArgs(true, targetUsername).
@@ -596,9 +579,9 @@ func TestUpdateUser_SetStorageLimit_Success_Admin(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
 	mockDB.ExpectQuery("SELECT 1 FROM users WHERE username = ?").WithArgs(targetUsername).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 
+	mockDB.ExpectBegin()
 	updateSQL := `UPDATE users SET storage_limit_bytes = \? WHERE username = \?`
 	mockDB.ExpectExec(updateSQL).
 		WithArgs(newStorageLimit, targetUsername).
@@ -640,12 +623,9 @@ func TestUpdateUser_Error_TargetUserNotFound(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
 	mockDB.ExpectQuery("SELECT 1 FROM users WHERE username = ?").
 		WithArgs(nonExistentUsername).
 		WillReturnError(sql.ErrNoRows)
-
-	mockDB.ExpectRollback()
 
 	err := UpdateUser(c)
 	require.NoError(t, err)
@@ -929,9 +909,7 @@ func TestUpdateUser_RevokeAccess_SelfRevocation(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
 	mockDB.ExpectQuery("SELECT 1 FROM users WHERE username = ?").WithArgs(adminUsername).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-	mockDB.ExpectRollback()
 
 	err := UpdateUser(c)
 	require.NoError(t, err)
@@ -959,9 +937,7 @@ func TestUpdateUser_RevokeAccess_RejectsDirectUnapprove(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
 	mockDB.ExpectQuery("SELECT 1 FROM users WHERE username = ?").WithArgs(targetUsername).WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-	mockDB.ExpectRollback()
 
 	err := UpdateUser(c)
 	require.NoError(t, err)
@@ -1681,8 +1657,6 @@ func TestAdminDeleteFile_Success(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
-
 	// Mock query for file metadata
 	mockDB.ExpectQuery("SELECT storage_id, owner_username FROM file_metadata WHERE file_id = ?").
 		WithArgs(fileID).
@@ -1692,6 +1666,7 @@ func TestAdminDeleteFile_Success(t *testing.T) {
 	// Mock storage removal
 	mockStorage.On("RemoveObject", mock.Anything, storageID, mock.AnythingOfType("storage.RemoveObjectOptions")).Return(nil).Once()
 
+	mockDB.ExpectBegin()
 	// Mock share cascade delete
 	mockDB.ExpectExec("DELETE FROM file_share_keys WHERE file_id = ?").
 		WithArgs(fileID).WillReturnResult(sqlmock.NewResult(0, 2))
@@ -1731,12 +1706,8 @@ func TestAdminDeleteFile_FileNotFound(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
-
 	mockDB.ExpectQuery("SELECT storage_id, owner_username FROM file_metadata WHERE file_id = ?").
 		WithArgs(fileID).WillReturnError(sql.ErrNoRows)
-
-	mockDB.ExpectRollback()
 
 	err := AdminDeleteFile(c)
 	require.NoError(t, err)
@@ -1774,8 +1745,6 @@ func TestAdminDeleteFile_StorageRemoveError(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
-
 	mockDB.ExpectQuery("SELECT storage_id, owner_username FROM file_metadata WHERE file_id = ?").
 		WithArgs(fileID).
 		WillReturnRows(sqlmock.NewRows([]string{"storage_id", "owner_username"}).
@@ -1784,8 +1753,6 @@ func TestAdminDeleteFile_StorageRemoveError(t *testing.T) {
 	// Storage removal fails
 	mockStorage.On("RemoveObject", mock.Anything, storageID, mock.AnythingOfType("storage.RemoveObjectOptions")).
 		Return(fmt.Errorf("storage unavailable")).Once()
-
-	mockDB.ExpectRollback()
 
 	err := AdminDeleteFile(c)
 	require.NoError(t, err)
@@ -1809,8 +1776,6 @@ func TestAdminDeleteFile_ShareCascadeError(t *testing.T) {
 	adminToken := jwt.NewWithClaims(jwt.SigningMethodHS256, adminClaims)
 	c.Set("user", adminToken)
 
-	mockDB.ExpectBegin()
-
 	mockDB.ExpectQuery("SELECT storage_id, owner_username FROM file_metadata WHERE file_id = ?").
 		WithArgs(fileID).
 		WillReturnRows(sqlmock.NewRows([]string{"storage_id", "owner_username"}).
@@ -1818,6 +1783,7 @@ func TestAdminDeleteFile_ShareCascadeError(t *testing.T) {
 
 	mockStorage.On("RemoveObject", mock.Anything, storageID, mock.AnythingOfType("storage.RemoveObjectOptions")).Return(nil).Once()
 
+	mockDB.ExpectBegin()
 	// Share cascade delete fails
 	mockDB.ExpectExec("DELETE FROM file_share_keys WHERE file_id = ?").
 		WithArgs(fileID).WillReturnError(fmt.Errorf("cascade error"))

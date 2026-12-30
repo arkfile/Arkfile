@@ -308,84 +308,7 @@ func CreateUploadSession(c echo.Context) error {
 	// chunk byte-range math (intentional operational metadata -- see docs/security.md).
 	totalChunks := models.CalculateChunkCount(request.TotalSize, int64(request.ChunkSize))
 
-	// Begin transaction
-	tx, err := database.DB.Begin()
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to start transaction")
-	}
-	defer tx.Rollback()
-
-	// Per-user concurrent in-progress upload session cap with opportunistic
-	// stale-session cleanup. Both queries are scoped to the calling user, so
-	// they cannot interfere with other users. The cleanup marks expired
-	// in-progress sessions as 'abandoned' so they no longer count toward the
-	// cap. The count is taken inside the same transaction as the subsequent
-	// INSERT, so we cannot race past the cap.
-	if _, err := tx.Exec(
-		`UPDATE upload_sessions
-		    SET status = 'abandoned', updated_at = CURRENT_TIMESTAMP
-		  WHERE owner_username = ?
-		    AND status = 'in_progress'
-		    AND expires_at < CURRENT_TIMESTAMP`,
-		username,
-	); err != nil {
-		logging.ErrorLogger.Printf("Failed to mark expired upload sessions as abandoned for user %s: %v", username, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to clean up stale upload sessions")
-	}
-
-	var inProgressCount int
-	if err := tx.QueryRow(
-		`SELECT COUNT(*) FROM upload_sessions WHERE owner_username = ? AND status = 'in_progress'`,
-		username,
-	).Scan(&inProgressCount); err != nil {
-		logging.ErrorLogger.Printf("Failed to count in-progress upload sessions for user %s: %v", username, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to verify upload session capacity")
-	}
-	if inProgressCount >= maxInProgressUploadSessionsPerUser {
-		logging.InfoLogger.Printf("Upload session cap reached (%d in-progress, max %d)",
-			inProgressCount, maxInProgressUploadSessionsPerUser)
-		// Stable error code 'too_many_in_progress_uploads' lets clients switch
-		// on a code rather than parsing English.
-		return JSONErrorCodeData(c, http.StatusTooManyRequests,
-			"too_many_in_progress_uploads",
-			fmt.Sprintf("You have %d upload(s) already in progress (max %d). Cancel one or wait for it to complete or expire.", inProgressCount, maxInProgressUploadSessionsPerUser),
-			map[string]interface{}{
-				"in_progress_count": inProgressCount,
-				"max_in_progress":   maxInProgressUploadSessionsPerUser,
-			})
-	}
-
-	// global file_id uniqueness pre-check, inside the same
-	// transaction as the upload_sessions INSERT below. The database UNIQUE
-	// indexes on file_metadata.file_id (column-level) and
-	// upload_sessions.file_id (named idx) are the race-safe authority; this
-	// pre-check exists so that the common non-racing case returns a clean
-	// HTTP 409 with stable code "file_id_conflict" rather than relying on
-	// the driver's error-message text.
-	var existsInMeta int
-	if err := tx.QueryRow(
-		`SELECT 1 FROM file_metadata WHERE file_id = ? LIMIT 1`,
-		fileID,
-	).Scan(&existsInMeta); err == nil {
-		return JSONErrorCode(c, http.StatusConflict, "file_id_conflict",
-			"file_id already in use; retry with a freshly minted UUIDv4")
-	} else if err != sql.ErrNoRows {
-		logging.ErrorLogger.Printf("Failed to check file_metadata uniqueness for file_id %s: %v", fileID, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to check file_id uniqueness")
-	}
-	var existsInSessions int
-	if err := tx.QueryRow(
-		`SELECT 1 FROM upload_sessions WHERE file_id = ? LIMIT 1`,
-		fileID,
-	).Scan(&existsInSessions); err == nil {
-		return JSONErrorCode(c, http.StatusConflict, "file_id_conflict",
-			"file_id already in use; retry with a freshly minted UUIDv4")
-	} else if err != sql.ErrNoRows {
-		logging.ErrorLogger.Printf("Failed to check upload_sessions uniqueness for file_id %s: %v", fileID, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to check file_id uniqueness")
-	}
-
-	// Generate storage ID and calculate padded size
+	// Generate storage ID and calculate padded size before opening the DB batch.
 	storageID := models.GenerateStorageID()
 	paddedSize, err := utils.CalculatePaddedSize(request.TotalSize)
 	if err != nil {
@@ -396,61 +319,93 @@ func CreateUploadSession(c echo.Context) error {
 		return JSONErrorCode(c, http.StatusBadRequest, "padding_too_large", "Padding size exceeds maximum allowed limit (16 MiB)")
 	}
 
-	// Store encrypted metadata as base64 strings directly (no binary conversion)
-	// This eliminates double-encoding issues and simplifies the architecture
-	// Ensure metadata is not already base64-encoded to prevent double-encoding
+	// Store encrypted metadata as base64 strings directly (no binary conversion).
+	// Do NOT re-encode them -- store as-is to prevent double-encoding.
 	encryptedFilename := request.EncryptedFilename
 	filenameNonce := request.FilenameNonce
 	encryptedSha256sum := request.EncryptedSha256sum
 	sha256sumNonce := request.Sha256sumNonce
 	encryptedFek := request.EncryptedFek
+	expiresAt := time.Now().Add(24 * time.Hour)
 
-	// Note: Encrypted metadata values arrive from client already base64-encoded.
-	// Do NOT re-encode them -- store as-is to prevent double-encoding.
-
-	// Create upload session record with encrypted metadata. If the
-	// UNIQUE index on upload_sessions.file_id catches a race between the
-	// pre-check above and this INSERT, surface the same stable
-	// file_id_conflict code so the client can retry uniformly.
-	_, err = tx.Exec(
+	// Atomically abandon expired sessions, enforce the per-user cap, assert
+	// global file_id uniqueness, and reserve the upload_sessions row in one
+	// rqlite batch transaction. External S3 I/O happens after this batch so no
+	// transaction spans network calls.
+	initStmts := make([]database.Stmt, 0, 11)
+	initStmts = append(initStmts, database.NewStmt(
+		`UPDATE upload_sessions
+		    SET status = 'abandoned', updated_at = CURRENT_TIMESTAMP
+		  WHERE owner_username = ?
+		    AND status = 'in_progress'
+		    AND expires_at < CURRENT_TIMESTAMP`,
+		username,
+	))
+	initStmts = append(initStmts, database.AssertStmts(
+		"upload_session_cap",
+		`(SELECT COUNT(*) FROM upload_sessions WHERE owner_username = ? AND status = 'in_progress') < ?`,
+		username, maxInProgressUploadSessionsPerUser,
+	)...)
+	initStmts = append(initStmts, database.AssertStmts(
+		"file_id_unused_meta",
+		`NOT EXISTS(SELECT 1 FROM file_metadata WHERE file_id = ?)`,
+		fileID,
+	)...)
+	initStmts = append(initStmts, database.AssertStmts(
+		"file_id_unused_sessions",
+		`NOT EXISTS(SELECT 1 FROM upload_sessions WHERE file_id = ?)`,
+		fileID,
+	)...)
+	initStmts = append(initStmts, database.NewStmt(
 		"INSERT INTO upload_sessions (id, file_id, encrypted_filename, filename_nonce, encrypted_sha256sum, sha256sum_nonce, encrypted_fek, owner_username, total_size, chunk_size, total_chunks, encrypted_password_hint, password_hint_nonce, encrypted_tags, tags_nonce, password_type, storage_id, padded_size, status, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		sessionID, fileID, encryptedFilename, filenameNonce, encryptedSha256sum, sha256sumNonce, encryptedFek, username, request.TotalSize, request.ChunkSize, totalChunks, request.EncryptedPasswordHint, request.PasswordHintNonce, request.EncryptedTags, request.TagsNonce, request.PasswordType, storageID, paddedSize, "in_progress", time.Now().Add(24*time.Hour),
-	)
-	if err != nil {
-		if isUniqueConstraintFileID(err) {
+		sessionID, fileID, encryptedFilename, filenameNonce, encryptedSha256sum, sha256sumNonce, encryptedFek, username, request.TotalSize, request.ChunkSize, totalChunks, request.EncryptedPasswordHint, request.PasswordHintNonce, request.EncryptedTags, request.TagsNonce, request.PasswordType, storageID, paddedSize, "in_progress", expiresAt,
+	))
+
+	if _, err := database.ExecBatch(database.DB, initStmts...); err != nil {
+		if database.IsConstraintFailure(err, "upload_session_cap") {
+			inProgressCount := maxInProgressUploadSessionsPerUser
+			_ = database.DB.QueryRow(
+				`SELECT COUNT(*) FROM upload_sessions WHERE owner_username = ? AND status = 'in_progress'`,
+				username,
+			).Scan(&inProgressCount)
+			logging.InfoLogger.Printf("Upload session cap reached (%d in-progress, max %d)",
+				inProgressCount, maxInProgressUploadSessionsPerUser)
+			return JSONErrorCodeData(c, http.StatusTooManyRequests,
+				"too_many_in_progress_uploads",
+				fmt.Sprintf("You have %d upload(s) already in progress (max %d). Cancel one or wait for it to complete or expire.", inProgressCount, maxInProgressUploadSessionsPerUser),
+				map[string]interface{}{
+					"in_progress_count": inProgressCount,
+					"max_in_progress":   maxInProgressUploadSessionsPerUser,
+				})
+		}
+		if database.IsConstraintFailure(err, "file_id_unused_meta") ||
+			database.IsConstraintFailure(err, "file_id_unused_sessions") ||
+			isUniqueConstraintFileID(err) {
 			return JSONErrorCode(c, http.StatusConflict, "file_id_conflict",
 				"file_id already in use; retry with a freshly minted UUIDv4")
 		}
-		logging.ErrorLogger.Printf("Failed to insert upload_sessions row for file_id %s: %v", fileID, err)
+		logging.ErrorLogger.Printf("Failed to create upload session for file_id %s: %v", fileID, err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create upload session")
 	}
 
-	// Initialize multipart upload in storage with no identifying metadata
+	// Initialize multipart upload in storage with no identifying metadata.
 	metadata := map[string]string{}
-
 	uploadID, err := storage.Registry.Primary().InitiateMultipartUpload(c.Request().Context(), storageID, metadata)
 	if err != nil {
 		logging.ErrorLogger.Printf("Failed to initiate multipart upload for file_id %s (storage_id: %s) via provider: %v", fileID, storageID, err)
+		_, _ = database.DB.Exec("DELETE FROM upload_sessions WHERE id = ?", sessionID)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to initialize storage upload")
 	}
 
-	// Update upload session with storage upload ID
-	_, err = tx.Exec(
+	// Record storage upload ID on the reserved session row.
+	_, err = database.DB.Exec(
 		"UPDATE upload_sessions SET storage_upload_id = ? WHERE id = ?",
 		uploadID, sessionID,
 	)
 	if err != nil {
-		// Abort the multipart upload if we can't update the database
 		storage.Registry.Primary().AbortMultipartUpload(c.Request().Context(), storageID, uploadID)
+		_, _ = database.DB.Exec("DELETE FROM upload_sessions WHERE id = ?", sessionID)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to update upload session")
-	}
-
-	if err := tx.Commit(); err != nil {
-		// Attempt to abort the storage upload if we can't commit
-		if uploadID != "" {
-			storage.Registry.Primary().AbortMultipartUpload(c.Request().Context(), storageID, uploadID)
-		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to commit transaction")
 	}
 
 	logging.InfoLogger.Printf("Upload session created: %s (file_id: %s, size: %d bytes)",
@@ -461,7 +416,7 @@ func CreateUploadSession(c echo.Context) error {
 		"file_id":      fileID, // Return file_id for client reference
 		"chunk_size":   request.ChunkSize,
 		"total_chunks": totalChunks,
-		"expires_at":   time.Now().Add(24 * time.Hour),
+		"expires_at":   expiresAt,
 	})
 }
 
@@ -501,15 +456,8 @@ func CancelUpload(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("Cannot cancel upload in %s status", status))
 	}
 
-	// Begin transaction
-	tx, err := database.DB.Begin()
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to start transaction")
-	}
-	defer tx.Rollback()
-
-	// Mark the session as canceled
-	_, err = tx.Exec(
+	// Mark the session as canceled (single atomic statement).
+	_, err = database.DB.Exec(
 		"UPDATE upload_sessions SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
 		"canceled", sessionID,
 	)
@@ -522,12 +470,8 @@ func CancelUpload(c echo.Context) error {
 		err = storage.Registry.Primary().AbortMultipartUpload(c.Request().Context(), storageID, storageUploadID)
 		if err != nil {
 			logging.ErrorLogger.Printf("Failed to abort storage upload via storage provider: %v", err)
-			// Continue anyway - we still want to mark the session as canceled in the database
+			// Continue anyway - session is already marked canceled in the database
 		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to commit transaction")
 	}
 
 	discardUploadHashes(sessionID)
@@ -1075,31 +1019,8 @@ func CompleteUpload(c echo.Context) error {
 	}
 	storageCompleted = true
 
-	// Step 6: Begin the final, short-lived transaction now that I/O is complete.
-	tx, err := database.DB.Begin()
-	if err != nil {
-		logging.ErrorLogger.Printf("CRITICAL: Failed to start transaction after completing storage upload for session %s. Orphaned file may exist: %s", sessionID, storageID.String)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to start database transaction")
-	}
-	defer tx.Rollback()
-
-	// Complete only the state claimed by this request.
-	statusResult, err := tx.Exec(
-		`UPDATE upload_sessions
-		 SET status = 'completed', updated_at = CURRENT_TIMESTAMP
-		 WHERE id = ? AND status = 'completing'`,
-		sessionID,
-	)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to update session status")
-	}
-	affected, err := statusResult.RowsAffected()
-	if err != nil || affected != 1 {
-		return echo.NewHTTPError(http.StatusConflict, "Upload completion state changed unexpectedly")
-	}
-
-	// Compute actual stored size from the server's own chunk records.
-	// This is the authoritative byte count of what was actually received and stored.
+	// Step 6: Compute and validate actual stored size from the server's own
+	// chunk records before running the final atomic DB batch.
 	// Scan as interface{} because rqlite returns large sums as float64 in scientific notation.
 	var actualStoredSizeRaw interface{}
 	err = database.DB.QueryRow(
@@ -1137,52 +1058,48 @@ func CompleteUpload(c echo.Context) error {
 		chunkCount = models.CalculateChunkCount(declaredSize, chunkSizeBytes)
 	}
 
-	// Create the final file metadata record with chunk info for resumable downloads.
-	// size_bytes = declaredSize (the encrypted ciphertext size, used for chunk byte-range calculations on download).
-	// padded_size = paddedSize (the actual S3 object size, includes crypto-random padding appended to the last chunk).
-	// encrypted_stream_sha256sum = hash of encrypted data only (pre-padding).
-	// stored_blob_sha256sum = hash of all bytes stored in S3 (encrypted data + padding).
-	_, err = tx.Exec(`
-		INSERT INTO file_metadata (file_id, storage_id, owner_username, encrypted_password_hint, password_hint_nonce, encrypted_tags, tags_nonce, tags_revision, password_type, filename_nonce, encrypted_filename, sha256sum_nonce, encrypted_sha256sum, encrypted_stream_sha256sum, stored_blob_sha256sum, encrypted_fek, size_bytes, padded_size, chunk_count, chunk_size_bytes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		fileID.String, storageID.String, username, encPasswordHint.String, passwordHintNonce.String, encTags.String, tagsNonce.String, passwordType.String, filenameNonce, encryptedFilename, sha256sumNonce, encryptedSha256sum, serverCalculatedHash, storedBlobHash, encryptedFek, declaredSize, paddedSize, chunkCount, chunkSizeBytes,
+	// Finalize upload_sessions, file_metadata, file_storage_locations, provider
+	// stats, and user storage usage in a single atomic batch transaction.
+	completeStmts := make([]database.Stmt, 0, 8)
+	completeStmts = append(completeStmts, database.AssertStmts(
+		"session_is_completing",
+		`EXISTS(SELECT 1 FROM upload_sessions WHERE id = ? AND status = 'completing')`,
+		sessionID,
+	)...)
+	completeStmts = append(completeStmts,
+		database.NewStmt(
+			`UPDATE upload_sessions
+			 SET status = 'completed', updated_at = CURRENT_TIMESTAMP
+			 WHERE id = ? AND status = 'completing'`,
+			sessionID,
+		),
+		database.NewStmt(`
+			INSERT INTO file_metadata (file_id, storage_id, owner_username, encrypted_password_hint, password_hint_nonce, encrypted_tags, tags_nonce, tags_revision, password_type, filename_nonce, encrypted_filename, sha256sum_nonce, encrypted_sha256sum, encrypted_stream_sha256sum, stored_blob_sha256sum, encrypted_fek, size_bytes, padded_size, chunk_count, chunk_size_bytes)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			fileID.String, storageID.String, username, encPasswordHint.String, passwordHintNonce.String, encTags.String, tagsNonce.String, passwordType.String, filenameNonce, encryptedFilename, sha256sumNonce, encryptedSha256sum, serverCalculatedHash, storedBlobHash, encryptedFek, declaredSize, paddedSize, chunkCount, chunkSizeBytes,
+		),
+		models.InsertFileStorageLocationStmt(fileID.String, storage.Registry.PrimaryID(), storageID.String, "active"),
+		models.IncrementStorageProviderStatsStmt(storage.Registry.PrimaryID(), 1, paddedSize),
+		models.UpdateStorageUsageReturningStmt(username, declaredSize),
 	)
+
+	completeResults, err := database.RequestBatch(database.DB, completeStmts...)
 	if err != nil {
+		if database.IsConstraintFailure(err, "session_is_completing") {
+			return echo.NewHTTPError(http.StatusConflict, "Upload completion state changed unexpectedly")
+		}
 		if isUniqueConstraintFileID(err) {
-			// Should not happen: file_id was already reserved by the
-			// upload_sessions row at init time. If we see it here, the
-			// session row's file_id got out of sync with reality.
 			return JSONErrorCode(c, http.StatusConflict, "file_id_conflict",
 				"file_id already in use")
 		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create file metadata")
-	}
-
-	// Record the file's storage location on the primary provider.
-	if err := models.InsertFileStorageLocation(tx, fileID.String, storage.Registry.PrimaryID(), storageID.String, "active"); err != nil {
-		logging.ErrorLogger.Printf("Failed to insert file_storage_location for file %s on provider %s: %v", fileID.String, storage.Registry.PrimaryID(), err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to record storage location")
-	}
-
-	// Update the primary provider's cached object count and total size.
-	if err := models.IncrementStorageProviderStats(tx, storage.Registry.PrimaryID(), 1, paddedSize); err != nil {
-		logging.ErrorLogger.Printf("Failed to update provider stats for %s: %v", storage.Registry.PrimaryID(), err)
-		// Non-fatal: stats can be recalculated later, don't block the upload
-	}
-
-	// Update user's storage usage with the encrypted data size (not padded).
-	// Padding is an infrastructure cost, not counted against user quotas.
-	user, err := models.GetUserByUsername(tx, username)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get user")
-	}
-	if err := user.UpdateStorageUsage(tx, declaredSize); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to update storage usage")
-	}
-
-	// Commit the transaction.
-	if err := tx.Commit(); err != nil {
+		logging.ErrorLogger.Printf("CRITICAL: Failed to finalize upload metadata batch for session %s (storage_id: %s): %v", sessionID, storageID.String, err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to commit transaction")
+	}
+
+	var totalStorageBytes, storageLimitBytes int64
+	if last := completeResults[len(completeResults)-1]; len(last.Rows) == 1 && len(last.Rows[0]) == 2 {
+		totalStorageBytes, _ = database.ScanInt64(last.Rows[0][0])
+		storageLimitBytes, _ = database.ScanInt64(last.Rows[0][1])
 	}
 
 	discardUploadHashes(sessionID)
@@ -1200,9 +1117,9 @@ func CompleteUpload(c echo.Context) error {
 		"storage_id":              storageID.String,
 		"encrypted_stream_sha256": serverCalculatedHash,
 		"storage": map[string]interface{}{
-			"total_bytes":     user.TotalStorageBytes,
-			"limit_bytes":     user.StorageLimitBytes,
-			"available_bytes": user.StorageLimitBytes - user.TotalStorageBytes,
+			"total_bytes":     totalStorageBytes,
+			"limit_bytes":     storageLimitBytes,
+			"available_bytes": storageLimitBytes - totalStorageBytes,
 		},
 	})
 }
@@ -1274,20 +1191,13 @@ func DeleteFile(c echo.Context) error {
 	username := auth.GetUsernameFromToken(c)
 	fileID := c.Param("fileId")
 
-	// Begin transaction
-	tx, err := database.DB.Begin()
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to start transaction")
-	}
-	defer tx.Rollback()
-
-	// Verify file ownership and get file size, padded size, and storage_id
-	// Note: rqlite returns numbers as float64, so we scan into float64 and convert
+	// Verify file ownership and get file size, padded size, and storage_id.
+	// Note: rqlite returns numbers as float64, so we scan into float64 and convert.
 	var ownerUsername string
 	var storageID string
 	var fileSizeF float64
 	var paddedSizeF sql.NullFloat64
-	err = tx.QueryRow(
+	err := database.DB.QueryRow(
 		"SELECT owner_username, storage_id, size_bytes, padded_size FROM file_metadata WHERE file_id = ?",
 		fileID,
 	).Scan(&ownerUsername, &storageID, &fileSizeF, &paddedSizeF)
@@ -1319,8 +1229,9 @@ func DeleteFile(c echo.Context) error {
 		locations = nil
 	}
 
+	var postDeleteStmts []database.Stmt
 	if len(locations) > 0 {
-		// Multi-provider delete via registry
+		// Multi-provider delete via registry (external I/O before atomic DB batch)
 		removeLocations := make([]storage.RemoveLocation, len(locations))
 		for i, loc := range locations {
 			removeLocations[i] = storage.RemoveLocation{
@@ -1331,13 +1242,21 @@ func DeleteFile(c echo.Context) error {
 		results := storage.Registry.RemoveObjectAll(c.Request().Context(), removeLocations)
 		for _, result := range results {
 			if result.Success {
-				models.UpdateFileStorageLocationStatus(database.DB, fileID, result.ProviderID, "deleted")
-				if statsErr := models.IncrementStorageProviderStats(database.DB, result.ProviderID, -1, -paddedSize); statsErr != nil {
-					logging.ErrorLogger.Printf("Failed to decrement provider stats for %s: %v", result.ProviderID, statsErr)
-				}
+				postDeleteStmts = append(postDeleteStmts,
+					database.NewStmt(
+						`UPDATE file_storage_locations SET status = ? WHERE file_id = ? AND provider_id = ?`,
+						"deleted", fileID, result.ProviderID,
+					),
+					models.IncrementStorageProviderStatsStmt(result.ProviderID, -1, -paddedSize),
+				)
 			} else {
 				logging.ErrorLogger.Printf("Failed to delete file %s from provider %s: %v", fileID, result.ProviderID, result.Error)
-				models.UpdateFileStorageLocationStatus(database.DB, fileID, result.ProviderID, "delete_failed")
+				postDeleteStmts = append(postDeleteStmts,
+					database.NewStmt(
+						`UPDATE file_storage_locations SET status = ? WHERE file_id = ? AND provider_id = ?`,
+						"delete_failed", fileID, result.ProviderID,
+					),
+				)
 			}
 		}
 	} else {
@@ -1349,29 +1268,21 @@ func DeleteFile(c echo.Context) error {
 		}
 	}
 
-	// Delete metadata from database (cascades to file_storage_locations via FK)
-	_, err = tx.Exec("DELETE FROM file_metadata WHERE file_id = ?", fileID)
+	// Atomically remove file metadata and adjust user storage usage in one batch.
+	postDeleteStmts = append(postDeleteStmts,
+		database.NewStmt("DELETE FROM file_metadata WHERE file_id = ?", fileID),
+		models.UpdateStorageUsageReturningStmt(username, -fileSize),
+	)
+	deleteResults, err := database.RequestBatch(database.DB, postDeleteStmts...)
 	if err != nil {
-		logging.ErrorLogger.Printf("Failed to delete file metadata: %v", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete file metadata")
-	}
-
-	// Update user's storage usage (reduce by encrypted data size, not padded)
-	user, err := models.GetUserByUsername(tx, username)
-	if err != nil {
-		logging.ErrorLogger.Printf("Failed to get user: %v", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to update storage usage")
-	}
-
-	if err := user.UpdateStorageUsage(tx, -fileSize); err != nil {
-		logging.ErrorLogger.Printf("Failed to update storage usage: %v", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to update storage usage")
-	}
-
-	// Commit transaction
-	if err := tx.Commit(); err != nil {
-		logging.ErrorLogger.Printf("Failed to commit transaction: %v", err)
+		logging.ErrorLogger.Printf("Failed to commit file deletion batch for %s: %v", fileID, err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to complete file deletion")
+	}
+
+	var totalStorageBytes, storageLimitBytes int64
+	if last := deleteResults[len(deleteResults)-1]; len(last.Rows) == 1 && len(last.Rows[0]) == 2 {
+		totalStorageBytes, _ = database.ScanInt64(last.Rows[0][0])
+		storageLimitBytes, _ = database.ScanInt64(last.Rows[0][1])
 	}
 
 	database.LogUserAction(username, "deleted", fileID)
@@ -1380,9 +1291,9 @@ func DeleteFile(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"message": "File deleted successfully",
 		"storage": map[string]interface{}{
-			"total_bytes":     user.TotalStorageBytes,
-			"limit_bytes":     user.StorageLimitBytes,
-			"available_bytes": user.StorageLimitBytes - user.TotalStorageBytes,
+			"total_bytes":     totalStorageBytes,
+			"limit_bytes":     storageLimitBytes,
+			"available_bytes": storageLimitBytes - totalStorageBytes,
 		},
 	})
 }

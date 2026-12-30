@@ -2,6 +2,8 @@ package models
 
 import (
 	"database/sql"
+
+	"github.com/arkfile/Arkfile/database"
 )
 
 // FileStorageLocation represents a row in the file_storage_locations table.
@@ -16,15 +18,21 @@ type FileStorageLocation struct {
 	VerifiedAt sql.NullString `json:"verified_at"`
 }
 
-// InsertFileStorageLocation creates a new location record for a file on a provider.
-func InsertFileStorageLocation(db interface {
-	Exec(string, ...interface{}) (sql.Result, error)
-}, fileID, providerID, storageID, status string) error {
-	_, err := db.Exec(`
+// InsertFileStorageLocationStmt returns a batch statement creating a file location record.
+func InsertFileStorageLocationStmt(fileID, providerID, storageID, status string) database.Stmt {
+	return database.NewStmt(`
 		INSERT INTO file_storage_locations (file_id, provider_id, storage_id, status)
 		VALUES (?, ?, ?, ?)`,
 		fileID, providerID, storageID, status,
 	)
+}
+
+// InsertFileStorageLocation creates a new location record for a file on a provider.
+func InsertFileStorageLocation(db interface {
+	Exec(string, ...interface{}) (sql.Result, error)
+}, fileID, providerID, storageID, status string) error {
+	stmt := InsertFileStorageLocationStmt(fileID, providerID, storageID, status)
+	_, err := db.Exec(stmt.Query, stmt.Args...)
 	return err
 }
 

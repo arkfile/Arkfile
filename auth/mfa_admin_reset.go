@@ -3,6 +3,8 @@ package auth
 import (
 	"database/sql"
 	"fmt"
+
+	"github.com/arkfile/Arkfile/database"
 )
 
 // AdminMFAResetStats summarizes rows removed during an admin MFA reset.
@@ -40,12 +42,6 @@ func AdminFullResetUserMFA(db *sql.DB, targetUsername string) (AdminMFAResetStat
 		stats.AlreadyReset = true
 	}
 
-	tx, err := db.Begin()
-	if err != nil {
-		return stats, fmt.Errorf("failed to start MFA reset transaction: %w", err)
-	}
-	defer tx.Rollback()
-
 	deletions := []struct {
 		query string
 		dest  *int64
@@ -57,20 +53,19 @@ func AdminFullResetUserMFA(db *sql.DB, targetUsername string) (AdminMFAResetStat
 		{`DELETE FROM user_mfa_credentials WHERE username = ?`, &stats.CredentialsDeleted},
 	}
 
-	for _, op := range deletions {
-		res, execErr := tx.Exec(op.query, targetUsername)
-		if execErr != nil {
-			return stats, fmt.Errorf("failed to delete MFA data for %s: %w", targetUsername, execErr)
-		}
-		affected, rowsErr := res.RowsAffected()
-		if rowsErr != nil {
-			return stats, fmt.Errorf("failed to read MFA reset row count: %w", rowsErr)
-		}
-		*op.dest = affected
+	stmts := make([]database.Stmt, len(deletions))
+	for i, op := range deletions {
+		stmts[i] = database.NewStmt(op.query, targetUsername)
 	}
 
-	if err := tx.Commit(); err != nil {
-		return stats, fmt.Errorf("failed to commit MFA reset transaction: %w", err)
+	results, err := database.ExecBatch(db, stmts...)
+	if err != nil {
+		return stats, fmt.Errorf("failed to delete MFA data for %s: %w", targetUsername, err)
+	}
+	for i, op := range deletions {
+		if i < len(results) {
+			*op.dest = results[i].RowsAffected
+		}
 	}
 
 	return stats, nil
@@ -89,37 +84,24 @@ func AdminScopedResetUserMFA(db *sql.DB, targetUsername, credentialID string) (A
 	}
 	_ = row
 
-	tx, err := db.Begin()
+	results, err := database.ExecBatch(db,
+		database.NewStmt(`DELETE FROM user_mfa_credentials WHERE username = ? AND credential_id = ?`, targetUsername, credentialID),
+		database.NewStmt(`
+			DELETE FROM user_mfa_backup_codes
+			WHERE username = ?
+			  AND NOT EXISTS (
+				  SELECT 1 FROM user_mfa_credentials
+				  WHERE username = ? AND enabled = 1 AND setup_completed = 1
+			  )`,
+			targetUsername, targetUsername,
+		),
+	)
 	if err != nil {
 		return stats, err
 	}
-	defer tx.Rollback()
-
-	res, err := tx.Exec(`DELETE FROM user_mfa_credentials WHERE username = ? AND credential_id = ?`, targetUsername, credentialID)
-	if err != nil {
-		return stats, err
-	}
-	stats.CredentialsDeleted, _ = res.RowsAffected()
-
-	var remaining int
-	if err := tx.QueryRow(`
-		SELECT COUNT(*) FROM user_mfa_credentials
-		WHERE username = ? AND enabled = 1 AND setup_completed = 1`,
-		targetUsername,
-	).Scan(&remaining); err != nil {
-		return stats, err
-	}
-
-	if remaining == 0 {
-		res, err = tx.Exec(`DELETE FROM user_mfa_backup_codes WHERE username = ?`, targetUsername)
-		if err != nil {
-			return stats, err
-		}
-		stats.BackupCodesDeleted, _ = res.RowsAffected()
-	}
-
-	if err := tx.Commit(); err != nil {
-		return stats, err
+	if len(results) >= 2 {
+		stats.CredentialsDeleted = results[0].RowsAffected
+		stats.BackupCodesDeleted = results[1].RowsAffected
 	}
 	return stats, nil
 }

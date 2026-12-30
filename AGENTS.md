@@ -50,6 +50,8 @@ Do not suggest new uses of 256-bit elliptic-curve algorithms such as Ed25519, X2
 
 Do not replace a working, e2e-proven path with unfinished complexity. Cut over only when the replacement is complete and tested (unit coverage where applicable, and the relevant e2e path before treating the change as done).
 
+Do not use interactive `database/sql` transactions (`db.Begin()`, `db.BeginTx()`, `*sql.Tx`) or import `github.com/rqlite/gorqlite/stdlib` outside `database/`. rqlite supports transactions only as a single atomic HTTP batch (`?transaction`), and `gorqlite/stdlib`'s `Begin`/`Commit`/`Rollback` are no-ops. Arkfile opens rqlite through `database.RqliteDriverName`, which fails loudly on interactive `Begin`/`BeginTx`, and enforces this rule statically via `arkfilechecks.NoInteractiveTxAnalyzer`. Use `database.ExecBatch` or `database.RequestBatch` (with `database.AssertStmts` for conditional preconditions and SQL arithmetic for counters/balances) for multi-statement atomicity.
+
 ## Key Tools for Development
 
 The following tools are critical to use, improve upon and maintain:

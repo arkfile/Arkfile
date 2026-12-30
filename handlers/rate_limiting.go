@@ -79,49 +79,43 @@ func calculateSharePenalty(failureCount int) time.Duration {
 	return 30 * time.Minute // Cap at 30 minutes for 10+ attempts
 }
 
-// recordFailedAttempt records a failed share access attempt
+// recordFailedAttempt atomically increments a share access failure counter and
+// applies the corresponding progressive backoff penalty.
 func recordFailedAttempt(shareID, entityID string) error {
-	// Ensure the row exists to avoid race/TOCTOU on checking first
-	_, err := database.DB.Exec(`
-		INSERT OR IGNORE INTO share_access_attempts (share_id, entity_id, failed_count, created_at)
-		VALUES (?, ?, 0, CURRENT_TIMESTAMP)
-	`, shareID, entityID)
+	results, err := database.RequestBatch(database.DB,
+		database.QueryStmt(`
+			INSERT INTO share_access_attempts (share_id, entity_id, failed_count, last_failed_attempt, created_at)
+			VALUES (?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+			ON CONFLICT(share_id, entity_id) DO UPDATE SET
+				failed_count = failed_count + 1,
+				last_failed_attempt = CURRENT_TIMESTAMP
+			RETURNING failed_count`,
+			shareID, entityID,
+		),
+	)
 	if err != nil {
-		return fmt.Errorf("failed to ensure rate limit entry for record: %w", err)
+		return fmt.Errorf("failed to increment rate limit entry: %w", err)
 	}
-
-	// Put inside a transaction to prevent read-then-write race
-	tx, err := database.DB.Begin()
+	if len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1 {
+		return fmt.Errorf("unexpected RETURNING result for share rate limit")
+	}
+	newCount64, err := database.ScanInt64(results[0].Rows[0][0])
 	if err != nil {
-		return fmt.Errorf("failed to start transaction for record: %w", err)
+		return fmt.Errorf("failed to scan share failure count: %w", err)
 	}
-	defer tx.Rollback()
-
-	// 2. Select the current failed_count
-	var currentFailureCount int
-	err = tx.QueryRow(`
-		SELECT failed_count FROM share_access_attempts 
-		WHERE share_id = ? AND entity_id = ?
-	`, shareID, entityID).Scan(&currentFailureCount)
-	if err != nil {
-		return fmt.Errorf("failed to query current failure count: %w", err)
-	}
-
-	newFailureCount := currentFailureCount + 1
+	newFailureCount := int(newCount64)
 	penalty := calculateSharePenalty(newFailureCount)
 	nextAllowed := time.Now().Add(penalty)
 
-	_, err = tx.Exec(`
-		UPDATE share_access_attempts 
-		SET failed_count = ?, last_failed_attempt = CURRENT_TIMESTAMP, next_allowed_attempt = ?
+	_, err = database.DB.Exec(`
+		UPDATE share_access_attempts
+		SET next_allowed_attempt = ?
 		WHERE share_id = ? AND entity_id = ?
-	`, newFailureCount, nextAllowed, shareID, entityID)
+		  AND (next_allowed_attempt IS NULL OR next_allowed_attempt < ?)`,
+		nextAllowed, shareID, entityID, nextAllowed,
+	)
 	if err != nil {
-		return fmt.Errorf("failed to update rate limit entry: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("failed to commit transaction: %w", err)
+		return fmt.Errorf("failed to update rate limit penalty: %w", err)
 	}
 
 	logging.InfoLogger.Printf("Rate limit updated for share %s, entity %s: %d failures, next allowed: %v",
@@ -452,54 +446,45 @@ func recordRegisterConflict(c echo.Context) {
 	}
 }
 
-// recordAuthFailedAttempt records a failed authentication attempt
+// recordAuthFailedAttempt atomically increments an auth failure counter and
+// applies the corresponding progressive backoff penalty.
 func recordAuthFailedAttempt(endpointType, entityID string) error {
 	shareID := "auth_" + endpointType + "_" + entityID
 
-	_, err := database.DB.Exec(`
-		INSERT OR IGNORE INTO share_access_attempts (share_id, entity_id, failed_count, created_at)
-		VALUES (?, ?, 0, CURRENT_TIMESTAMP)
-	`, shareID, entityID)
+	results, err := database.RequestBatch(database.DB,
+		database.QueryStmt(`
+			INSERT INTO share_access_attempts (share_id, entity_id, failed_count, last_failed_attempt, created_at)
+			VALUES (?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+			ON CONFLICT(share_id, entity_id) DO UPDATE SET
+				failed_count = failed_count + 1,
+				last_failed_attempt = CURRENT_TIMESTAMP
+			RETURNING failed_count`,
+			shareID, entityID,
+		),
+	)
 	if err != nil {
-		return fmt.Errorf("failed to ensure auth rate limit entry for record: %w", err)
+		return fmt.Errorf("failed to increment auth rate limit entry: %w", err)
 	}
-
-	// Put inside a transaction to prevent read-then-write race
-	tx, err := database.DB.Begin()
+	if len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1 {
+		return fmt.Errorf("unexpected RETURNING result for auth rate limit")
+	}
+	newCount64, err := database.ScanInt64(results[0].Rows[0][0])
 	if err != nil {
-		return fmt.Errorf("failed to start transaction for auth record: %w", err)
+		return fmt.Errorf("failed to scan auth failure count: %w", err)
 	}
-	defer tx.Rollback()
-
-	var currentFailureCount int
-	err = tx.QueryRow(`
-		SELECT failed_count FROM share_access_attempts 
-		WHERE share_id = ? AND entity_id = ?
-	`, shareID, entityID).Scan(&currentFailureCount)
-	if err != nil {
-		return fmt.Errorf("failed to query current auth failure count: %w", err)
-	}
-
-	// Increment failure count
-	newFailureCount := currentFailureCount + 1
-
-	// Calculate next allowed attempt time
+	newFailureCount := int(newCount64)
 	penalty := calculateAuthPenalty(newFailureCount, endpointType)
 	nextAllowed := time.Now().Add(penalty)
 
-	// Update database
-	_, err = tx.Exec(`
-		UPDATE share_access_attempts 
-		SET failed_count = ?, last_failed_attempt = CURRENT_TIMESTAMP, next_allowed_attempt = ?
+	_, err = database.DB.Exec(`
+		UPDATE share_access_attempts
+		SET next_allowed_attempt = ?
 		WHERE share_id = ? AND entity_id = ?
-	`, newFailureCount, nextAllowed, shareID, entityID)
-
+		  AND (next_allowed_attempt IS NULL OR next_allowed_attempt < ?)`,
+		nextAllowed, shareID, entityID, nextAllowed,
+	)
 	if err != nil {
-		return fmt.Errorf("failed to update auth rate limit entry: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("failed to commit auth record transaction: %w", err)
+		return fmt.Errorf("failed to update auth rate limit penalty: %w", err)
 	}
 
 	logging.InfoLogger.Printf("Auth rate limit updated for %s, entity %s: %d failures, next allowed: %v",

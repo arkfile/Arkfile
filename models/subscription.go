@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/arkfile/Arkfile/database"
 )
 
 const (
@@ -186,29 +188,25 @@ func SeedDevSubscriptionPlan(db *sql.DB) error {
 	return UpsertSubscriptionPlan(db, p)
 }
 
-func CreateSubscriptionCheckout(db *sql.DB, checkout *SubscriptionCheckout) error {
-	return createSubscriptionCheckout(db, checkout)
-}
-
-func CreateSubscriptionCheckoutTx(tx *sql.Tx, checkout *SubscriptionCheckout) error {
-	return createSubscriptionCheckout(tx, checkout)
-}
-
-func createSubscriptionCheckout(exec subscriptionExecutor, checkout *SubscriptionCheckout) error {
+func CreateSubscriptionCheckoutStmt(checkout *SubscriptionCheckout) database.Stmt {
 	if !checkout.CreatedAt.IsZero() {
 		ts := checkout.CreatedAt.UTC().Truncate(time.Second).Format("2006-01-02 15:04:05")
-		_, err := exec.Exec(`
+		return database.NewStmt(`
 			INSERT INTO subscription_checkouts (checkout_id, username, plan_id, status, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?)`,
 			checkout.CheckoutID, checkout.Username, checkout.PlanID, checkout.Status, ts, ts,
 		)
-		return err
 	}
-	_, err := exec.Exec(`
+	return database.NewStmt(`
 		INSERT INTO subscription_checkouts (checkout_id, username, plan_id, status)
 		VALUES (?, ?, ?, ?)`,
 		checkout.CheckoutID, checkout.Username, checkout.PlanID, checkout.Status,
 	)
+}
+
+func CreateSubscriptionCheckout(db *sql.DB, checkout *SubscriptionCheckout) error {
+	stmt := CreateSubscriptionCheckoutStmt(checkout)
+	_, err := db.Exec(stmt.Query, stmt.Args...)
 	return err
 }
 
@@ -244,21 +242,9 @@ func GetPendingSubscriptionCheckout(db *sql.DB, username string) (*SubscriptionC
 }
 
 func GetSubscriptionCheckout(db *sql.DB, checkoutID string) (*SubscriptionCheckout, error) {
-	return getSubscriptionCheckout(db, checkoutID)
-}
-
-type subscriptionRowQuerier interface {
-	QueryRow(query string, args ...interface{}) *sql.Row
-}
-
-func GetSubscriptionCheckoutTx(tx *sql.Tx, checkoutID string) (*SubscriptionCheckout, error) {
-	return getSubscriptionCheckout(tx, checkoutID)
-}
-
-func getSubscriptionCheckout(query subscriptionRowQuerier, checkoutID string) (*SubscriptionCheckout, error) {
 	var c SubscriptionCheckout
 	var createdAtStr, updatedAtStr string
-	err := query.QueryRow(`
+	err := db.QueryRow(`
 		SELECT checkout_id, username, plan_id, status,
 		       COALESCE(subscription_ref,''), created_at, updated_at
 		FROM subscription_checkouts WHERE checkout_id = ?`, checkoutID).Scan(
@@ -273,22 +259,19 @@ func getSubscriptionCheckout(query subscriptionRowQuerier, checkoutID string) (*
 	return &c, nil
 }
 
-func UpdateSubscriptionCheckout(db *sql.DB, checkoutID, status, subscriptionRef string) error {
-	return updateSubscriptionCheckout(db, checkoutID, status, subscriptionRef)
-}
-
-func UpdateSubscriptionCheckoutTx(tx *sql.Tx, checkoutID, status, subscriptionRef string) error {
-	return updateSubscriptionCheckout(tx, checkoutID, status, subscriptionRef)
-}
-
-func updateSubscriptionCheckout(exec subscriptionExecutor, checkoutID, status, subscriptionRef string) error {
-	_, err := exec.Exec(`
+func UpdateSubscriptionCheckoutStmt(checkoutID, status, subscriptionRef string) database.Stmt {
+	return database.NewStmt(`
 		UPDATE subscription_checkouts
 		SET status = ?, subscription_ref = COALESCE(NULLIF(?, ''), subscription_ref),
 		    updated_at = CURRENT_TIMESTAMP
 		WHERE checkout_id = ?`,
 		status, subscriptionRef, checkoutID,
 	)
+}
+
+func UpdateSubscriptionCheckout(db *sql.DB, checkoutID, status, subscriptionRef string) error {
+	stmt := UpdateSubscriptionCheckoutStmt(checkoutID, status, subscriptionRef)
+	_, err := db.Exec(stmt.Query, stmt.Args...)
 	return err
 }
 
@@ -313,11 +296,6 @@ func GetActiveUserSubscription(db *sql.DB, username string) (*UserSubscription, 
 		ORDER BY us.updated_at DESC LIMIT 1`, username))
 }
 
-func GetActiveUserSubscriptionTx(tx *sql.Tx, username string) (*UserSubscription, error) {
-	return scanUserSubscription(tx.QueryRow(activeSubscriptionQuery()+` AND us.username = ?
-		ORDER BY us.updated_at DESC LIMIT 1`, username))
-}
-
 func subscriptionByRefQuery() string {
 	return `
 		SELECT us.id, us.username, us.plan_id, us.checkout_id, us.subscription_ref,
@@ -333,10 +311,6 @@ func subscriptionByRefQuery() string {
 
 func GetUserSubscriptionBySubscriptionRef(db *sql.DB, subscriptionRef string) (*UserSubscription, error) {
 	return scanUserSubscription(db.QueryRow(subscriptionByRefQuery(), subscriptionRef))
-}
-
-func GetUserSubscriptionBySubscriptionRefTx(tx *sql.Tx, subscriptionRef string) (*UserSubscription, error) {
-	return scanUserSubscription(tx.QueryRow(subscriptionByRefQuery(), subscriptionRef))
 }
 
 type userSubscriptionScanner interface {
@@ -401,19 +375,7 @@ func parseFlexibleTime(s string) (time.Time, error) {
 	return t.UTC(), nil
 }
 
-func InsertUserSubscription(db *sql.DB, s *UserSubscription) error {
-	return insertUserSubscription(db, s)
-}
-
-func InsertUserSubscriptionTx(tx *sql.Tx, s *UserSubscription) error {
-	return insertUserSubscription(tx, s)
-}
-
-type subscriptionExecutor interface {
-	Exec(query string, args ...interface{}) (sql.Result, error)
-}
-
-func insertUserSubscription(exec subscriptionExecutor, s *UserSubscription) error {
+func InsertUserSubscriptionStmt(s *UserSubscription) database.Stmt {
 	cancelAt := 0
 	if s.CancelAtPeriodEnd {
 		cancelAt = 1
@@ -425,7 +387,7 @@ func insertUserSubscription(exec subscriptionExecutor, s *UserSubscription) erro
 	if s.PastDueSince != nil {
 		pastDueSince = s.PastDueSince.UTC()
 	}
-	_, err := exec.Exec(`
+	return database.NewStmt(`
 		INSERT INTO user_subscriptions
 		  (username, plan_id, checkout_id, subscription_ref, is_current, status, source,
 		   state_version, state_changed_at,
@@ -437,18 +399,15 @@ func insertUserSubscription(exec subscriptionExecutor, s *UserSubscription) erro
 		s.CurrentPeriodStart.UTC(), s.CurrentPeriodEnd.UTC(), cancelAt,
 		canceledAt, pastDueSince, s.GiftNote,
 	)
+}
+
+func InsertUserSubscription(db *sql.DB, s *UserSubscription) error {
+	stmt := InsertUserSubscriptionStmt(s)
+	_, err := db.Exec(stmt.Query, stmt.Args...)
 	return err
 }
 
-func UpdateUserSubscription(db *sql.DB, s *UserSubscription) error {
-	return updateUserSubscription(db, s)
-}
-
-func UpdateUserSubscriptionTx(tx *sql.Tx, s *UserSubscription) error {
-	return updateUserSubscription(tx, s)
-}
-
-func updateUserSubscription(exec subscriptionExecutor, s *UserSubscription) error {
+func UpdateUserSubscriptionStmt(s *UserSubscription) database.Stmt {
 	cancelAt := 0
 	if s.CancelAtPeriodEnd {
 		cancelAt = 1
@@ -460,7 +419,7 @@ func updateUserSubscription(exec subscriptionExecutor, s *UserSubscription) erro
 	if s.PastDueSince != nil {
 		pastDueSince = s.PastDueSince.UTC()
 	}
-	res, err := exec.Exec(`
+	return database.NewStmt(`
 		UPDATE user_subscriptions SET
 		  plan_id = ?, is_current = ?, status = ?, state_version = ?, state_changed_at = ?,
 		  current_period_start = ?, current_period_end = ?,
@@ -472,6 +431,11 @@ func updateUserSubscription(exec subscriptionExecutor, s *UserSubscription) erro
 		s.CurrentPeriodStart.UTC(), s.CurrentPeriodEnd.UTC(),
 		cancelAt, canceledAt, pastDueSince, s.GiftNote, s.SubscriptionRef,
 	)
+}
+
+func UpdateUserSubscription(db *sql.DB, s *UserSubscription) error {
+	stmt := UpdateUserSubscriptionStmt(s)
+	res, err := db.Exec(stmt.Query, stmt.Args...)
 	if err != nil {
 		return err
 	}
@@ -549,45 +513,13 @@ func ListExpiredGiftSubscriptions(db *sql.DB) ([]UserSubscription, error) {
 }
 
 func SubscriptionEventExists(db *sql.DB, eventID string) (bool, error) {
-	return subscriptionEventExists(db, eventID)
-}
-
-func SubscriptionEventExistsTx(tx *sql.Tx, eventID string) (bool, error) {
-	return subscriptionEventExists(tx, eventID)
-}
-
-func subscriptionEventExists(query subscriptionRowQuerier, eventID string) (bool, error) {
 	var n int
-	err := query.QueryRow(`SELECT COUNT(1) FROM subscription_events WHERE event_id = ?`, eventID).Scan(&n)
+	err := db.QueryRow(`SELECT COUNT(1) FROM subscription_events WHERE event_id = ?`, eventID).Scan(&n)
 	return n > 0, err
 }
 
-func InsertSubscriptionEvent(db *sql.DB, eventID, eventType, subscriptionRef, checkoutID, username, planID string, stateVersion int64, stateChangedAt *time.Time, disposition, adminUsername, payloadHash string) error {
-	return insertSubscriptionEvent(db, eventID, eventType, subscriptionRef, checkoutID, username, planID, stateVersion, stateChangedAt, disposition, adminUsername, payloadHash)
-}
-
-func InsertSubscriptionEventTx(tx *sql.Tx, eventID, eventType, subscriptionRef, checkoutID, username, planID string, stateVersion int64, stateChangedAt *time.Time, disposition, adminUsername, payloadHash string) error {
-	return insertSubscriptionEvent(tx, eventID, eventType, subscriptionRef, checkoutID, username, planID, stateVersion, stateChangedAt, disposition, adminUsername, payloadHash)
-}
-
-func TryInsertSubscriptionEventTx(tx *sql.Tx, eventID, eventType, subscriptionRef, checkoutID, username, planID string, stateVersion int64, stateChangedAt *time.Time, disposition, adminUsername, payloadHash string) (bool, error) {
-	result, err := tx.Exec(`
-		INSERT OR IGNORE INTO subscription_events
-		  (event_id, event_type, subscription_ref, checkout_id, username, plan_id,
-		   state_version, state_changed_at, disposition, admin_username, payload_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		eventID, eventType, subscriptionRef, checkoutID, username, planID,
-		stateVersion, nullableTime(stateChangedAt), disposition, adminUsername, payloadHash,
-	)
-	if err != nil {
-		return false, err
-	}
-	affected, err := result.RowsAffected()
-	return affected == 1, err
-}
-
-func insertSubscriptionEvent(exec subscriptionExecutor, eventID, eventType, subscriptionRef, checkoutID, username, planID string, stateVersion int64, stateChangedAt *time.Time, disposition, adminUsername, payloadHash string) error {
-	_, err := exec.Exec(`
+func InsertSubscriptionEventStmt(eventID, eventType, subscriptionRef, checkoutID, username, planID string, stateVersion int64, stateChangedAt *time.Time, disposition, adminUsername, payloadHash string) database.Stmt {
+	return database.NewStmt(`
 		INSERT INTO subscription_events
 		  (event_id, event_type, subscription_ref, checkout_id, username, plan_id,
 		   state_version, state_changed_at, disposition, admin_username, payload_hash)
@@ -595,6 +527,11 @@ func insertSubscriptionEvent(exec subscriptionExecutor, eventID, eventType, subs
 		eventID, eventType, subscriptionRef, checkoutID, username, planID,
 		stateVersion, nullableTime(stateChangedAt), disposition, adminUsername, payloadHash,
 	)
+}
+
+func InsertSubscriptionEvent(db *sql.DB, eventID, eventType, subscriptionRef, checkoutID, username, planID string, stateVersion int64, stateChangedAt *time.Time, disposition, adminUsername, payloadHash string) error {
+	stmt := InsertSubscriptionEventStmt(eventID, eventType, subscriptionRef, checkoutID, username, planID, stateVersion, stateChangedAt, disposition, adminUsername, payloadHash)
+	_, err := db.Exec(stmt.Query, stmt.Args...)
 	return err
 }
 

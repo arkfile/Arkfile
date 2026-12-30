@@ -96,13 +96,7 @@ func ValidateBackupCode(db *sql.DB, username, code string) error {
 		return fmt.Errorf("invalid backup code")
 	}
 
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	res, err := tx.Exec(`
+	res, err := db.Exec(`
 		UPDATE user_mfa_backup_codes 
 		SET used_at = ? 
 		WHERE username = ? AND code_index = ? AND code_hash = ? AND used_at IS NULL`,
@@ -115,10 +109,6 @@ func ValidateBackupCode(db *sql.DB, username, code string) error {
 	rows, _ := res.RowsAffected()
 	if rows != 1 {
 		return fmt.Errorf("race condition: backup code already consumed by concurrent request")
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("failed to commit consumed backup code transaction: %w", err)
 	}
 
 	clearMFAFailuresIfLocked(db, username, lockState)

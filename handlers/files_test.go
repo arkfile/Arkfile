@@ -45,8 +45,7 @@ func TestDeleteFile_Success_FallbackToPrimary(t *testing.T) {
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	c.Set("user", token)
 
-	mockDB.ExpectBegin()
-	// Handler now queries 4 columns: owner_username, storage_id, size_bytes, padded_size
+	// Handler queries 4 columns: owner_username, storage_id, size_bytes, padded_size
 	ownerCheckSQL := `SELECT owner_username, storage_id, size_bytes, padded_size FROM file_metadata WHERE file_id = \?`
 	storageID := "test-storage-id-456"
 	ownerRows := sqlmock.NewRows([]string{"owner_username", "storage_id", "size_bytes", "padded_size"}).
@@ -62,22 +61,16 @@ func TestDeleteFile_Success_FallbackToPrimary(t *testing.T) {
 	// Fallback: delete from primary only
 	mockStorage.On("RemoveObject", mock.Anything, storageID, mock.AnythingOfType("storage.RemoveObjectOptions")).Return(nil).Once()
 
+	mockDB.ExpectBegin()
 	deleteMetaSQL := `DELETE FROM file_metadata WHERE file_id = \?`
 	mockDB.ExpectExec(deleteMetaSQL).WithArgs(fileID).WillReturnResult(sqlmock.NewResult(0, 1))
 
-	// Query matches models.GetUserByUsername function
-	getUserSQL := `SELECT id, username, created_at, total_storage_bytes, storage_limit_bytes, is_approved, approved_by, approved_at, is_admin FROM users WHERE username = \?`
-	userID := int64(1)
-	userRows := sqlmock.NewRows([]string{
-		"id", "username", "created_at",
-		"total_storage_bytes", "storage_limit_bytes",
-		"is_approved", "approved_by", "approved_at", "is_admin",
-	}).AddRow(userID, username, time.Now(), initialStorage, models.DefaultStorageLimit, true, nil, nil, false)
-	mockDB.ExpectQuery(getUserSQL).WithArgs(username).WillReturnRows(userRows)
-
-	updateStorageSQL := `UPDATE users SET total_storage_bytes = \? WHERE id = \?`
 	expectedStorage := initialStorage - fileSize
-	mockDB.ExpectExec(updateStorageSQL).WithArgs(expectedStorage, userID).WillReturnResult(sqlmock.NewResult(0, 1))
+	updateStorageSQL := `UPDATE users SET total_storage_bytes = MAX\(0, total_storage_bytes \+ \?\) WHERE username = \? RETURNING total_storage_bytes, storage_limit_bytes`
+	mockDB.ExpectQuery(updateStorageSQL).
+		WithArgs(-fileSize, username).
+		WillReturnRows(sqlmock.NewRows([]string{"total_storage_bytes", "storage_limit_bytes"}).
+			AddRow(expectedStorage, models.DefaultStorageLimit))
 	mockDB.ExpectCommit()
 
 	logActionSQL := `INSERT INTO user_activity \(username, action, target\) VALUES \(\?, \?, \?\)`
@@ -111,11 +104,8 @@ func TestDeleteFile_NotFound(t *testing.T) {
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	c.Set("user", token)
 
-	mockDB.ExpectBegin()
 	ownerCheckSQL := `SELECT owner_username, storage_id, size_bytes, padded_size FROM file_metadata WHERE file_id = \?`
 	mockDB.ExpectQuery(ownerCheckSQL).WithArgs(fileID).WillReturnError(fmt.Errorf("sql: no rows in result set"))
-
-	mockDB.ExpectRollback()
 
 	err := DeleteFile(c)
 	require.Error(t, err)
@@ -141,13 +131,11 @@ func TestDeleteFile_NotOwner(t *testing.T) {
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	c.Set("user", token)
 
-	mockDB.ExpectBegin()
 	ownerCheckSQL := `SELECT owner_username, storage_id, size_bytes, padded_size FROM file_metadata WHERE file_id = \?`
 	storageID := "test-storage-id-789"
 	ownerRows := sqlmock.NewRows([]string{"owner_username", "storage_id", "size_bytes", "padded_size"}).
 		AddRow(ownerUsername, storageID, float64(fileSize), nil)
 	mockDB.ExpectQuery(ownerCheckSQL).WithArgs(fileID).WillReturnRows(ownerRows)
-	mockDB.ExpectRollback()
 
 	err := DeleteFile(c)
 	require.Error(t, err)
@@ -172,7 +160,6 @@ func TestDeleteFile_StorageError(t *testing.T) {
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	c.Set("user", token)
 
-	mockDB.ExpectBegin()
 	ownerCheckSQL := `SELECT owner_username, storage_id, size_bytes, padded_size FROM file_metadata WHERE file_id = \?`
 	storageID := "test-storage-id-999"
 	ownerRows := sqlmock.NewRows([]string{"owner_username", "storage_id", "size_bytes", "padded_size"}).
@@ -187,7 +174,6 @@ func TestDeleteFile_StorageError(t *testing.T) {
 
 	storageError := fmt.Errorf("simulated storage layer error")
 	mockStorage.On("RemoveObject", mock.Anything, storageID, mock.AnythingOfType("storage.RemoveObjectOptions")).Return(storageError).Once()
-	mockDB.ExpectRollback()
 
 	err := DeleteFile(c)
 	require.Error(t, err)
@@ -626,8 +612,6 @@ func TestDeleteFile_WithMultiProviderLocations(t *testing.T) {
 		storage.Registry.SetSecondary(nil, "")
 	})
 
-	mockDB.ExpectBegin()
-
 	// Mock 4-column file_metadata query
 	ownerCheckSQL := `SELECT owner_username, storage_id, size_bytes, padded_size FROM file_metadata WHERE file_id = \?`
 	ownerRows := sqlmock.NewRows([]string{"owner_username", "storage_id", "size_bytes", "padded_size"}).
@@ -645,6 +629,7 @@ func TestDeleteFile_WithMultiProviderLocations(t *testing.T) {
 	mockPrimary.On("RemoveObject", mock.Anything, storageID, storage.RemoveObjectOptions{}).Return(nil).Once()
 	mockSecondary.On("RemoveObject", mock.Anything, storageID, storage.RemoveObjectOptions{}).Return(nil).Once()
 
+	mockDB.ExpectBegin()
 	// Mock UpdateFileStorageLocationStatus for primary (status = "deleted")
 	updateLocStatusSQL := `UPDATE file_storage_locations`
 	mockDB.ExpectExec(updateLocStatusSQL).
@@ -671,20 +656,13 @@ func TestDeleteFile_WithMultiProviderLocations(t *testing.T) {
 	deleteMetaSQL := `DELETE FROM file_metadata WHERE file_id = \?`
 	mockDB.ExpectExec(deleteMetaSQL).WithArgs(fileID).WillReturnResult(sqlmock.NewResult(0, 1))
 
-	// Mock GetUserByUsername
-	getUserSQL := `SELECT id, username, created_at, total_storage_bytes, storage_limit_bytes, is_approved, approved_by, approved_at, is_admin FROM users WHERE username = \?`
-	userID := int64(1)
-	userRows := sqlmock.NewRows([]string{
-		"id", "username", "created_at",
-		"total_storage_bytes", "storage_limit_bytes",
-		"is_approved", "approved_by", "approved_at", "is_admin",
-	}).AddRow(userID, username, time.Now(), initialStorage, models.DefaultStorageLimit, true, nil, nil, false)
-	mockDB.ExpectQuery(getUserSQL).WithArgs(username).WillReturnRows(userRows)
-
-	// Mock UpdateStorageUsage
-	updateStorageSQL := `UPDATE users SET total_storage_bytes = \? WHERE id = \?`
+	// Mock relative UpdateStorageUsage RETURNING
 	expectedStorage := initialStorage - fileSize
-	mockDB.ExpectExec(updateStorageSQL).WithArgs(expectedStorage, userID).WillReturnResult(sqlmock.NewResult(0, 1))
+	updateStorageSQL := `UPDATE users SET total_storage_bytes = MAX\(0, total_storage_bytes \+ \?\) WHERE username = \? RETURNING total_storage_bytes, storage_limit_bytes`
+	mockDB.ExpectQuery(updateStorageSQL).
+		WithArgs(-fileSize, username).
+		WillReturnRows(sqlmock.NewRows([]string{"total_storage_bytes", "storage_limit_bytes"}).
+			AddRow(expectedStorage, models.DefaultStorageLimit))
 	mockDB.ExpectCommit()
 
 	// Mock LogUserAction
@@ -731,8 +709,6 @@ func TestDeleteFile_PartialDeleteFailure(t *testing.T) {
 		storage.Registry.SetSecondary(nil, "")
 	})
 
-	mockDB.ExpectBegin()
-
 	// Mock 4-column file_metadata query
 	ownerCheckSQL := `SELECT owner_username, storage_id, size_bytes, padded_size FROM file_metadata WHERE file_id = \?`
 	ownerRows := sqlmock.NewRows([]string{"owner_username", "storage_id", "size_bytes", "padded_size"}).
@@ -750,6 +726,7 @@ func TestDeleteFile_PartialDeleteFailure(t *testing.T) {
 	mockPrimary.On("RemoveObject", mock.Anything, storageID, storage.RemoveObjectOptions{}).Return(nil).Once()
 	mockSecondary.On("RemoveObject", mock.Anything, storageID, storage.RemoveObjectOptions{}).Return(fmt.Errorf("secondary storage unavailable")).Once()
 
+	mockDB.ExpectBegin()
 	// Primary: status = "deleted" + stats decrement
 	updateLocStatusSQL := `UPDATE file_storage_locations`
 	mockDB.ExpectExec(updateLocStatusSQL).
@@ -770,20 +747,13 @@ func TestDeleteFile_PartialDeleteFailure(t *testing.T) {
 	deleteMetaSQL := `DELETE FROM file_metadata WHERE file_id = \?`
 	mockDB.ExpectExec(deleteMetaSQL).WithArgs(fileID).WillReturnResult(sqlmock.NewResult(0, 1))
 
-	// Mock GetUserByUsername
-	getUserSQL := `SELECT id, username, created_at, total_storage_bytes, storage_limit_bytes, is_approved, approved_by, approved_at, is_admin FROM users WHERE username = \?`
-	userID := int64(1)
-	userRows := sqlmock.NewRows([]string{
-		"id", "username", "created_at",
-		"total_storage_bytes", "storage_limit_bytes",
-		"is_approved", "approved_by", "approved_at", "is_admin",
-	}).AddRow(userID, username, time.Now(), initialStorage, models.DefaultStorageLimit, true, nil, nil, false)
-	mockDB.ExpectQuery(getUserSQL).WithArgs(username).WillReturnRows(userRows)
-
-	// Mock UpdateStorageUsage
-	updateStorageSQL := `UPDATE users SET total_storage_bytes = \? WHERE id = \?`
+	// Mock relative UpdateStorageUsage RETURNING
 	expectedStorage := initialStorage - fileSize
-	mockDB.ExpectExec(updateStorageSQL).WithArgs(expectedStorage, userID).WillReturnResult(sqlmock.NewResult(0, 1))
+	updateStorageSQL := `UPDATE users SET total_storage_bytes = MAX\(0, total_storage_bytes \+ \?\) WHERE username = \? RETURNING total_storage_bytes, storage_limit_bytes`
+	mockDB.ExpectQuery(updateStorageSQL).
+		WithArgs(-fileSize, username).
+		WillReturnRows(sqlmock.NewRows([]string{"total_storage_bytes", "storage_limit_bytes"}).
+			AddRow(expectedStorage, models.DefaultStorageLimit))
 	mockDB.ExpectCommit()
 
 	// Mock LogUserAction

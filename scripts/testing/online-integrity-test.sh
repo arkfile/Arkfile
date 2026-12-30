@@ -1247,6 +1247,53 @@ finalize_integrity_state() {
     verify_preserved_e2e_state
 }
 
+run_rqlite_batch_transactions() {
+    local rqlite_nodes rqlite_user rqlite_pass
+    rqlite_nodes="$(awk -F= '/^RQLITE_NODES=/ {print substr($0, index($0, "=")+1); exit}' "$SECRETS_FILE" | tr -d '\r')"
+    rqlite_user="$(awk -F= '/^RQLITE_USERNAME=/ {print substr($0, index($0, "=")+1); exit}' "$SECRETS_FILE" | tr -d '\r')"
+    rqlite_pass="$(awk -F= '/^RQLITE_PASSWORD=/ {print substr($0, index($0, "=")+1); exit}' "$SECRETS_FILE" | tr -d '\r')"
+    if [ -z "$rqlite_user" ] || [ -z "$rqlite_pass" ]; then
+        log_error "RQLITE_USERNAME or RQLITE_PASSWORD missing in $SECRETS_FILE"
+        return 1
+    fi
+    if [ -z "$rqlite_nodes" ]; then
+        rqlite_nodes="127.0.0.1:4001"
+    fi
+
+    local run_cmd='
+        set -euo pipefail
+        export PATH="/usr/local/go/bin:${PATH}"
+        cd "$1"
+        source scripts/setup/build-config.sh
+        export CGO_ENABLED=1
+        export CGO_CFLAGS="$(cli_fido_cgo_cflags)"
+        export CGO_LDFLAGS="$(cli_fido_cgo_ldflags "$PWD")"
+        go test ./database ./billing -run "^TestLiveRqlite" -count=1 -v
+    '
+    if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
+        if ! runuser -u "$SUDO_USER" -- env \
+            ARKFILE_LIVE_RQLITE_TEST=1 \
+            RQLITE_NODES="$rqlite_nodes" \
+            RQLITE_USERNAME="$rqlite_user" \
+            RQLITE_PASSWORD="$rqlite_pass" \
+            bash -c "$run_cmd" _ "$PROJECT_ROOT" 9>&-; then
+            log_error "Live rqlite batch transaction regression tests failed"
+            return 1
+        fi
+    else
+        if ! env \
+            ARKFILE_LIVE_RQLITE_TEST=1 \
+            RQLITE_NODES="$rqlite_nodes" \
+            RQLITE_USERNAME="$rqlite_user" \
+            RQLITE_PASSWORD="$rqlite_pass" \
+            bash -c "$run_cmd" _ "$PROJECT_ROOT" 9>&-; then
+            log_error "Live rqlite batch transaction regression tests failed"
+            return 1
+        fi
+    fi
+    log_ok "Live rqlite batch transaction atomicity and concurrency checks passed"
+}
+
 run_kotlin_canary_interop() {
     if [ -z "${SUDO_USER:-}" ] || [ "${SUDO_USER}" = "root" ]; then
         log_info "Skipping Kotlin canary interop (SUDO_USER is unavailable)"
@@ -1275,6 +1322,7 @@ main() {
     capture_preserved_e2e_state || exit 1
     capture_baseline || exit 1
 
+    record_group rqlite-batch-transactions run_rqlite_batch_transactions || exit 1
     record_group canary-flows run_canary_flows || exit 1
     if [ "$SKIP_KOTLIN" != true ]; then
         record_group kotlin-canary-interop run_kotlin_canary_interop || exit 1

@@ -125,17 +125,10 @@ func AdminCleanupTestUser(c echo.Context) error {
 	// Get admin username for audit logging
 	adminUsername := auth.GetUsernameFromToken(c)
 
-	// Perform cleanup in a transaction
-	tx, err := database.DB.Begin()
-	if err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Failed to start cleanup transaction")
-	}
-	defer tx.Rollback()
-
+	// Perform cleanup in one atomic batch transaction.
 	tablesCleared := make(map[string]int)
 	totalRows := 0
 
-	// Cleanup operations with proper error handling
 	cleanupOperations := []struct {
 		table string
 		query string
@@ -155,25 +148,24 @@ func AdminCleanupTestUser(c echo.Context) error {
 		{"user_activity", "DELETE FROM user_activity WHERE username = ?"},
 	}
 
-	for _, op := range cleanupOperations {
-		result, err := tx.Exec(op.query, req.Username)
-
-		if err != nil {
-			// Log error but continue with other tables
-			logging.ErrorLogger.Printf("Admin cleanup failed for table %s: %v", op.table, err)
-			tablesCleared[op.table] = 0
-		} else {
-			rowsAffected, _ := result.RowsAffected()
-			rowsAffectedInt := int(rowsAffected)
-			tablesCleared[op.table] = rowsAffectedInt
-			totalRows += rowsAffectedInt
-		}
+	stmts := make([]database.Stmt, len(cleanupOperations))
+	for i, op := range cleanupOperations {
+		stmts[i] = database.NewStmt(op.query, req.Username)
 	}
 
-	// Commit transaction
-	if err := tx.Commit(); err != nil {
-		logging.ErrorLogger.Printf("Admin cleanup transaction commit failed: %v", err)
+	results, err := database.ExecBatch(database.DB, stmts...)
+	if err != nil {
+		logging.ErrorLogger.Printf("Admin cleanup batch failed for user %s: %v", req.Username, err)
 		return JSONError(c, http.StatusInternalServerError, "Failed to complete cleanup operation")
+	}
+
+	for i, op := range cleanupOperations {
+		rowsAffectedInt := 0
+		if i < len(results) {
+			rowsAffectedInt = int(results[i].RowsAffected)
+		}
+		tablesCleared[op.table] = rowsAffectedInt
+		totalRows += rowsAffectedInt
 	}
 
 	// Log admin action for audit trail
@@ -497,15 +489,8 @@ func DeleteUser(c echo.Context) error {
 		storageProvider = storage.Registry.Primary()
 	}
 
-	// Start transaction
-	tx, err := database.DB.Begin()
-	if err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Failed to start transaction")
-	}
-	defer tx.Rollback()
-
-	// Get user's files for cleanup
-	rows, err := tx.Query("SELECT file_id, storage_id FROM file_metadata WHERE owner_username = ?", targetUsername)
+	// Get user's files for cleanup before storage I/O.
+	rows, err := database.DB.Query("SELECT file_id, storage_id FROM file_metadata WHERE owner_username = ?", targetUsername)
 	if err != nil {
 		return JSONError(c, http.StatusInternalServerError, "Failed to retrieve user's files")
 	}
@@ -523,39 +508,27 @@ func DeleteUser(c echo.Context) error {
 	}
 	rows.Close()
 
-	// Remove files from storage first
+	// Remove files from storage first (external I/O outside DB batch).
 	for i, storageID := range storageIDs {
 		if storageProvider != nil {
-			// Use proper RemoveObjectOptions type
 			if err := storageProvider.RemoveObject(c.Request().Context(), storageID, storage.RemoveObjectOptions{}); err != nil {
 				return JSONError(c, http.StatusInternalServerError, fmt.Sprintf("Failed to delete user's file from storage: %s", storageID))
 			}
 		}
 
-		// Remove file metadata after successful storage deletion
-		if _, err := tx.Exec("DELETE FROM file_metadata WHERE file_id = ?", fileIDs[i]); err != nil {
+		// Remove file metadata after successful storage deletion so a partial S3
+		// failure never leaves metadata pointing to an already-deleted object.
+		if _, err := database.DB.Exec("DELETE FROM file_metadata WHERE file_id = ?", fileIDs[i]); err != nil {
 			return JSONError(c, http.StatusInternalServerError, fmt.Sprintf("Failed to delete file metadata for: %s", storageIDs[i]))
 		}
 	}
 
-	// Delete user's file shares from the current shares table
-	if _, err := tx.Exec("DELETE FROM file_share_keys WHERE owner_username = ?", targetUsername); err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Failed to delete user's file shares")
-	}
-
-	// Soft-delete user record. Set deleted_at timestamp instead of hard-deleting the row.
-	// This preserves audit records and structural integrity while immediately locking out the user.
-	if _, err := tx.Exec("UPDATE users SET deleted_at = CURRENT_TIMESTAMP WHERE username = ?", targetUsername); err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Failed to soft-delete user record")
-	}
-
-	// Log admin action
-	if err := LogAdminAction(tx, adminUsername, "delete_user", targetUsername, ""); err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Failed to log admin action")
-	}
-
-	// Commit transaction
-	if err := tx.Commit(); err != nil {
+	// Atomically delete shares, soft-delete the user, and log the admin action.
+	if _, err := database.ExecBatch(database.DB,
+		database.NewStmt("DELETE FROM file_share_keys WHERE owner_username = ?", targetUsername),
+		database.NewStmt("UPDATE users SET deleted_at = CURRENT_TIMESTAMP WHERE username = ?", targetUsername),
+		database.LogAdminActionStmt(adminUsername, "delete_user", targetUsername, ""),
+	); err != nil {
 		return JSONError(c, http.StatusInternalServerError, "Failed to commit transaction")
 	}
 
@@ -587,16 +560,9 @@ func UpdateUser(c echo.Context) error {
 		return JSONError(c, http.StatusBadRequest, "No updatable fields provided")
 	}
 
-	// Start transaction
-	tx, err := database.DB.Begin()
-	if err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Failed to start transaction")
-	}
-	defer tx.Rollback()
-
 	// Verify target user exists
 	var exists int
-	err = tx.QueryRow("SELECT 1 FROM users WHERE username = ?", targetUsername).Scan(&exists)
+	err := database.DB.QueryRow("SELECT 1 FROM users WHERE username = ?", targetUsername).Scan(&exists)
 	if err == sql.ErrNoRows {
 		return JSONError(c, http.StatusNotFound, "Target user not found")
 	} else if err != nil {
@@ -634,26 +600,16 @@ func UpdateUser(c echo.Context) error {
 		details = append(details, fmt.Sprintf("storageLimitBytes: %d", *req.StorageLimitBytes))
 	}
 
-	// Execute update
+	// Execute update and audit log atomically in one batch.
 	query := fmt.Sprintf("UPDATE users SET %s WHERE username = ?", strings.Join(setParts, ", "))
 	args = append(args, targetUsername)
-
-	if _, err := tx.Exec(query, args...); err != nil {
-		if req.IsApproved != nil && !*req.IsApproved {
-			return JSONError(c, http.StatusInternalServerError, "Failed to update approval status")
-		}
-		return JSONError(c, http.StatusInternalServerError, "Failed to update user")
-	}
-
-	// Log admin action
 	detailsStr := "Updated fields: " + strings.Join(details, ", ")
-	if err := LogAdminAction(tx, adminUsername, "update_user", targetUsername, detailsStr); err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Failed to log admin action")
-	}
 
-	// Commit transaction
-	if err := tx.Commit(); err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Failed to commit transaction")
+	if _, err := database.ExecBatch(database.DB,
+		database.NewStmt(query, args...),
+		database.LogAdminActionStmt(adminUsername, "update_user", targetUsername, detailsStr),
+	); err != nil {
+		return JSONError(c, http.StatusInternalServerError, "Failed to update user")
 	}
 
 	return JSONResponse(c, http.StatusOK, "User updated successfully", nil)
@@ -1329,23 +1285,16 @@ func AdminDeleteFile(c echo.Context) error {
 		storageProvider = storage.Registry.Primary()
 	}
 
-	// Start transaction
-	tx, err := database.DB.Begin()
-	if err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Failed to start transaction")
-	}
-	defer tx.Rollback()
-
-	// Get file metadata
+	// Get file metadata before storage I/O.
 	var storageID, ownerUsername string
-	err = tx.QueryRow("SELECT storage_id, owner_username FROM file_metadata WHERE file_id = ?", fileID).Scan(&storageID, &ownerUsername)
+	err := database.DB.QueryRow("SELECT storage_id, owner_username FROM file_metadata WHERE file_id = ?", fileID).Scan(&storageID, &ownerUsername)
 	if err == sql.ErrNoRows {
 		return JSONError(c, http.StatusNotFound, "File not found")
 	} else if err != nil {
 		return JSONError(c, http.StatusInternalServerError, "Failed to get file metadata")
 	}
 
-	// Delete from storage
+	// Delete from storage (external I/O outside DB batch).
 	if storageProvider != nil {
 		if err := storageProvider.RemoveObject(c.Request().Context(), storageID, storage.RemoveObjectOptions{}); err != nil {
 			logging.ErrorLogger.Printf("Admin %s failed to delete file %s from storage: %v", adminUsername, fileID, err)
@@ -1353,23 +1302,12 @@ func AdminDeleteFile(c echo.Context) error {
 		}
 	}
 
-	// Delete associated shares
-	if _, err := tx.Exec("DELETE FROM file_share_keys WHERE file_id = ?", fileID); err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Failed to delete file shares")
-	}
-
-	// Delete file metadata
-	if _, err := tx.Exec("DELETE FROM file_metadata WHERE file_id = ?", fileID); err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Failed to delete file metadata")
-	}
-
-	// Log admin action
-	if err := LogAdminAction(tx, adminUsername, "delete_file", ownerUsername, fmt.Sprintf("file_id: %s", fileID)); err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Failed to log admin action")
-	}
-
-	// Commit transaction
-	if err := tx.Commit(); err != nil {
+	// Atomically remove shares, file metadata, and record the admin audit log.
+	if _, err := database.ExecBatch(database.DB,
+		database.NewStmt("DELETE FROM file_share_keys WHERE file_id = ?", fileID),
+		database.NewStmt("DELETE FROM file_metadata WHERE file_id = ?", fileID),
+		database.LogAdminActionStmt(adminUsername, "delete_file", ownerUsername, fmt.Sprintf("file_id: %s", fileID)),
+	); err != nil {
 		return JSONError(c, http.StatusInternalServerError, "Failed to commit transaction")
 	}
 

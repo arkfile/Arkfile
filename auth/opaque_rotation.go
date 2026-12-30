@@ -160,21 +160,11 @@ func RotateOpaqueServerKeysDeployment(db *sql.DB) (OpaqueRotationResult, error) 
 	}
 	result.Usernames = usernames
 
-	tx, err := db.Begin()
-	if err != nil {
-		return result, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	flagged, err := models.FlagAllUsersForReregistration(tx)
+	flagged, err := models.FlagAllUsersForReregistration(db)
 	if err != nil {
 		return result, fmt.Errorf("failed to flag users for re-registration: %w", err)
 	}
 	result.UsersFlagged = flagged
-
-	if err := tx.Commit(); err != nil {
-		return result, fmt.Errorf("failed to commit user flagging: %w", err)
-	}
 
 	replaceResult, err := ReplaceOpaqueServerKeys()
 	if err != nil {

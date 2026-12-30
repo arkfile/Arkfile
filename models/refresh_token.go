@@ -11,6 +11,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/arkfile/Arkfile/database"
 )
 
 // Pre-defined errors for token validation
@@ -94,34 +96,23 @@ func CreateRefreshSession(db *sql.DB, username, loginKind string) (*RefreshSessi
 		storedLoginKind = loginKind
 	}
 
-	tx, err := db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	if _, err = tx.Exec(
-		`INSERT INTO session_families
-		 (family_id, username, login_kind, session_started_at, last_user_activity)
-		 VALUES (?, ?, ?, ?, ?)`,
-		familyID, username, storedLoginKind, createdAt, createdAt,
-	); err != nil {
-		return nil, err
-	}
-
-	_, err = tx.Exec(
-		`INSERT INTO refresh_tokens
-		 (id, username, token_hash, expires_at, created_at, revoked, last_used,
-		  family_id, superseded_by_hash, family_revoked_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		hash, username, hash, expiresAt, createdAt, false, nil,
-		familyID, nil, nil,
+	_, err = database.ExecBatch(db,
+		database.NewStmt(
+			`INSERT INTO session_families
+			 (family_id, username, login_kind, session_started_at, last_user_activity)
+			 VALUES (?, ?, ?, ?, ?)`,
+			familyID, username, storedLoginKind, createdAt, createdAt,
+		),
+		database.NewStmt(
+			`INSERT INTO refresh_tokens
+			 (id, username, token_hash, expires_at, created_at, revoked, last_used,
+			  family_id, superseded_by_hash, family_revoked_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			hash, username, hash, expiresAt, createdAt, false, nil,
+			familyID, nil, nil,
+		),
 	)
 	if err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 
@@ -248,36 +239,47 @@ func validateRefreshSession(db *sql.DB, tokenString string, use SessionUse) (*Re
 
 	newExpiresAt := SessionRefreshCeiling(family.SessionStartedAt, family.LoginKind)
 
-	tx, err := db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	// Claim this token for one rotation before inserting its successor.
-	result, err := tx.Exec(
-		`UPDATE refresh_tokens
-		 SET superseded_by_hash = ?, last_used = ?
-		 WHERE id = ?
-		   AND superseded_by_hash IS NULL
-		   AND revoked = false
-		   AND family_revoked_at IS NULL
-		   AND EXISTS (
-		       SELECT 1 FROM session_families
-		        WHERE session_families.family_id = refresh_tokens.family_id
-		          AND session_families.ended_at IS NULL
-		   )`,
-		newHash, now, id,
+	stmts := make([]database.Stmt, 0, 5)
+	stmts = append(stmts, database.AssertStmts(
+		"refresh_token_claimable",
+		`EXISTS(
+			SELECT 1 FROM refresh_tokens
+			WHERE id = ?
+			  AND superseded_by_hash IS NULL
+			  AND revoked = false
+			  AND family_revoked_at IS NULL
+			  AND EXISTS (
+				  SELECT 1 FROM session_families
+				   WHERE session_families.family_id = refresh_tokens.family_id
+					 AND session_families.ended_at IS NULL
+			  )
+		)`,
+		id,
+	)...)
+	stmts = append(stmts,
+		database.NewStmt(
+			`UPDATE refresh_tokens
+			 SET superseded_by_hash = ?, last_used = ?
+			 WHERE id = ?
+			   AND superseded_by_hash IS NULL
+			   AND revoked = false
+			   AND family_revoked_at IS NULL`,
+			newHash, now, id,
+		),
+		database.NewStmt(
+			`INSERT INTO refresh_tokens
+			 (id, username, token_hash, expires_at, created_at, revoked, last_used,
+			  family_id, superseded_by_hash, family_revoked_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			newHash, username, newHash, newExpiresAt, now, false, nil,
+			familyID, nil, nil,
+		),
 	)
-	if err != nil {
-		return nil, err
-	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return nil, err
-	}
-	if rowsAffected == 0 {
-		_ = tx.Rollback()
+
+	if _, err := database.ExecBatch(db, stmts...); err != nil {
+		if !database.IsConstraintFailure(err, "refresh_token_claimable") {
+			return nil, err
+		}
 
 		var concurrentSuperseded, concurrentFamilyRevoked sql.NullString
 		var concurrentRevoked bool
@@ -316,23 +318,6 @@ func validateRefreshSession(db *sql.DB, tokenString string, use SessionUse) (*Re
 			return nil, ErrRefreshTokenNotFound
 		}
 		return nil, ErrRefreshTokenNotFound
-	}
-
-	// Insert the new token in the same family.
-	_, err = tx.Exec(
-		`INSERT INTO refresh_tokens
-		 (id, username, token_hash, expires_at, created_at, revoked, last_used,
-		  family_id, superseded_by_hash, family_revoked_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		newHash, username, newHash, newExpiresAt, now, false, nil,
-		familyID, nil, nil,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, err
 	}
 
 	return &RefreshSession{

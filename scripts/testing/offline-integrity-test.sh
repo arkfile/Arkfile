@@ -218,18 +218,19 @@ run_short_fuzzing() {
 }
 
 run_state_invariants() {
+    go test ./database -count=1 || return 1
     go test ./handlers \
         -run '^(TestClaimUploadCompletionIsSingleWinner|TestReleaseUploadCompletionClaimOnlyReopensCompletingState|TestDownloadShareChunk_AtomicDoubleSpendBlocked|TestDownloadShareChunk_AtomicConditionalFailure|TestSubscriptionBridgeWebhookHandler|TestCreateSubscriptionCheckoutHandler|TestCreateInvoiceHandler_ConflictWhenSubscribed|TestListSubscriptionPlansHandler)' \
         -count=1 || return 1
     go test ./billing \
-        -run '^(TestValidateSubscriptionBridgePayloadRejectsMalformedWireValues|TestProcessSubscriptionBridgeCallback_(ActivatedCreatesSubscription|Idempotent|RejectsCheckoutMismatch|PastDueSetsTimestamp|IgnoresOutOfOrderAndFindsExpiredRow|RenewedClearsPastDue|CanceledAndExpired|StoresExactRawBodyHash)|TestProcessSubscriptionBridgeSnapshot_LifecycleAndReplay)$' \
+        -run '^(TestValidateSubscriptionBridgePayloadRejectsMalformedWireValues|TestProcessSubscriptionBridgeCallback_(ActivatedCreatesSubscription|Idempotent|RejectsCheckoutMismatch|PastDueSetsTimestamp|IgnoresOutOfOrderAndFindsExpiredRow|RenewedClearsPastDue|CanceledAndExpired|StoresExactRawBodyHash)|TestProcessSubscriptionBridgeSnapshot_LifecycleAndReplay|TestProcessPayment_ConcurrentCreditsNoLostUpdates|TestGiftCredits_ConcurrentNoLostUpdates|TestSettlePaymentInvoice_ConcurrentSingleWinner|TestSettleOneUser_PreservesConcurrentTickAndBlocksDoubleDrain)$' \
         -count=1 || return 1
     go test ./logging -run '^TestSecurityEventSensitiveDataExclusion$' -count=1
 }
 
 run_race_invariants() {
-    go test -race ./handlers ./billing \
-        -run '^(TestClaimUploadCompletionIsSingleWinner|TestReleaseUploadCompletionClaimOnlyReopensCompletingState|TestDownloadShareChunk_AtomicDoubleSpendBlocked|TestDownloadShareChunk_AtomicConditionalFailure|TestProcessSubscriptionBridgeCallback_ConcurrentIdempotency)$' \
+    go test -race ./database ./handlers ./billing \
+        -run '^(TestExecBatch.*|TestRequestBatch.*|TestStrictRqliteDriver.*|TestClaimUploadCompletionIsSingleWinner|TestReleaseUploadCompletionClaimOnlyReopensCompletingState|TestDownloadShareChunk_AtomicDoubleSpendBlocked|TestDownloadShareChunk_AtomicConditionalFailure|TestProcessSubscriptionBridgeCallback_ConcurrentIdempotency|TestProcessPayment_ConcurrentCreditsNoLostUpdates|TestGiftCredits_ConcurrentNoLostUpdates|TestSettlePaymentInvoice_ConcurrentSingleWinner|TestSettleOneUser_PreservesConcurrentTickAndBlocksDoubleDrain)$' \
         -count=1
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/arkfile/Arkfile/crypto"
+	"github.com/arkfile/Arkfile/database"
 	"github.com/arkfile/Arkfile/logging"
 	"github.com/boombuler/barcode"
 	"github.com/boombuler/barcode/qr"
@@ -117,12 +118,6 @@ func StoreMFASetupWithPolicy(db *sql.DB, username string, setup *MFASetup, issue
 		return err
 	}
 
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
 	mfaKey, err := crypto.DeriveMFAUserKey(username)
 	if err != nil {
 		return fmt.Errorf("failed to derive MFA user key: %w", err)
@@ -134,26 +129,27 @@ func StoreMFASetupWithPolicy(db *sql.DB, username string, setup *MFASetup, issue
 		return fmt.Errorf("failed to encrypt TOTP secret: %w", err)
 	}
 
-	_, err = tx.Exec(`
-		INSERT INTO user_mfa_credentials (
-			credential_id, username, method_type, credential_data,
-			enabled, setup_completed, created_at
-		) VALUES (?, ?, 'totp', ?, ?, ?, ?)`,
-		newCredentialID(), username, secretEncrypted,
-		false, false, time.Now().UTC(),
-	)
-	if err != nil {
-		return fmt.Errorf("failed to store MFA config: %w", err)
+	stmts := []database.Stmt{
+		database.NewStmt(`
+			INSERT INTO user_mfa_credentials (
+				credential_id, username, method_type, credential_data,
+				enabled, setup_completed, created_at
+			) VALUES (?, ?, 'totp', ?, ?, ?, ?)`,
+			newCredentialID(), username, secretEncrypted,
+			false, false, time.Now().UTC(),
+		),
 	}
 
 	if issueBackupCodes && len(setup.BackupCodes) > 0 {
-		if err := storeBackupCodesTx(tx, username, setup.BackupCodes, true); err != nil {
+		backupStmts, err := buildStoreBackupCodesStmts(username, setup.BackupCodes, true)
+		if err != nil {
 			return err
 		}
+		stmts = append(stmts, backupStmts...)
 	}
 
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("failed to commit MFA setup transaction: %w", err)
+	if _, err := database.ExecBatch(db, stmts...); err != nil {
+		return fmt.Errorf("failed to store MFA config: %w", err)
 	}
 
 	return nil
@@ -236,37 +232,26 @@ func resetTOTPMethod(db *sql.DB, username string) (*MFASetup, error) {
 		return nil, fmt.Errorf("failed to encrypt TOTP secret: %w", err)
 	}
 
-	tx, err := db.Begin()
+	backupStmts, err := buildStoreBackupCodesStmts(username, setup.BackupCodes, true)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
 
-	_, err = tx.Exec(`
-		DELETE FROM user_mfa_credentials WHERE username = ? AND method_type = 'totp'`,
-		username,
+	stmts := make([]database.Stmt, 0, 2+len(backupStmts))
+	stmts = append(stmts,
+		database.NewStmt(`DELETE FROM user_mfa_credentials WHERE username = ? AND method_type = 'totp'`, username),
+		database.NewStmt(`
+			INSERT INTO user_mfa_credentials (
+				credential_id, username, method_type, credential_data,
+				enabled, setup_completed, created_at
+			) VALUES (?, ?, 'totp', ?, ?, ?, ?)`,
+			newCredentialID(), username, secretEncrypted, false, false, time.Now().UTC(),
+		),
 	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to clear existing TOTP credential: %w", err)
-	}
+	stmts = append(stmts, backupStmts...)
 
-	_, err = tx.Exec(`
-		INSERT INTO user_mfa_credentials (
-			credential_id, username, method_type, credential_data,
-			enabled, setup_completed, created_at
-		) VALUES (?, ?, 'totp', ?, ?, ?, ?)`,
-		newCredentialID(), username, secretEncrypted, false, false, time.Now().UTC(),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to store reset TOTP credential: %w", err)
-	}
-
-	if err := storeBackupCodesTx(tx, username, setup.BackupCodes, true); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("failed to commit reset transaction: %w", err)
+	if _, err := database.ExecBatch(db, stmts...); err != nil {
+		return nil, fmt.Errorf("failed to commit TOTP reset batch: %w", err)
 	}
 
 	if logging.InfoLogger != nil {
@@ -277,43 +262,35 @@ func resetTOTPMethod(db *sql.DB, username string) (*MFASetup, error) {
 }
 
 func resetWebAuthnMethod(db *sql.DB, username string) (*MFASetup, error) {
-	tx, err := db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	_, err = tx.Exec(`DELETE FROM user_mfa_credentials WHERE username = ? AND method_type = 'webauthn'`, username)
-	if err != nil {
-		return nil, fmt.Errorf("failed to clear webauthn credential: %w", err)
-	}
-
 	encrypted, err := encryptWebAuthnBlob(username, webAuthnPendingBlob)
 	if err != nil {
 		return nil, err
-	}
-
-	_, err = tx.Exec(`
-		INSERT INTO user_mfa_credentials (
-			credential_id, username, method_type, credential_data,
-			enabled, setup_completed, created_at
-		) VALUES (?, ?, 'webauthn', ?, ?, ?, ?)`,
-		newCredentialID(), username, encrypted, false, false, time.Now().UTC(),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to store pending webauthn reset row: %w", err)
 	}
 
 	codes, err := generateBackupCodesResilient(BackupCodeCount)
 	if err != nil {
 		return nil, err
 	}
-	if err := storeBackupCodesTx(tx, username, codes, true); err != nil {
+	backupStmts, err := buildStoreBackupCodesStmts(username, codes, true)
+	if err != nil {
 		return nil, err
 	}
 
-	if err := tx.Commit(); err != nil {
-		return nil, err
+	stmts := make([]database.Stmt, 0, 2+len(backupStmts))
+	stmts = append(stmts,
+		database.NewStmt(`DELETE FROM user_mfa_credentials WHERE username = ? AND method_type = 'webauthn'`, username),
+		database.NewStmt(`
+			INSERT INTO user_mfa_credentials (
+				credential_id, username, method_type, credential_data,
+				enabled, setup_completed, created_at
+			) VALUES (?, ?, 'webauthn', ?, ?, ?, ?)`,
+			newCredentialID(), username, encrypted, false, false, time.Now().UTC(),
+		),
+	)
+	stmts = append(stmts, backupStmts...)
+
+	if _, err := database.ExecBatch(db, stmts...); err != nil {
+		return nil, fmt.Errorf("failed to commit webauthn reset batch: %w", err)
 	}
 
 	if logging.InfoLogger != nil {
@@ -361,36 +338,35 @@ func RemoveUserCredential(db *sql.DB, username, credentialID string) (bool, erro
 		return false, err
 	}
 
-	tx, err := db.Begin()
+	results, err := database.RequestBatch(db,
+		database.NewStmt(`DELETE FROM user_mfa_credentials WHERE username = ? AND credential_id = ?`, username, credentialID),
+		database.QueryStmt(`
+			SELECT COUNT(*) FROM user_mfa_credentials
+			WHERE username = ? AND enabled = 1 AND setup_completed = 1`,
+			username,
+		),
+		database.NewStmt(`
+			DELETE FROM user_mfa_backup_codes
+			WHERE username = ?
+			  AND NOT EXISTS (
+				  SELECT 1 FROM user_mfa_credentials
+				  WHERE username = ? AND enabled = 1 AND setup_completed = 1
+			  )`,
+			username, username,
+		),
+	)
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
 
-	if _, err := tx.Exec(`DELETE FROM user_mfa_credentials WHERE username = ? AND credential_id = ?`, username, credentialID); err != nil {
-		return false, err
+	if len(results) < 2 || len(results[1].Rows) != 1 || len(results[1].Rows[0]) != 1 {
+		return false, fmt.Errorf("unexpected remaining credential count result")
 	}
-
-	var remaining int
-	if err := tx.QueryRow(`
-		SELECT COUNT(*) FROM user_mfa_credentials
-		WHERE username = ? AND enabled = 1 AND setup_completed = 1`,
-		username,
-	).Scan(&remaining); err != nil {
-		return false, err
-	}
-
-	clearAllBackupCodes := remaining == 0
-	if clearAllBackupCodes {
-		if _, err := tx.Exec(`DELETE FROM user_mfa_backup_codes WHERE username = ?`, username); err != nil {
-			return false, err
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
+	remaining, err := database.ScanInt64(results[1].Rows[0][0])
+	if err != nil {
 		return false, err
 	}
 
 	_ = row
-	return clearAllBackupCodes, nil
+	return remaining == 0, nil
 }

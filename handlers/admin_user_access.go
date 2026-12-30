@@ -14,14 +14,8 @@ import (
 // JWTs for the target user. Used by AdminRevokeUser and by force-logout flows
 // that also unapprove. Idempotent when the user is already unapproved.
 func revokeUserAccess(db *sql.DB, targetUsername, adminUsername, jwtRevokeReason string) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return fmt.Errorf("begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
 	var isApproved bool
-	err = tx.QueryRow(`SELECT is_approved FROM users WHERE username = ?`, targetUsername).Scan(&isApproved)
+	err := db.QueryRow(`SELECT is_approved FROM users WHERE username = ?`, targetUsername).Scan(&isApproved)
 	if err == sql.ErrNoRows {
 		return sql.ErrNoRows
 	}
@@ -29,16 +23,11 @@ func revokeUserAccess(db *sql.DB, targetUsername, adminUsername, jwtRevokeReason
 		return fmt.Errorf("load user: %w", err)
 	}
 
-	if _, err := tx.Exec(`UPDATE users SET is_approved = 0 WHERE username = ?`, targetUsername); err != nil {
-		return fmt.Errorf("update approval: %w", err)
-	}
-
-	if err := LogAdminAction(tx, adminUsername, "revoke_user", targetUsername, "User access revoked"); err != nil {
-		return fmt.Errorf("log admin action: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit: %w", err)
+	if _, err := database.ExecBatch(db,
+		database.NewStmt(`UPDATE users SET is_approved = 0 WHERE username = ?`, targetUsername),
+		database.LogAdminActionStmt(adminUsername, "revoke_user", targetUsername, "User access revoked"),
+	); err != nil {
+		return fmt.Errorf("revoke user access batch: %w", err)
 	}
 
 	if err := models.RevokeAllUserTokens(db, targetUsername); err != nil {

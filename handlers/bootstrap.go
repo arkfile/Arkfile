@@ -155,46 +155,13 @@ func BootstrapRegisterFinalize(c echo.Context) error {
 		return JSONError(c, http.StatusInternalServerError, "Failed to store user record")
 	}
 
-	// 6. Create Admin User in Database
-	// Start transaction
-	tx, err := database.DB.Begin()
-	if err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Transaction failed")
-	}
-	defer tx.Rollback()
-
-	// Atomically mark the bootstrap token as consumed BEFORE any
-	// user-creation side effects. If consumed_at is already set, another
-	// caller raced us; abort with 401 and the rollback will undo nothing.
-	// The UPDATE+WHERE-consumed_at-IS-NULL pattern means at most one
-	// transaction in the database can ever observe RowsAffected==1 for a
-	// given token row.
-	consumeResult, err := tx.Exec(
-		`UPDATE system_keys
-		 SET consumed_at = CURRENT_TIMESTAMP
-		 WHERE key_id = 'bootstrap_token' AND consumed_at IS NULL`,
-	)
-	if err != nil {
-		logging.ErrorLogger.Printf("Failed to consume bootstrap token for %s: %v", request.Username, err)
-		return JSONError(c, http.StatusInternalServerError, "Bootstrap token consume failed")
-	}
-	consumed, err := consumeResult.RowsAffected()
-	if err != nil {
-		logging.ErrorLogger.Printf("Failed to read consume RowsAffected for %s: %v", request.Username, err)
-		return JSONError(c, http.StatusInternalServerError, "Bootstrap token consume failed")
-	}
-	if consumed != 1 {
-		logging.ErrorLogger.Printf("SECURITY: Bootstrap token already consumed; rejecting finalize for %s", request.Username)
-		return JSONError(c, http.StatusUnauthorized, "Bootstrap token already consumed")
-	}
-
-	// Create user. Bootstrap accounts are always admins and always approved;
-	// autoApprove=true is redundant for admins but makes intent explicit.
-	user, err := models.CreateUser(
-		tx,
+	// 6. Atomically consume the bootstrap token, create the admin user, and
+	// store the OPAQUE record in one rqlite batch transaction.
+	userStmt, _, err := models.CreateUserStmt(
 		request.Username,
 		request.AccountKDFSalt,
 		request.AccountKDFProfile,
+		true,
 		true,
 	)
 	if err != nil {
@@ -202,29 +169,33 @@ func BootstrapRegisterFinalize(c echo.Context) error {
 		return JSONError(c, http.StatusInternalServerError, "User creation failed")
 	}
 
-	// Set as Admin and Approved (defensive: ensures admin privileges even if CreateUser logic changes)
-	_, err = tx.Exec("UPDATE users SET is_admin = 1, is_approved = 1 WHERE id = ?", user.ID)
-	if err != nil {
-		logging.ErrorLogger.Printf("Failed to set admin privileges for %s: %v", request.Username, err)
-		return JSONError(c, http.StatusInternalServerError, "Failed to set admin privileges")
-	}
+	stmts := make([]database.Stmt, 0, 6)
+	stmts = append(stmts, database.AssertStmts(
+		"bootstrap_token_unconsumed",
+		`EXISTS(SELECT 1 FROM system_keys WHERE key_id = 'bootstrap_token' AND consumed_at IS NULL)`,
+	)...)
+	stmts = append(stmts,
+		database.NewStmt(`
+			UPDATE system_keys
+			SET consumed_at = CURRENT_TIMESTAMP
+			WHERE key_id = 'bootstrap_token' AND consumed_at IS NULL`,
+		),
+		userStmt,
+		database.NewStmt(`
+			INSERT INTO opaque_user_data
+			(username, opaque_user_record, created_at)
+			VALUES (?, ?, CURRENT_TIMESTAMP)`,
+			request.Username, hex.EncodeToString(userRecord),
+		),
+	)
 
-	// Store OPAQUE record (hex-encoded, matching auth.go pattern)
-	_, err = tx.Exec(`
-		INSERT INTO opaque_user_data 
-		(username, opaque_user_record, created_at)
-		VALUES (?, ?, CURRENT_TIMESTAMP)`,
-		request.Username, hex.EncodeToString(userRecord))
-	if err != nil {
-		logging.ErrorLogger.Printf("Failed to store OPAQUE record for %s: %v", request.Username, err)
-		return JSONError(c, http.StatusInternalServerError, "Failed to store OPAQUE record")
-	}
-
-	// Commit transaction (atomically: token-consumed + admin-user-created
-	// + opaque-record-stored, all-or-nothing). After commit the token is
-	// permanently unusable for any second admin redemption.
-	if err := tx.Commit(); err != nil {
-		return JSONError(c, http.StatusInternalServerError, "Commit failed")
+	if _, err := database.ExecBatch(database.DB, stmts...); err != nil {
+		if database.IsConstraintFailure(err, "bootstrap_token_unconsumed") {
+			logging.ErrorLogger.Printf("SECURITY: Bootstrap token already consumed; rejecting finalize for %s", request.Username)
+			return JSONError(c, http.StatusUnauthorized, "Bootstrap token already consumed")
+		}
+		logging.ErrorLogger.Printf("Failed to finalize bootstrap for %s: %v", request.Username, err)
+		return JSONError(c, http.StatusInternalServerError, "User creation failed")
 	}
 
 	// 7. Cleanup Session

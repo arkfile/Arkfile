@@ -6,22 +6,21 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/arkfile/Arkfile/database"
 	"github.com/arkfile/Arkfile/models"
 )
 
-// GiftCredits adds positive microcent credit to a user's balance and records
-// it as a typed 'gift' transaction in the audit log. This is the canonical
-// path for any admin-initiated positive balance adjustment, distinct from
-// future paid top-ups (which will use payment_* transaction types).
+// GiftCredits adds admin-gifted storage credits to a user's balance in a single
+// atomic batch transaction.
 //
-// Validation:
-//   - amountUSDMicrocents must be > 0.
-//   - reason must be non-empty.
-//   - adminUsername must be non-empty.
+// Validation rules:
+//   - amountUSDMicrocents MUST be strictly positive (negative gifts are rejected;
+//     admin adjustments that deduct balance are a separate explicit feature).
+//   - reason MUST be non-empty (recorded in the ledger for audit).
+//   - adminUsername MUST be non-empty (recorded in the ledger).
+//   - username MUST be non-empty.
 //
-// The credit_transactions row's metadata is empty for gifts -- gifts carry
-// the operator's reason in the reason column and the responsible admin in
-// admin_username, with no other observable per-gift state.
+// Creates the user_credits row if it does not yet exist.
 func GiftCredits(db *sql.DB, username string, amountUSDMicrocents int64, reason, adminUsername string) (*models.CreditTransaction, error) {
 	if username == "" {
 		return nil, errors.New("billing.GiftCredits: empty target username")
@@ -36,58 +35,33 @@ func GiftCredits(db *sql.DB, username string, amountUSDMicrocents int64, reason,
 		return nil, errors.New("billing.GiftCredits: admin username is required")
 	}
 
-	tx, err := db.Begin()
-	if err != nil {
-		return nil, fmt.Errorf("billing.GiftCredits: begin tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	// Ensure user_credits row exists (create with zero balance if not).
-	// rqlite float64 scan for BIGINT balance column.
-	var currentBalanceF float64
-	err = tx.QueryRow(
-		`SELECT balance_usd_microcents FROM user_credits WHERE username = ?`,
-		username,
-	).Scan(&currentBalanceF)
-	currentBalance := int64(currentBalanceF)
-	if err == sql.ErrNoRows {
-		_, insErr := tx.Exec(
-			`INSERT INTO user_credits (username, balance_usd_microcents, created_at, updated_at)
-			 VALUES (?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-			username,
-		)
-		if insErr != nil {
-			return nil, fmt.Errorf("billing.GiftCredits: create user_credits: %w", insErr)
-		}
-		currentBalance = 0
-	} else if err != nil {
-		return nil, fmt.Errorf("billing.GiftCredits: read balance: %w", err)
-	}
-
-	newBalance := currentBalance + amountUSDMicrocents
-	_, err = tx.Exec(
-		`UPDATE user_credits SET balance_usd_microcents = ?, updated_at = CURRENT_TIMESTAMP
-		 WHERE username = ?`,
-		newBalance, username,
+	results, err := database.RequestBatch(db,
+		database.NewStmt(`
+			INSERT INTO user_credits (username, balance_usd_microcents, created_at, updated_at)
+			VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+			ON CONFLICT(username) DO UPDATE SET
+				balance_usd_microcents = balance_usd_microcents + excluded.balance_usd_microcents,
+				updated_at = CURRENT_TIMESTAMP`,
+			username, amountUSDMicrocents,
+		),
+		database.QueryStmt(`
+			INSERT INTO credit_transactions
+			  (username, amount_usd_microcents, balance_after_usd_microcents,
+			   transaction_type, reason, admin_username, created_at)
+			SELECT ?, ?, balance_usd_microcents, ?, ?, ?, CURRENT_TIMESTAMP
+			FROM user_credits
+			WHERE username = ?
+			RETURNING id, balance_after_usd_microcents`,
+			username, amountUSDMicrocents, models.TransactionTypeGift, reason, adminUsername, username,
+		),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("billing.GiftCredits: update balance: %w", err)
+		return nil, fmt.Errorf("billing.GiftCredits: %w", err)
 	}
 
-	res, err := tx.Exec(`
-		INSERT INTO credit_transactions
-		  (username, amount_usd_microcents, balance_after_usd_microcents,
-		   transaction_type, reason, admin_username, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-		username, amountUSDMicrocents, newBalance, models.TransactionTypeGift, reason, adminUsername,
-	)
+	id, newBalance, err := extractCreditTxReturning(results[1])
 	if err != nil {
-		return nil, fmt.Errorf("billing.GiftCredits: insert transaction: %w", err)
-	}
-	id, _ := res.LastInsertId()
-
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("billing.GiftCredits: commit: %w", err)
+		return nil, fmt.Errorf("billing.GiftCredits: %w", err)
 	}
 
 	reasonCopy := reason

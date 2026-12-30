@@ -321,31 +321,23 @@ func TestUpdateStorageUsage(t *testing.T) {
 	require.NoError(t, err)
 	user.TotalStorageBytes = initialStorage // Update struct to match
 
-	// Begin transaction for testing
-	tx, err := db.Begin()
-	require.NoError(t, err, "Failed to begin transaction")
-
 	// Test adding storage
 	addBytes := int64(2 * 1024 * 1024) // Add 2MB
-	err = user.UpdateStorageUsage(tx, addBytes)
+	err = user.UpdateStorageUsage(db, addBytes)
 	assert.NoError(t, err, "Adding storage should succeed")
 	assert.Equal(t, initialStorage+addBytes, user.TotalStorageBytes, "User struct total storage should be updated after adding")
 
 	// Test subtracting storage
 	subtractBytes := int64(-1 * 1024 * 1024) // Subtract 1MB
-	err = user.UpdateStorageUsage(tx, subtractBytes)
+	err = user.UpdateStorageUsage(db, subtractBytes)
 	assert.NoError(t, err, "Subtracting storage should succeed")
 	assert.Equal(t, initialStorage+addBytes+subtractBytes, user.TotalStorageBytes, "User struct total storage should be updated after subtracting")
 
 	// Test subtracting more than available (should result in 0)
 	subtractTooMuch := int64(-5 * 1024 * 1024) // Subtract 5MB (more than current 2MB)
-	err = user.UpdateStorageUsage(tx, subtractTooMuch)
+	err = user.UpdateStorageUsage(db, subtractTooMuch)
 	assert.NoError(t, err, "Subtracting too much storage should succeed")
 	assert.Equal(t, int64(0), user.TotalStorageBytes, "User struct total storage should be 0 after subtracting too much")
-
-	// Commit transaction to check DB state
-	err = tx.Commit()
-	assert.NoError(t, err, "Failed to commit transaction")
 
 	// Assert final DB state
 	var finalDbStorage int64

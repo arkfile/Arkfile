@@ -676,8 +676,11 @@ func TestRefreshToken_Success(t *testing.T) {
 	mock.ExpectQuery(familySQL).WithArgs("fam-abc").WillReturnRows(familyRows)
 
 	mock.ExpectBegin()
+	mock.ExpectExec(`CREATE TEMP TABLE _assert`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`INSERT INTO _assert SELECT`).WithArgs("token-id-1").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`DROP TABLE _assert`).WillReturnResult(sqlmock.NewResult(0, 0))
 
-	updateSupersededSQL := `UPDATE refresh_tokens SET superseded_by_hash = \?, last_used = \? WHERE id = \? AND superseded_by_hash IS NULL AND revoked = false AND family_revoked_at IS NULL AND EXISTS \( SELECT 1 FROM session_families WHERE session_families.family_id = refresh_tokens.family_id AND session_families.ended_at IS NULL \)`
+	updateSupersededSQL := `UPDATE refresh_tokens SET superseded_by_hash = \?, last_used = \? WHERE id = \? AND superseded_by_hash IS NULL AND revoked = false AND family_revoked_at IS NULL`
 	mock.ExpectExec(updateSupersededSQL).WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), "token-id-1").WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Mock: ValidateRefreshToken INSERT new token (10-column insert with family fields)
@@ -743,7 +746,10 @@ func TestRefreshToken_UnapprovedUser(t *testing.T) {
 	mock.ExpectQuery(familySQL).WithArgs("fam-abc").WillReturnRows(familyRows)
 
 	mock.ExpectBegin()
-	updateSupersededSQL := `UPDATE refresh_tokens SET superseded_by_hash = \?, last_used = \? WHERE id = \? AND superseded_by_hash IS NULL AND revoked = false AND family_revoked_at IS NULL AND EXISTS \( SELECT 1 FROM session_families WHERE session_families.family_id = refresh_tokens.family_id AND session_families.ended_at IS NULL \)`
+	mock.ExpectExec(`CREATE TEMP TABLE _assert`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`INSERT INTO _assert SELECT`).WithArgs("token-id-1").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`DROP TABLE _assert`).WillReturnResult(sqlmock.NewResult(0, 0))
+	updateSupersededSQL := `UPDATE refresh_tokens SET superseded_by_hash = \?, last_used = \? WHERE id = \? AND superseded_by_hash IS NULL AND revoked = false AND family_revoked_at IS NULL`
 	mock.ExpectExec(updateSupersededSQL).WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), "token-id-1").WillReturnResult(sqlmock.NewResult(0, 1))
 
 	insertNewSQL := `INSERT INTO refresh_tokens`

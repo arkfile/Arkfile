@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"fmt"
+
+	"github.com/arkfile/Arkfile/database"
 )
 
 // ReencryptMFACredentialData decrypts credential_data under oldMaster and re-encrypts under newMaster.
@@ -85,73 +87,73 @@ type UserSecretRotationStats struct {
 	ContactInfo    int
 }
 
-// ReencryptAllUserSecretWrappedRows re-encrypts MFA credentials and contact info in a single transaction.
+// ReencryptAllUserSecretWrappedRows re-encrypts MFA credentials and contact info
+// in a single atomic batch transaction.
 func ReencryptAllUserSecretWrappedRows(db *sql.DB, oldMaster, newMaster []byte) (UserSecretRotationStats, error) {
 	var stats UserSecretRotationStats
+	var stmts []database.Stmt
 
-	tx, err := db.Begin()
-	if err != nil {
-		return stats, err
-	}
-	defer tx.Rollback()
-
-	rows, err := tx.Query(`SELECT username, credential_data FROM user_mfa_credentials`)
+	rows, err := db.Query(`SELECT credential_id, username, credential_data FROM user_mfa_credentials`)
 	if err != nil {
 		return stats, fmt.Errorf("failed to list MFA credentials: %w", err)
 	}
-	defer rows.Close()
 
 	for rows.Next() {
-		var username string
+		var credentialID, username string
 		var credentialData []byte
-		if err := rows.Scan(&username, &credentialData); err != nil {
+		if err := rows.Scan(&credentialID, &username, &credentialData); err != nil {
+			rows.Close()
 			return stats, err
 		}
 		reencrypted, err := ReencryptMFACredentialData(oldMaster, newMaster, username, credentialData)
 		if err != nil {
+			rows.Close()
 			return stats, err
 		}
-		if _, err := tx.Exec(
-			`UPDATE user_mfa_credentials SET credential_data = ? WHERE username = ?`,
-			reencrypted, username,
-		); err != nil {
-			return stats, fmt.Errorf("failed to update MFA credential for %s: %w", username, err)
-		}
+		stmts = append(stmts, database.NewStmt(
+			`UPDATE user_mfa_credentials SET credential_data = ? WHERE credential_id = ?`,
+			reencrypted, credentialID,
+		))
 		stats.MFACredentials++
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return stats, err
 	}
+	rows.Close()
 
-	contactRows, err := tx.Query(`SELECT username, encrypted_data, nonce FROM user_contact_info`)
+	contactRows, err := db.Query(`SELECT username, encrypted_data, nonce FROM user_contact_info`)
 	if err != nil {
 		return stats, fmt.Errorf("failed to list contact info rows: %w", err)
 	}
-	defer contactRows.Close()
 
 	for contactRows.Next() {
 		var username, dataB64, nonceB64 string
 		if err := contactRows.Scan(&username, &dataB64, &nonceB64); err != nil {
+			contactRows.Close()
 			return stats, err
 		}
 		newData, newNonce, err := ReencryptContactInfo(oldMaster, newMaster, dataB64, nonceB64)
 		if err != nil {
+			contactRows.Close()
 			return stats, fmt.Errorf("contact info for %s: %w", username, err)
 		}
-		if _, err := tx.Exec(
+		stmts = append(stmts, database.NewStmt(
 			`UPDATE user_contact_info SET encrypted_data = ?, nonce = ?, updated_at = CURRENT_TIMESTAMP WHERE username = ?`,
 			newData, newNonce, username,
-		); err != nil {
-			return stats, fmt.Errorf("failed to update contact info for %s: %w", username, err)
-		}
+		))
 		stats.ContactInfo++
 	}
 	if err := contactRows.Err(); err != nil {
+		contactRows.Close()
 		return stats, err
 	}
+	contactRows.Close()
 
-	if err := tx.Commit(); err != nil {
-		return stats, fmt.Errorf("failed to commit user-secret re-encryption transaction: %w", err)
+	if len(stmts) > 0 {
+		if _, err := database.ExecBatch(db, stmts...); err != nil {
+			return stats, fmt.Errorf("failed to commit user-secret re-encryption batch: %w", err)
+		}
 	}
 	return stats, nil
 }

@@ -23,8 +23,8 @@ type AdminFlagReregistrationRequest struct {
 // The existing opaque_user_data row is kept. Deleting it would let anyone
 // who knows the username obtain a re-registration handoff without proving
 // the password. Files, MFA, shares, and other user data are untouched.
-func flagUserForReregistration(tx *sql.Tx, username string) error {
-	return models.SetUserRequiresReregistration(tx, username, true)
+func flagUserForReregistration(db models.DBTX, username string) error {
+	return models.SetUserRequiresReregistration(db, username, true)
 }
 
 // forceLogoutUser revokes the user's refresh tokens and outstanding JWTs.
@@ -56,20 +56,8 @@ func AdminFlagUserReregistration(c echo.Context) error {
 		return JSONError(c, http.StatusNotFound, "User not found")
 	}
 
-	tx, err := database.DB.Begin()
-	if err != nil {
-		logging.ErrorLogger.Printf("Admin %s failed to begin re-registration flag tx for %s: %v", adminUsername, targetUsername, err)
-		return JSONError(c, http.StatusInternalServerError, "Failed to flag user for re-registration")
-	}
-	defer tx.Rollback()
-
-	if err := flagUserForReregistration(tx, targetUsername); err != nil {
+	if err := flagUserForReregistration(database.DB, targetUsername); err != nil {
 		logging.ErrorLogger.Printf("Admin %s failed to flag %s for re-registration: %v", adminUsername, targetUsername, err)
-		return JSONError(c, http.StatusInternalServerError, "Failed to flag user for re-registration")
-	}
-
-	if err := tx.Commit(); err != nil {
-		logging.ErrorLogger.Printf("Admin %s failed to commit re-registration flag for %s: %v", adminUsername, targetUsername, err)
 		return JSONError(c, http.StatusInternalServerError, "Failed to flag user for re-registration")
 	}
 
@@ -119,27 +107,17 @@ func AdminFlagAllUsersReregistration(c echo.Context) error {
 		return JSONError(c, http.StatusInternalServerError, "Failed to flag users for re-registration")
 	}
 
-	tx, err := database.DB.Begin()
-	if err != nil {
-		logging.ErrorLogger.Printf("Admin %s failed to begin all-users re-registration tx: %v", adminUsername, err)
-		return JSONError(c, http.StatusInternalServerError, "Failed to flag users for re-registration")
-	}
-	defer tx.Rollback()
-
-	if _, err := tx.Exec(`DELETE FROM opaque_user_data`); err != nil {
-		logging.ErrorLogger.Printf("Admin %s failed to clear OPAQUE records for all users: %v", adminUsername, err)
-		return JSONError(c, http.StatusInternalServerError, "Failed to flag users for re-registration")
-	}
-
-	flagged, err := models.FlagAllUsersForReregistration(tx)
+	results, err := database.ExecBatch(database.DB,
+		database.NewStmt(`DELETE FROM opaque_user_data`),
+		database.NewStmt(`UPDATE users SET requires_reregistration = true WHERE deleted_at IS NULL`),
+	)
 	if err != nil {
 		logging.ErrorLogger.Printf("Admin %s failed to flag all users for re-registration: %v", adminUsername, err)
 		return JSONError(c, http.StatusInternalServerError, "Failed to flag users for re-registration")
 	}
-
-	if err := tx.Commit(); err != nil {
-		logging.ErrorLogger.Printf("Admin %s failed to commit all-users re-registration: %v", adminUsername, err)
-		return JSONError(c, http.StatusInternalServerError, "Failed to flag users for re-registration")
+	var flagged int64
+	if len(results) >= 2 {
+		flagged = results[1].RowsAffected
 	}
 
 	// Force-logout every account so the rotation takes effect immediately.

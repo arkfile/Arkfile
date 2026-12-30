@@ -10,5 +10,6 @@ func main() {
 		arkfilechecks.RawIPAnalyzer,
 		arkfilechecks.SecurityEventAnalyzer,
 		arkfilechecks.OPAQUEFileKeyAnalyzer,
+		arkfilechecks.NoInteractiveTxAnalyzer,
 	)
 }

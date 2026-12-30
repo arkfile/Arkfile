@@ -464,44 +464,32 @@ func OpaqueRegisterFinalize(c echo.Context) error {
 		return nil // 429 already written
 	}
 
-	// Start transaction for atomic user + OPAQUE record creation
-	tx, err := database.DB.Begin()
-	if err != nil {
-		logging.ErrorLogger.Printf("Failed to start transaction for %s: %v", request.Username, err)
-		return JSONError(c, http.StatusInternalServerError, "User creation failed")
-	}
-	defer tx.Rollback()
-
-	// Create user record. The auto-approval policy is read live so an admin
-	// can flip it at runtime via `arkfile-admin set-approval-policy` without a
-	// restart. require_approval=false => auto-approved with approved_by="system";
-	// true => created pending explicit admin approval.
-	_, err = models.CreateUser(
-		tx,
+	// Create user and OPAQUE record in a single atomic batch.
+	// The auto-approval policy is read live so an admin can flip it at runtime
+	// via `arkfile-admin set-approval-policy` without a restart.
+	userStmt, _, err := models.CreateUserStmt(
 		request.Username,
 		request.AccountKDFSalt,
 		request.AccountKDFProfile,
 		!config.RequireApproval(),
+		false,
 	)
 	if err != nil {
 		logging.ErrorLogger.Printf("Failed to create user %s: %v", request.Username, err)
 		return JSONError(c, http.StatusInternalServerError, "User creation failed")
 	}
 
-	// Store OPAQUE record in RFC-compliant opaque_user_data table
-	_, err = tx.Exec(`
-		INSERT INTO opaque_user_data 
-		(username, opaque_user_record, created_at)
-		VALUES (?, ?, CURRENT_TIMESTAMP)`,
-		request.Username, hex.EncodeToString(userRecord))
+	_, err = database.ExecBatch(database.DB,
+		userStmt,
+		database.NewStmt(`
+			INSERT INTO opaque_user_data
+			(username, opaque_user_record, created_at)
+			VALUES (?, ?, CURRENT_TIMESTAMP)`,
+			request.Username, hex.EncodeToString(userRecord),
+		),
+	)
 	if err != nil {
-		logging.ErrorLogger.Printf("Failed to store OPAQUE record for %s: %v", request.Username, err)
-		return JSONError(c, http.StatusInternalServerError, "Failed to store OPAQUE record")
-	}
-
-	// Commit transaction
-	if err := tx.Commit(); err != nil {
-		logging.ErrorLogger.Printf("Failed to commit transaction for %s: %v", request.Username, err)
+		logging.ErrorLogger.Printf("Failed to create user and OPAQUE record for %s: %v", request.Username, err)
 		return JSONError(c, http.StatusInternalServerError, "User creation failed")
 	}
 

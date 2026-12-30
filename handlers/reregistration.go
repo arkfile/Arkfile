@@ -293,32 +293,29 @@ func reregisterFinalize(c echo.Context, adminCeremony bool) error {
 		return JSONError(c, http.StatusInternalServerError, "Failed to store user record")
 	}
 
-	tx, err := database.DB.Begin()
-	if err != nil {
-		logging.ErrorLogger.Printf("Failed to start re-registration transaction for %s: %v", username, err)
-		return JSONError(c, http.StatusInternalServerError, "Re-registration failed")
-	}
-	defer tx.Rollback()
-
-	// Replace only the OPAQUE record. The users row and every child row
-	// (files, MFA, shares, credits, contact info) are left untouched.
-	if _, err := tx.Exec(`
-		INSERT INTO opaque_user_data (username, opaque_user_record, created_at, updated_at)
-		VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-		ON CONFLICT(username) DO UPDATE SET
-			opaque_user_record = excluded.opaque_user_record,
-			updated_at = CURRENT_TIMESTAMP`,
-		username, hex.EncodeToString(userRecord)); err != nil {
-		logging.ErrorLogger.Printf("Failed to replace OPAQUE record for %s: %v", username, err)
-		return JSONError(c, http.StatusInternalServerError, "Failed to store OPAQUE record")
-	}
-
-	if err := models.SetUserRequiresReregistration(tx, username, false); err != nil {
-		logging.ErrorLogger.Printf("Failed to clear re-registration flag for %s: %v", username, err)
-		return JSONError(c, http.StatusInternalServerError, "Re-registration failed")
-	}
-
-	if err := tx.Commit(); err != nil {
+	// Atomically replace the OPAQUE record and clear the re-registration flag.
+	// The users row and every child row (files, MFA, shares, credits, contact info)
+	// are left untouched.
+	stmts := append(
+		database.AssertStmts(
+			"user_active_for_reregistration",
+			`EXISTS(SELECT 1 FROM users WHERE username = ? AND deleted_at IS NULL)`,
+			username,
+		),
+		database.NewStmt(`
+			INSERT INTO opaque_user_data (username, opaque_user_record, created_at, updated_at)
+			VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+			ON CONFLICT(username) DO UPDATE SET
+				opaque_user_record = excluded.opaque_user_record,
+				updated_at = CURRENT_TIMESTAMP`,
+			username, hex.EncodeToString(userRecord),
+		),
+		database.NewStmt(
+			`UPDATE users SET requires_reregistration = false WHERE username = ? AND deleted_at IS NULL`,
+			username,
+		),
+	)
+	if _, err := database.ExecBatch(database.DB, stmts...); err != nil {
 		logging.ErrorLogger.Printf("Failed to commit re-registration for %s: %v", username, err)
 		return JSONError(c, http.StatusInternalServerError, "Re-registration failed")
 	}

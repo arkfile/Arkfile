@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/arkfile/Arkfile/database"
 	"github.com/arkfile/Arkfile/logging"
 	"github.com/arkfile/Arkfile/models"
 )
@@ -82,57 +83,16 @@ func SweepAllUsers(db *sql.DB, rate *Rate, now time.Time) (SweepSummary, error) 
 	return summary, nil
 }
 
-// settleOneUser runs the per-user transaction:
+// settleOneUser runs the per-user settlement in a single atomic batch:
 //
-//  1. Read user_credits.balance_usd_microcents (create at 0 if missing).
-//  2. new_balance = balance - unbilled_microcents (signed; may go negative).
-//  3. Update user_credits.
-//  4. Insert one credit_transactions row with type='usage'.
-//  5. Zero the accumulator row; set last_billed_at = now.
+//  1. Assert storage_usage_accumulator still holds at least drainedMicrocents.
+//  2. Subtract drainedMicrocents from user_credits (creating the row if absent).
+//  3. Insert one credit_transactions row with type='usage' and the exact post-update balance.
+//  4. Subtract drainedMicrocents from storage_usage_accumulator and stamp last_billed_at = now
+//     (preserving any concurrent tick that arrived after the candidate scan).
 //
 // Returns the new balance after settlement.
 func settleOneUser(db *sql.DB, rate *Rate, now time.Time, username string, drainedMicrocents int64, lastBilledAt sql.NullString) (int64, error) {
-	tx, err := db.Begin()
-	if err != nil {
-		return 0, fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	// Step 1: ensure a user_credits row exists (create at zero balance if not).
-	// rqlite float64 scan -- same pattern as meter.go.
-	// Query MUST run inside the transaction (`tx`) rather than `db` to prevent dirty reads or concurrent race conditions.
-	var currentBalanceF float64
-	err = tx.QueryRow(
-		`SELECT balance_usd_microcents FROM user_credits WHERE username = ?`,
-		username,
-	).Scan(&currentBalanceF)
-	currentBalance := int64(currentBalanceF)
-	if err == sql.ErrNoRows {
-		_, insErr := tx.Exec(
-			`INSERT INTO user_credits (username, balance_usd_microcents, created_at, updated_at)
-			 VALUES (?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-			username,
-		)
-		if insErr != nil {
-			return 0, fmt.Errorf("create user_credits row: %w", insErr)
-		}
-		currentBalance = 0
-	} else if err != nil {
-		return 0, fmt.Errorf("read user_credits: %w", err)
-	}
-
-	// Step 2 + 3: compute and persist the new (signed) balance.
-	newBalance := currentBalance - drainedMicrocents
-	_, err = tx.Exec(
-		`UPDATE user_credits SET balance_usd_microcents = ?, updated_at = CURRENT_TIMESTAMP
-		 WHERE username = ?`,
-		newBalance, username,
-	)
-	if err != nil {
-		return 0, fmt.Errorf("update user_credits: %w", err)
-	}
-
-	// Step 4: write one 'usage' transaction with the privacy-preserving metadata.
 	periodStart, periodEnd, ticksCount := computeSettlementPeriod(lastBilledAt, now)
 	metaBytes, err := json.Marshal(SettlementMetadata{
 		DrainedMicrocents:           drainedMicrocents,
@@ -146,30 +106,51 @@ func settleOneUser(db *sql.DB, rate *Rate, now time.Time, username string, drain
 	}
 
 	reason := "Daily storage usage"
-	_, err = tx.Exec(`
-		INSERT INTO credit_transactions
-		  (username, amount_usd_microcents, balance_after_usd_microcents,
-		   transaction_type, reason, admin_username, metadata, created_at)
-		VALUES (?, ?, ?, ?, ?, NULL, ?, CURRENT_TIMESTAMP)`,
-		username, -drainedMicrocents, newBalance, models.TransactionTypeUsage, reason, string(metaBytes),
+	stmts := make([]database.Stmt, 0, 6)
+	stmts = append(stmts, database.AssertStmts(
+		"accumulator_sufficient",
+		`EXISTS(SELECT 1 FROM storage_usage_accumulator WHERE username = ? AND unbilled_microcents >= ?)`,
+		username, drainedMicrocents,
+	)...)
+	stmts = append(stmts,
+		database.NewStmt(`
+			INSERT INTO user_credits (username, balance_usd_microcents, created_at, updated_at)
+			VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+			ON CONFLICT(username) DO UPDATE SET
+				balance_usd_microcents = balance_usd_microcents + excluded.balance_usd_microcents,
+				updated_at = CURRENT_TIMESTAMP`,
+			username, -drainedMicrocents,
+		),
+		database.QueryStmt(`
+			INSERT INTO credit_transactions
+			  (username, amount_usd_microcents, balance_after_usd_microcents,
+			   transaction_type, reason, admin_username, metadata, created_at)
+			SELECT ?, ?, balance_usd_microcents, ?, ?, NULL, ?, CURRENT_TIMESTAMP
+			FROM user_credits
+			WHERE username = ?
+			RETURNING balance_after_usd_microcents`,
+			username, -drainedMicrocents, models.TransactionTypeUsage, reason, string(metaBytes), username,
+		),
+		database.NewStmt(`
+			UPDATE storage_usage_accumulator
+			SET unbilled_microcents = unbilled_microcents - ?, last_billed_at = ?
+			WHERE username = ?`,
+			drainedMicrocents, now.UTC(), username,
+		),
 	)
+
+	results, err := database.RequestBatch(db, stmts...)
 	if err != nil {
-		return 0, fmt.Errorf("insert credit_transactions row: %w", err)
+		return 0, fmt.Errorf("settle user batch: %w", err)
 	}
 
-	// Step 5: zero the accumulator and stamp last_billed_at.
-	_, err = tx.Exec(
-		`UPDATE storage_usage_accumulator
-		 SET unbilled_microcents = 0, last_billed_at = ?
-		 WHERE username = ?`,
-		now.UTC(), username,
-	)
-	if err != nil {
-		return 0, fmt.Errorf("reset accumulator: %w", err)
+	returningStep := results[len(results)-2]
+	if len(returningStep.Rows) != 1 || len(returningStep.Rows[0]) != 1 {
+		return 0, fmt.Errorf("unexpected RETURNING result shape for usage settlement")
 	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit tx: %w", err)
+	newBalance, err := database.ScanInt64(returningStep.Rows[0][0])
+	if err != nil {
+		return 0, fmt.Errorf("scan new balance: %w", err)
 	}
 	return newBalance, nil
 }

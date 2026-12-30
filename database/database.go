@@ -7,8 +7,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	_ "github.com/rqlite/gorqlite/stdlib"
 )
 
 var (
@@ -47,7 +45,7 @@ func InitDB() {
 	const retryInterval = 2 * time.Second
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
-		DB, err = sql.Open("rqlite", dsn)
+		DB, err = sql.Open(RqliteDriverName, dsn)
 		if err == nil {
 			err = DB.Ping()
 		}
@@ -145,10 +143,10 @@ func LogAdminAction(adminUsername, action, targetUsername, details string) error
 	return err
 }
 
-func LogAdminActionWithTx(tx *sql.Tx, adminUsername, action, targetUsername, details string) error {
-	_, err := tx.Exec(
+// LogAdminActionStmt returns a batch statement recording an admin action in admin_logs.
+func LogAdminActionStmt(adminUsername, action, targetUsername, details string) Stmt {
+	return NewStmt(
 		"INSERT INTO admin_logs (admin_username, action, target_username, details) VALUES (?, ?, ?, ?)",
 		adminUsername, action, targetUsername, details,
 	)
-	return err
 }

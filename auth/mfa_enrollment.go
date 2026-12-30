@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/arkfile/Arkfile/crypto"
+	"github.com/arkfile/Arkfile/database"
 )
 
 // ShouldIssueBackupCodes reports whether a setup flow should generate and persist new backup codes.
@@ -17,38 +18,31 @@ func ShouldIssueBackupCodes(db *sql.DB, username string) (bool, error) {
 }
 
 func storeBackupCodes(db *sql.DB, username string, codes []string, replaceExisting bool) error {
-	tx, err := db.Begin()
+	stmts, err := buildStoreBackupCodesStmts(username, codes, replaceExisting)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if err := storeBackupCodesTx(tx, username, codes, replaceExisting); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err = database.ExecBatch(db, stmts...)
+	return err
 }
 
-func storeBackupCodesTx(tx *sql.Tx, username string, codes []string, replaceExisting bool) error {
+func buildStoreBackupCodesStmts(username string, codes []string, replaceExisting bool) ([]database.Stmt, error) {
+	stmts := make([]database.Stmt, 0, len(codes)+1)
 	if replaceExisting {
-		if _, err := tx.Exec(`DELETE FROM user_mfa_backup_codes WHERE username = ?`, username); err != nil {
-			return err
-		}
+		stmts = append(stmts, database.NewStmt(`DELETE FROM user_mfa_backup_codes WHERE username = ?`, username))
 	}
 	for i, code := range codes {
 		salt := deriveBackupCodeSalt(username, i)
 		hash, err := deriveBackupCodeHash(code, salt)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		_, err = tx.Exec(
+		stmts = append(stmts, database.NewStmt(
 			`INSERT INTO user_mfa_backup_codes (username, code_index, code_hash) VALUES (?, ?, ?)`,
 			username, i, hash,
-		)
-		if err != nil {
-			return fmt.Errorf("store backup code: %w", err)
-		}
+		))
 	}
-	return nil
+	return stmts, nil
 }
 
 // RegenerateBackupCodes replaces all backup codes for a user with a fresh set.
@@ -66,16 +60,7 @@ func RegenerateBackupCodes(db *sql.DB, username string) ([]string, error) {
 		return nil, err
 	}
 
-	tx, err := db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	if err := storeBackupCodesTx(tx, username, codes, true); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
+	if err := storeBackupCodes(db, username, codes, true); err != nil {
 		return nil, err
 	}
 	return codes, nil

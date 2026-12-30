@@ -219,3 +219,70 @@ func TestReencryptAllUserSecretWrappedRows(t *testing.T) {
 		t.Fatalf("MFA decrypt after DB rotation failed: %v %q", err, pt)
 	}
 }
+
+func TestReencryptAllUserSecretWrappedRows_MultipleMFACredentialsPerUser(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	schema := `
+		CREATE TABLE user_mfa_credentials (
+			credential_id TEXT PRIMARY KEY,
+			username TEXT NOT NULL,
+			method_type TEXT NOT NULL DEFAULT 'totp',
+			credential_data BLOB NOT NULL
+		);
+		CREATE TABLE user_contact_info (
+			username PRIMARY KEY,
+			encrypted_data BLOB NOT NULL,
+			nonce TEXT NOT NULL,
+			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		);
+	`
+	if _, err := db.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+
+	oldMaster := make([]byte, 32)
+	newMaster := make([]byte, 32)
+	copy(oldMaster, []byte("old-multi-mfa-master-material-01"))
+	copy(newMaster, []byte("new-multi-mfa-master-material-02"))
+
+	username := "carol"
+	oldKey, _ := DeriveMFAUserKeyFromMaster(oldMaster, username)
+	encTOTP, _ := EncryptGCM([]byte("TOTP-SECRET"), oldKey)
+	encWebAuthn, _ := EncryptGCM([]byte(`{"webauthn":"blob"}`), oldKey)
+	if _, err := db.Exec(`INSERT INTO user_mfa_credentials (credential_id, username, method_type, credential_data) VALUES (?, ?, 'totp', ?)`, "cred-totp", username, encTOTP); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO user_mfa_credentials (credential_id, username, method_type, credential_data) VALUES (?, ?, 'webauthn', ?)`, "cred-webauthn", username, encWebAuthn); err != nil {
+		t.Fatal(err)
+	}
+
+	stats, err := ReencryptAllUserSecretWrappedRows(db, oldMaster, newMaster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.MFACredentials != 2 {
+		t.Fatalf("expected 2 re-encrypted MFA rows, got %d", stats.MFACredentials)
+	}
+
+	newKey, _ := DeriveMFAUserKeyFromMaster(newMaster, username)
+	var totpOut, webauthnOut []byte
+	if err := db.QueryRow(`SELECT credential_data FROM user_mfa_credentials WHERE credential_id = 'cred-totp'`).Scan(&totpOut); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT credential_data FROM user_mfa_credentials WHERE credential_id = 'cred-webauthn'`).Scan(&webauthnOut); err != nil {
+		t.Fatal(err)
+	}
+	pt1, err := DecryptGCM(totpOut, newKey)
+	if err != nil || string(pt1) != "TOTP-SECRET" {
+		t.Fatalf("totp credential corrupted after rotation: %v %q", err, pt1)
+	}
+	pt2, err := DecryptGCM(webauthnOut, newKey)
+	if err != nil || string(pt2) != `{"webauthn":"blob"}` {
+		t.Fatalf("webauthn credential corrupted after rotation: %v %q", err, pt2)
+	}
+}
