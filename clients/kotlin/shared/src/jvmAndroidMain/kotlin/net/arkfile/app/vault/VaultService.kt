@@ -216,8 +216,9 @@ class VaultService(
         accountKey: ByteArray,
         customPassword: ByteArray?,
         onStatus: suspend (String) -> Unit,
+        stop: () -> Boolean = { false },
     ) {
-        download(fileId, directory.asFolder(), accountKey, customPassword, onStatus)
+        download(fileId, directory.asFolder(), accountKey, customPassword, onStatus, stop)
     }
 
     suspend fun download(
@@ -226,10 +227,11 @@ class VaultService(
         accountKey: ByteArray,
         customPassword: ByteArray?,
         onStatus: suspend (String) -> Unit,
+        stop: () -> Boolean = { false },
     ) {
         val account = accountKey.privateCopy()
         try {
-            downloadWithKey(fileId, folder, account, customPassword, onStatus)
+            downloadWithKey(fileId, folder, account, customPassword, onStatus, stop)
         } finally {
             account.scrub()
         }
@@ -241,6 +243,7 @@ class VaultService(
         accountKey: ByteArray,
         customPassword: ByteArray?,
         onStatus: suspend (String) -> Unit,
+        stop: () -> Boolean,
     ) {
         val meta = fileMeta(fileId)
         val header = base64ToBytes(meta.string("encrypted_fek").orEmpty())
@@ -269,6 +272,9 @@ class VaultService(
                 var chunkBuf: ByteArray? = null
                 try {
                     for (index in 0 until chunks) {
+                        if (stop()) {
+                            throw TransferStopped()
+                        }
                         onStatus("Downloading chunk ${index + 1} of $chunks...")
                         http.refreshIfExpiring()
                         val (buf, encLen) = retryTransfer("chunk $index") {
@@ -313,17 +319,29 @@ class VaultService(
         http.delete("/api/files/$fileId")
     }
 
-    suspend fun exportBackup(fileId: String, directory: File, suggestedName: String, onStatus: suspend (String) -> Unit): File {
-        val saved = exportBackup(fileId, directory.asFolder(), suggestedName, onStatus)
+    suspend fun exportBackup(
+        fileId: String,
+        directory: File,
+        suggestedName: String,
+        onStatus: suspend (String) -> Unit,
+        stop: () -> Boolean = { false },
+    ): File {
+        val saved = exportBackup(fileId, directory.asFolder(), suggestedName, onStatus, stop)
         return File(directory, saved)
     }
 
-    suspend fun exportBackup(fileId: String, folder: LocalFolder, suggestedName: String, onStatus: suspend (String) -> Unit): String {
+    suspend fun exportBackup(
+        fileId: String,
+        folder: LocalFolder,
+        suggestedName: String,
+        onStatus: suspend (String) -> Unit,
+        stop: () -> Boolean = { false },
+    ): String {
         onStatus("Exporting $suggestedName...")
         val dest = folder.reserve(suggestedName)
         try {
             dest.write { out ->
-                http.getOctetToStream("/api/files/$fileId/export", out)
+                http.getOctetToStream("/api/files/$fileId/export", out, stop = stop)
             }
         } catch (err: Exception) {
             dest.discard()
@@ -546,8 +564,9 @@ class VaultService(
         directory: File,
         allowOtherHost: Boolean,
         onStatus: suspend (String) -> Unit,
+        stop: () -> Boolean = { false },
     ): File {
-        val saved = receiveShare(rawInput, password, directory.asFolder(), allowOtherHost, onStatus)
+        val saved = receiveShare(rawInput, password, directory.asFolder(), allowOtherHost, onStatus, stop)
         return File(directory, saved)
     }
 
@@ -557,6 +576,7 @@ class VaultService(
         folder: LocalFolder,
         allowOtherHost: Boolean,
         onStatus: suspend (String) -> Unit,
+        stop: () -> Boolean = { false },
     ): String {
         val parsed = parseShareTarget(rawInput, http.origin)
         if (parsed.hostDiffers && !allowOtherHost) {
@@ -608,6 +628,9 @@ class VaultService(
                 var chunkBuf: ByteArray? = null
                 try {
                     for (index in 0 until chunks) {
+                        if (stop()) {
+                            throw TransferStopped()
+                        }
                         onStatus("Downloading shared chunk ${index + 1} of $chunks...")
                         val (buf, encLen) = readShareChunk(parsed.id, index, ticket, started, contents.downloadToken, chunkBuf) { refreshed ->
                             ticket = refreshed
@@ -773,7 +796,7 @@ class VaultService(
     }
 }
 
-class TransferStopped : Exception("Upload cancelled")
+class TransferStopped : Exception("Transfer cancelled")
 
 class ShareGone : IllegalStateException("This share is no longer valid.")
 

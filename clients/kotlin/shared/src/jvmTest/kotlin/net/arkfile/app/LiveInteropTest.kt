@@ -160,10 +160,10 @@ class LiveInteropTest {
         val shareOutDir = File(dir, "kotlin-from-cli-share").apply { mkdirs() }
         val cliShareUrl = state.primitive("cli_share_url")
         assertFails {
-            anonVault.receiveShare(cliShareUrl, "WrongSharePassword-2026!", shareOutDir, allowOtherHost = false) {}
+            anonVault.receiveShare(cliShareUrl, "WrongSharePassword-2026!", shareOutDir, allowOtherHost = false, onStatus = {})
         }
         assertEquals(0, shareOutDir.listFiles()?.size ?: 0, "wrong share password must not leave output files")
-        val shareSaved = anonVault.receiveShare(cliShareUrl, sharePassword, shareOutDir, allowOtherHost = false) {}
+        val shareSaved = anonVault.receiveShare(cliShareUrl, sharePassword, shareOutDir, allowOtherHost = false, onStatus = {})
         assertEquals(state.primitive("cli_sha256"), sha256File(shareSaved))
 
         // 2. Authenticated download of CLI account file, CLI custom file + hint, tags, and both .arkbackup bundles.

@@ -24,8 +24,10 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            isDebuggable = false
         }
         release {
+            isDebuggable = false
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("debug")
         }
@@ -71,10 +73,10 @@ val publishAlphaScript = (rootProject.extra["repoRoot"] as File).resolve("script
 
 tasks.register("publishAlphaApk") {
     group = "distribution"
-    description = "Copy the alpha debug APK and its SHA-256 into clients/releases/alpha"
-    dependsOn("assembleDebug")
+    description = "Copy the alpha release APK and its SHA-256 into clients/releases/alpha"
+    dependsOn("assembleRelease")
     onlyIf { alphaVersionName.contains("alpha") }
-    val apk = layout.buildDirectory.file("outputs/apk/debug/androidApp-debug.apk")
+    val apk = layout.buildDirectory.file("outputs/apk/release/androidApp-release.apk")
     inputs.file(apk)
     doLast {
         val process = ProcessBuilder(
@@ -89,7 +91,7 @@ tasks.register("publishAlphaApk") {
     }
 }
 
-tasks.matching { it.name == "assembleDebug" }.configureEach {
+tasks.matching { it.name == "assembleRelease" }.configureEach {
     if (alphaVersionName.contains("alpha")) {
         finalizedBy("publishAlphaApk")
     }

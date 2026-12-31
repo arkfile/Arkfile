@@ -66,4 +66,13 @@ class TransferTest {
         assertEquals("photo-2.png", folded.name)
         dir.deleteRecursively()
     }
+
+    @Test
+    fun hostSaveFoldersFollowTheServer() {
+        assertEquals("arkfile-local", net.arkfile.app.vault.hostSaveFolderName("https://localhost:8443"))
+        assertEquals("arkfile-local", net.arkfile.app.vault.hostSaveFolderName("https://127.0.0.1:8443"))
+        assertEquals("arkfile-net-test", net.arkfile.app.vault.hostSaveFolderName("https://test.arkfile.net"))
+        assertEquals("arkfile-net", net.arkfile.app.vault.hostSaveFolderName("https://arkfile.net"))
+        assertEquals("arkfile-vault-example", net.arkfile.app.vault.hostSaveFolderName("https://vault.example"))
+    }
 }

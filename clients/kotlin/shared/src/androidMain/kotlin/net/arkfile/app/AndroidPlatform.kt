@@ -8,6 +8,8 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.OpenableColumns
 import androidx.compose.ui.graphics.ImageBitmap
@@ -28,6 +30,7 @@ import net.arkfile.app.vault.LocalFolder
 import net.arkfile.app.vault.LocalSink
 import net.arkfile.app.vault.PickedSource
 import net.arkfile.app.vault.hasArkbackupMagic
+import net.arkfile.app.vault.saveFolderSettingName
 import net.arkfile.app.vault.uniqueName
 import okhttp3.ConnectionSpec
 import okhttp3.Protocol
@@ -37,6 +40,10 @@ class AndroidPlatform(
     private val context: Context,
     private val host: AndroidHost,
 ) : PlatformBridge {
+    private val clipboardHandler = Handler(Looper.getMainLooper())
+    private var clipboardClear: Runnable? = null
+    private var lastFolderUri: Uri? = null
+
     override suspend fun chooseFiles(): List<PickedSource> {
         return host.openDocuments(multiple = true).map { uriSource(it) }
     }
@@ -47,6 +54,26 @@ class AndroidPlatform(
 
     override suspend fun chooseFolder(): LocalFolder? {
         val uri = host.openFolder() ?: return null
+        val folder = openPersistedFolder(uri) ?: return null
+        lastFolderUri = uri
+        return folder
+    }
+
+    override fun rememberSaveFolder(serverUrl: String) {
+        val uri = lastFolderUri ?: return
+        writeSetting(saveFolderSettingName(serverUrl), uri.toString())
+    }
+
+    override fun defaultSaveFolder(serverUrl: String): LocalFolder? {
+        val saved = readSetting(saveFolderSettingName(serverUrl)) ?: return null
+        return try {
+            openPersistedFolder(Uri.parse(saved))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun openPersistedFolder(uri: Uri): LocalFolder? {
         try {
             context.contentResolver.takePersistableUriPermission(
                 uri,
@@ -56,6 +83,9 @@ class AndroidPlatform(
             throw IllegalStateException("This folder cannot be kept open. Choose it again, or pick another folder.", err)
         }
         val tree = DocumentFile.fromTreeUri(context, uri) ?: return null
+        if (!tree.canWrite()) {
+            return null
+        }
         return SafFolder(context, tree)
     }
 
@@ -73,10 +103,26 @@ class AndroidPlatform(
             }
         }
         clipboard.setPrimaryClip(clip)
+        clipboardClear?.let { clipboardHandler.removeCallbacks(it) }
+        clipboardClear = null
+        if (!sensitive) {
+            return
+        }
+        val clear = Runnable {
+            try {
+                val current = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                if (current == value) {
+                    clipboard.clearPrimaryClip()
+                }
+            } catch (_: Exception) {
+                // Leaving the clipboard unchanged is safer than clearing a later copy.
+            }
+        }
+        clipboardClear = clear
+        clipboardHandler.postDelayed(clear, 120_000)
     }
 
     override fun openExternal(url: String) {
-        beginExternalHandoff()
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
     }
@@ -145,8 +191,8 @@ class AndroidPlatform(
         }
     }
 
-    override fun beginExternalHandoff() {
-        host.beginHandoff()
+    override fun beginExternalHandoff(holdMs: Long) {
+        host.beginHandoff(holdMs)
     }
 
     override fun endExternalHandoff() {
@@ -156,6 +202,10 @@ class AndroidPlatform(
     override fun beginTransferNotice() {
         host.requestNotificationPermission()
         host.startTransferNotice()
+    }
+
+    override fun updateTransferNotice(text: String) {
+        host.updateTransferNotice(text)
     }
 
     override fun endTransferNotice() {
@@ -188,9 +238,10 @@ class AndroidPlatform(
 }
 
 interface AndroidHost {
-    fun beginHandoff()
+    fun beginHandoff(holdMs: Long)
     fun endHandoff()
     fun startTransferNotice()
+    fun updateTransferNotice(text: String)
     fun stopTransferNotice()
     fun requestNotificationPermission()
     suspend fun openDocuments(multiple: Boolean): List<Uri>

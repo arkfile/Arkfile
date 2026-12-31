@@ -20,12 +20,14 @@ import net.arkfile.app.ui.ArkfileApp
 import net.arkfile.app.ui.AppModel
 
 private val homeWindowWidth = 1024.dp
+private val homeWindowHeight = 900.dp
 private const val MIN_WINDOW_WIDTH = 720
 private const val MIN_WINDOW_HEIGHT = 520
 
 fun main() = application {
     net.arkfile.app.crypto.SecurityKeys.ceremony = net.arkfile.app.crypto.DesktopSecurityKeys
-    Platform.bridge = DesktopPlatform()
+    val platform = DesktopPlatform()
+    Platform.bridge = platform
     val model = AppModel()
     val fitted = homeWindowPlacement()
     Window(
@@ -42,6 +44,7 @@ fun main() = application {
             height = fitted.size.height,
         ),
     ) {
+        platform.attach(window)
         LaunchedEffect(fitted) {
             pinToUsableDesktop(window, fitted)
         }
@@ -63,9 +66,9 @@ private fun homeWindowPlacement(): FittedWindow {
     val area = usableDesktop()
     val scale = screenScale()
     val widthPx = min((homeWindowWidth.value * scale).toInt(), area.width).coerceAtLeast(1)
-    val heightPx = area.height
+    val heightPx = min((homeWindowHeight.value * scale).toInt(), area.height).coerceAtLeast(1)
     val xPx = area.x + (area.width - widthPx) / 2
-    val yPx = area.y
+    val yPx = area.y + (area.height - heightPx) / 2
     return FittedWindow(
         size = DpSize((widthPx / scale).dp, (heightPx / scale).dp),
         widthPx = widthPx,
@@ -83,7 +86,9 @@ private fun pinToUsableDesktop(window: Frame, fitted: FittedWindow) {
         min(MIN_WINDOW_WIDTH, area.width).coerceAtLeast(1),
         min(MIN_WINDOW_HEIGHT, area.height).coerceAtLeast(1),
     )
-    window.setBounds(fitted.xPx, fitted.yPx, fitted.widthPx, fitted.heightPx)
+    if (window.width != fitted.widthPx) {
+        window.setSize(fitted.widthPx, window.height)
+    }
     val overflow = (window.y + window.height) - (area.y + area.height)
     if (overflow > 0) {
         window.setSize(window.width, (window.height - overflow).coerceAtLeast(window.minimumSize.height))

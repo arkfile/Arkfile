@@ -82,8 +82,8 @@ class MainActivity : ComponentActivity(), AndroidHost {
         super.onDestroy()
     }
 
-    override fun beginHandoff() {
-        handoffUntil = System.currentTimeMillis() + HANDOFF_HOLD_MS
+    override fun beginHandoff(holdMs: Long) {
+        handoffUntil = System.currentTimeMillis() + holdMs.coerceAtLeast(0L)
     }
 
     override fun endHandoff() {
@@ -117,11 +117,23 @@ class MainActivity : ComponentActivity(), AndroidHost {
     }
 
     override fun startTransferNotice() {
-        startForegroundService(android.content.Intent(this, TransferService::class.java))
+        TransferService.lastText = "A file transfer is running"
+        applicationContext.startForegroundService(android.content.Intent(applicationContext, TransferService::class.java))
+    }
+
+    override fun updateTransferNotice(text: String) {
+        val intent = android.content.Intent(applicationContext, TransferService::class.java)
+            .setAction(TransferService.ACTION_UPDATE)
+            .putExtra(TransferService.EXTRA_TEXT, text)
+        try {
+            applicationContext.startService(intent)
+        } catch (_: Exception) {
+            TransferService.lastText = text.ifBlank { TransferService.lastText }
+        }
     }
 
     override fun stopTransferNotice() {
-        stopService(android.content.Intent(this, TransferService::class.java))
+        applicationContext.stopService(android.content.Intent(applicationContext, TransferService::class.java))
     }
 
     override fun requestNotificationPermission() {
@@ -134,7 +146,4 @@ class MainActivity : ComponentActivity(), AndroidHost {
         notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    companion object {
-        private const val HANDOFF_HOLD_MS = 15L * 60L * 1000L
-    }
 }

@@ -6,7 +6,9 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import java.awt.Desktop
+import java.awt.GraphicsEnvironment
 import java.awt.Toolkit
+import javax.swing.JFrame
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
 import java.io.ByteArrayInputStream
@@ -28,6 +30,12 @@ import net.arkfile.app.vault.asFolder
 import net.arkfile.app.vault.asSource
 
 class DesktopPlatform : PlatformBridge {
+    private var frame: JFrame? = null
+    private var fittedHomeHeightPx = 0
+
+    fun attach(window: JFrame) {
+        frame = window
+    }
     override suspend fun chooseFiles(): List<PickedSource> = suspendCancellableCoroutine { cont ->
         SwingUtilities.invokeLater {
             val chooser = JFileChooser()
@@ -68,6 +76,25 @@ class DesktopPlatform : PlatformBridge {
             }
         }
     }
+
+    override fun defaultSaveFolder(serverUrl: String): LocalFolder? {
+        return try {
+            val downloads = File(System.getProperty("user.home"), "Downloads")
+            val parent = if (downloads.isDirectory || downloads.mkdirs()) downloads else File(System.getProperty("user.home"))
+            val dir = File(parent, net.arkfile.app.vault.hostSaveFolderName(serverUrl))
+            if (!dir.exists() && !dir.mkdirs()) {
+                return null
+            }
+            if (!dir.isDirectory) {
+                return null
+            }
+            dir.asFolder()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override fun rememberSaveFolder(serverUrl: String) {}
 
     override suspend fun createDocument(suggestedName: String): LocalSink? = suspendCancellableCoroutine { cont ->
         SwingUtilities.invokeLater {
@@ -175,13 +202,43 @@ class DesktopPlatform : PlatformBridge {
         }
     }
 
-    override fun beginExternalHandoff() {}
+    override fun beginExternalHandoff(holdMs: Long) {}
 
     override fun endExternalHandoff() {}
 
     override fun beginTransferNotice() {}
 
+    override fun updateTransferNotice(text: String) {}
+
     override fun endTransferNotice() {}
+
+    override fun fitHomeWindow(contentHeightPx: Int) {
+        if (contentHeightPx <= 0 || contentHeightPx == fittedHomeHeightPx) {
+            return
+        }
+        val window = frame ?: return
+        SwingUtilities.invokeLater {
+            val current = frame ?: return@invokeLater
+            val decoration = (current.height - current.contentPane.height).coerceAtLeast(0)
+            val area = usableDesktop()
+            val height = (contentHeightPx + decoration).coerceAtMost(area.height).coerceAtLeast(current.minimumSize.height)
+            val y = area.y + ((area.height - height) / 2).coerceAtLeast(0)
+            current.setBounds(current.x, y, current.width, height)
+            fittedHomeHeightPx = contentHeightPx
+        }
+    }
+
+    private fun usableDesktop(): java.awt.Rectangle {
+        val config = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
+        val bounds = config.bounds
+        val insets = Toolkit.getDefaultToolkit().getScreenInsets(config)
+        return java.awt.Rectangle(
+            bounds.x + insets.left,
+            bounds.y + insets.top,
+            (bounds.width - insets.left - insets.right).coerceAtLeast(1),
+            (bounds.height - insets.top - insets.bottom).coerceAtLeast(1),
+        )
+    }
 
     private fun settingsDir(): File = File(System.getProperty("user.home"), ".config/arkfile")
 

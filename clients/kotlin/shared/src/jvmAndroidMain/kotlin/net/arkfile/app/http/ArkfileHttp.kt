@@ -180,7 +180,12 @@ class ArkfileHttp(rawOrigin: String) {
         }
     }
 
-    suspend fun getOctetToStream(path: String, dest: java.io.OutputStream, authenticated: Boolean = true) {
+    suspend fun getOctetToStream(
+        path: String,
+        dest: java.io.OutputStream,
+        authenticated: Boolean = true,
+        stop: () -> Boolean = { false },
+    ) {
         val response = sendRaw(HttpMethod.Get, path, null, emptyMap(), authenticated, longTransfer = true)
         if (response.status.value !in 200..299) {
             throw parse(response)
@@ -188,6 +193,9 @@ class ArkfileHttp(rawOrigin: String) {
         val channel = response.bodyAsChannel()
         val buffer = ByteArray(1024 * 1024)
         while (!channel.isClosedForRead) {
+            if (stop()) {
+                throw net.arkfile.app.vault.TransferStopped()
+            }
             val n = channel.readAvailable(buffer)
             if (n == -1) {
                 break

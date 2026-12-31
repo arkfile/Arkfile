@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,7 +44,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +59,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -107,8 +109,11 @@ import net.arkfile.app.vault.ShareRow
 import net.arkfile.app.vault.VaultService
 import net.arkfile.app.vault.LocalFolder
 import net.arkfile.app.vault.PickedSource
+import net.arkfile.app.PAYMENT_HANDOFF_MS
+import net.arkfile.app.PICKER_HANDOFF_MS
 import net.arkfile.app.Platform
 import net.arkfile.app.http.ApiException
+import net.arkfile.app.vault.hostSaveFolderName
 import net.arkfile.app.http.ArkfileHttp
 import net.arkfile.app.http.string
 
@@ -127,6 +132,7 @@ class AppModel {
     var documentPath by mutableStateOf("faq.html")
     var documentReturn by mutableStateOf(Screen.Home)
     var browserPrompt by mutableStateOf<String?>(null)
+    var browserHoldMs by mutableStateOf(PICKER_HANDOFF_MS)
 
     fun openDocument(path: String) {
         documentReturn = if (screen == Screen.Document) documentReturn else screen
@@ -199,6 +205,31 @@ class AppModel {
     private var uploadHint: String? = null
     private var uploadTagList: List<String> = emptyList()
     private val keyGuard = Any()
+    private val workJob = SupervisorJob()
+    val workScope = CoroutineScope(workJob + Dispatchers.Main.immediate)
+    private var invoiceWatchStarted = false
+
+    init {
+        launch { watchIdle() }
+    }
+
+    fun launch(block: suspend () -> Unit) {
+        workScope.launch { block() }
+    }
+
+    fun ensureInvoiceWatch() {
+        if (invoiceId.isEmpty() || session == null || invoiceWatchStarted) {
+            return
+        }
+        invoiceWatchStarted = true
+        launch {
+            try {
+                watchInvoice()
+            } finally {
+                invoiceWatchStarted = false
+            }
+        }
+    }
 
     fun noteActivity() {
         lastActivity = System.currentTimeMillis()
@@ -764,7 +795,7 @@ class AppModel {
         }
         if (busy) return
         status = ""
-        val directory = chooseFolder() ?: return
+        val directory = chooseSaveFolder() ?: return
         downloadDirectory = directory
         downloadRest = listOf(file)
         stopTransfer.set(false)
@@ -784,7 +815,7 @@ class AppModel {
         }
         if (busy) return
         status = ""
-        val directory = chooseFolder() ?: return
+        val directory = chooseSaveFolder() ?: return
         downloadDirectory = directory
         downloadRest = files
         stopTransfer.set(false)
@@ -825,9 +856,20 @@ class AppModel {
                     error = null
                     try {
                         withContext(Dispatchers.IO) {
-                            VaultService(current.http, current.username).download(file.fileId, directory, key, null) { report(it) }
+                            VaultService(current.http, current.username).download(
+                                file.fileId,
+                                directory,
+                                key,
+                                null,
+                                { report(it) },
+                                { stopTransfer.get() },
+                            )
                         }
                         downloadRest = rest
+                    } catch (err: TransferStopped) {
+                        downloadRest = emptyList()
+                        status = "Download cancelled."
+                        return
                     } catch (err: Exception) {
                         error = "${file.name}: ${err.userMessage()}"
                         if (session != null) {
@@ -859,7 +901,9 @@ class AppModel {
         uploadHint = null
         uploadTagList = emptyList()
         customDownload = null
-        transferring = false
+        if (!busy) {
+            transferring = false
+        }
         status = "Transfer cancelled."
     }
 
@@ -871,7 +915,7 @@ class AppModel {
             screen = Screen.Locked
             return
         }
-        val directory = downloadDirectory ?: chooseFolder() ?: run {
+        val directory = downloadDirectory ?: chooseSaveFolder() ?: run {
             key.scrub()
             return
         }
@@ -884,7 +928,14 @@ class AppModel {
         status = ""
         try {
             withContext(Dispatchers.IO) {
-                VaultService(current.http, current.username).download(file.fileId, directory, key, bytes) { report(it) }
+                VaultService(current.http, current.username).download(
+                    file.fileId,
+                    directory,
+                    key,
+                    bytes,
+                    { report(it) },
+                    { stopTransfer.get() },
+                )
             }
             customDownload = null
             if (downloadRest.isNotEmpty()) {
@@ -893,6 +944,10 @@ class AppModel {
                 status = "Download finished."
                 downloadDirectory = null
             }
+        } catch (err: TransferStopped) {
+            customDownload = null
+            downloadRest = emptyList()
+            status = "Download cancelled."
         } catch (err: Exception) {
             error = "${file.name}: ${err.userMessage()}"
             status = queueNote("Stopped.", downloadRest.map { it.name })
@@ -1039,11 +1094,13 @@ class AppModel {
     }
 
     suspend fun receiveShare(allowOtherHost: Boolean) {
-        val directory = chooseFolder() ?: return
+        val directory = chooseSaveFolder() ?: return
         val http = session?.http ?: ArkfileHttp(serverUrl.trim())
         service.refreshPolicy(http)
         if (busy) return
         busy = true
+        transferring = true
+        stopTransfer.set(false)
         error = null
         val password = receivePassword
         receivePassword = ""
@@ -1054,7 +1111,9 @@ class AppModel {
                     password,
                     directory,
                     allowOtherHost,
-                ) { report(it) }
+                    { report(it) },
+                    { stopTransfer.get() },
+                )
             }
             hostWarning = null
             screen = if (session == null) Screen.Home else Screen.Vault
@@ -1066,11 +1125,14 @@ class AppModel {
             receiveBlocked = true
             error = err.message
             status = ""
+        } catch (err: TransferStopped) {
+            status = "Transfer cancelled."
         } catch (err: Exception) {
             error = err.userMessage()
             status = ""
         } finally {
             busy = false
+            transferring = downloadRest.isNotEmpty() || customDownload != null || exportRest.isNotEmpty() || uploadRest.isNotEmpty()
         }
     }
 
@@ -1078,6 +1140,9 @@ class AppModel {
         withContext(Dispatchers.Main) {
             noteActivity()
             status = text
+            if (transferring) {
+                Platform.bridge.updateTransferNotice(text)
+            }
         }
     }
 
@@ -1116,7 +1181,7 @@ class AppModel {
         }
         if (busy) return
         status = ""
-        val directory = chooseFolder() ?: return
+        val directory = chooseSaveFolder() ?: return
         exportDirectory = directory
         exportRest = files
         stopTransfer.set(false)
@@ -1149,10 +1214,16 @@ class AppModel {
                             file.fileId,
                             directory,
                             "${file.name}.arkbackup",
-                        ) { report(it) }
+                            { report(it) },
+                            { stopTransfer.get() },
+                        )
                     }
                     exportRest = rest
                     status = "Saved $saved"
+                } catch (err: TransferStopped) {
+                    exportRest = emptyList()
+                    status = "Export cancelled."
+                    return
                 } catch (err: Exception) {
                     error = "${file.name}: ${err.userMessage()}"
                     status = queueNote("Stopped.", rest)
@@ -1595,6 +1666,7 @@ class AppModel {
                 error = "The server did not return a checkout link."
             } else {
                 status = ""
+                browserHoldMs = PAYMENT_HANDOFF_MS
                 browserPrompt = ArkfileHttp.browserHttpsUrl(url)
             }
         } catch (err: Exception) {
@@ -1615,6 +1687,7 @@ class AppModel {
                 error = "The server did not return a portal link."
             } else {
                 status = ""
+                browserHoldMs = PAYMENT_HANDOFF_MS
                 browserPrompt = ArkfileHttp.browserHttpsUrl(url)
             }
         } catch (err: Exception) {
@@ -1635,6 +1708,7 @@ class AppModel {
             invoiceNote = "Invoice ${created.first} created."
             if (created.second.isNotEmpty()) {
                 status = ""
+                browserHoldMs = PAYMENT_HANDOFF_MS
                 browserPrompt = ArkfileHttp.browserHttpsUrl(created.second)
             }
         } catch (err: Exception) {
@@ -1746,18 +1820,16 @@ enum class Screen { Home, Login, Totp, SetupPrompt, Setup, SecurityKey, Vault, L
 
 @Composable
 fun ArkfileApp(model: AppModel) {
-    val scope = rememberCoroutineScope()
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        model.watchIdle()
-    }
+    val scope = model.workScope
     androidx.compose.runtime.LaunchedEffect(model.invoiceId, model.session?.username) {
-        if (model.invoiceId.isNotEmpty() && model.session != null) {
-            model.watchInvoice()
-        }
+        model.ensureInvoiceWatch()
     }
     androidx.compose.runtime.LaunchedEffect(model.transferring) {
         if (model.transferring) {
             Platform.bridge.beginTransferNotice()
+            if (model.status.isNotBlank()) {
+                Platform.bridge.updateTransferNotice(model.status)
+            }
         } else {
             Platform.bridge.endTransferNotice()
         }
@@ -1801,7 +1873,7 @@ fun ArkfileApp(model: AppModel) {
                             model.browserPrompt = null
                             return@Button
                         }
-                        Platform.bridge.beginExternalHandoff()
+                        Platform.bridge.beginExternalHandoff(model.browserHoldMs)
                         openExternal(safe)
                         model.browserPrompt = null
                     }) { Text("Open") }
@@ -1862,7 +1934,10 @@ fun ArkfileApp(model: AppModel) {
                     Screen.Billing -> BillingPane(model, scope)
                 }
             }
-            SiteFooter(model.serverUrl, poster = false, onOpenPage = { model.openDocument(it) }, onExternal = { model.browserPrompt = it })
+            SiteFooter(model.serverUrl, poster = false, onOpenPage = { model.openDocument(it) }, onExternal = {
+                model.browserHoldMs = PICKER_HANDOFF_MS
+                model.browserPrompt = it
+            })
             }
         }
         AlphaWarningBadge(Modifier.align(Alignment.TopStart).padding(12.dp))
@@ -1881,6 +1956,13 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .wrapContentHeight()
+                .onGloballyPositioned { Platform.bridge.fitHomeWindow(it.size.height) },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
         Waterline()
         Text(
             "ARKFILE",
@@ -1991,7 +2073,11 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
                 }
             }
         }
-        SiteFooter(model.serverUrl, poster = true, onOpenPage = { model.openDocument(it) }, onExternal = { model.browserPrompt = it })
+        SiteFooter(model.serverUrl, poster = true, onOpenPage = { model.openDocument(it) }, onExternal = {
+            model.browserHoldMs = PICKER_HANDOFF_MS
+            model.browserPrompt = it
+        })
+        }
     }
 }
 
@@ -2130,39 +2216,64 @@ private fun SiteFooter(
             verticalArrangement = Arrangement.spacedBy(if (poster) 6.dp else 10.dp),
         ) {
             if (poster) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(host.ifEmpty { "localhost" }, color = Biolum, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
-                    Text(
-                        "Client-Side Encrypted  |  Web & CLI  |  Tor-Friendly  |  Bitcoin & Monero Accepted",
-                        color = Foam1,
-                        fontSize = 13.sp,
-                    )
-                    Text("Make yourself an ark of cypress wood.", color = Foam2, fontSize = 14.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                    if (maxWidth < 860.dp) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(host.ifEmpty { "localhost" }, color = Biolum, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                            Text(
+                                "Client-Side Encrypted  |  Web & CLI  |  Tor-Friendly  |  Bitcoin & Monero Accepted",
+                                color = Foam1,
+                                fontSize = 13.sp,
+                            )
+                            Text("Make yourself an ark of cypress wood.", color = Foam2, fontSize = 14.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(host.ifEmpty { "localhost" }, color = Biolum, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                            Text(
+                                "Client-Side Encrypted  |  Web & CLI  |  Tor-Friendly  |  Bitcoin & Monero Accepted",
+                                color = Foam1,
+                                fontSize = 13.sp,
+                            )
+                            Text("Make yourself an ark of cypress wood.", color = Foam2, fontSize = 14.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                        }
+                    }
                 }
                 Spacer(Modifier.fillMaxWidth().height(1.dp).background(Depth4))
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 FooterLink("FAQ") { onOpenPage("faq.html") }
-                Text("·", color = Foam2, fontSize = 13.sp)
+                Text("·", color = Foam2, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 6.dp))
                 FooterLink("Terms") { onOpenPage("terms.html") }
-                Text("·", color = Foam2, fontSize = 13.sp)
+                Text("·", color = Foam2, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 6.dp))
                 FooterLink("Privacy") { onOpenPage("privacy.html") }
-                Text("·", color = Foam2, fontSize = 13.sp)
+                Text("·", color = Foam2, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 6.dp))
                 Text("Contact Admin: $contact", color = Foam1, fontSize = 13.sp)
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text("AGPLv3 Open Source:", color = Foam2, fontSize = 13.sp)
                 FooterLink("View Code") { onExternal("https://github.com/arkfile/Arkfile") }
             }
             if (host.isNotEmpty() || commit.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (host.isNotEmpty()) {
                         Text("Arkfile Server:", color = Foam2, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                         Text(host, color = Biolum, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
@@ -2212,7 +2323,6 @@ private fun openExternal(url: String) {
     } catch (_: Exception) {
         return
     }
-    Platform.bridge.beginExternalHandoff()
     Platform.bridge.openExternal(safe)
 }
 
@@ -3180,6 +3290,16 @@ private suspend fun saveBackupCodes(codes: List<String>) {
             }
         }
     }
+}
+
+private suspend fun AppModel.chooseSaveFolder(): LocalFolder? {
+    Platform.bridge.defaultSaveFolder(serverUrl)?.let { folder ->
+        status = "Saving to ${folder.label.ifBlank { hostSaveFolderName(serverUrl) }}"
+        return folder
+    }
+    val picked = chooseFolder() ?: return null
+    Platform.bridge.rememberSaveFolder(serverUrl)
+    return picked
 }
 
 private suspend fun chooseFolder(): LocalFolder? {

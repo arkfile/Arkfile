@@ -306,7 +306,7 @@ class ClientSecurityFlowTest {
         }
         try {
             val vault = VaultService(ArkfileHttp(origin), "anonymous")
-            val saved = vault.receiveShare("$origin/shared/$shareId", sharePassword, outDir, allowOtherHost = false) { }
+            val saved = vault.receiveShare("$origin/shared/$shareId", sharePassword, outDir, allowOtherHost = false, onStatus = { })
             assertEquals("shared-doc.txt", saved.name)
             assertEquals(fullPlain.decodeToString(), saved.readText())
             assertTrue(argonPolicyCalls.get() >= 1, "receiveShare must refresh /api/config/argon2")
@@ -316,7 +316,7 @@ class ClientSecurityFlowTest {
             val corruptDir = File(outDir, "corrupt").apply { mkdirs() }
             serveCorruptSecondChunk = true
             assertFailsWith<IllegalStateException> {
-                vault.receiveShare("$origin/shared/$shareId", sharePassword, corruptDir, allowOtherHost = false) { }
+                vault.receiveShare("$origin/shared/$shareId", sharePassword, corruptDir, allowOtherHost = false, onStatus = { })
             }
             assertEquals(0, corruptDir.listFiles()?.size ?: 0, "failed SHA-256 share download must delete partial file")
 
