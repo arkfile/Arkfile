@@ -102,10 +102,10 @@ class MainActivity : ComponentActivity(), AndroidHost {
         return wait.await()
     }
 
-    override suspend fun openFolder(): android.net.Uri? {
+    override suspend fun openFolder(startAt: android.net.Uri?): android.net.Uri? {
         val wait = CompletableDeferred<android.net.Uri?>()
         folderWait = wait
-        openFolderTree.launch(null)
+        openFolderTree.launch(startAt)
         return wait.await()
     }
 

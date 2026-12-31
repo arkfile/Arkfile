@@ -105,13 +105,6 @@ class AccountDesk(private val http: ArkfileHttp) {
         return body["backup_codes"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
     }
 
-    suspend fun cryptoMetadata(): String {
-        val body = ArkfileHttp.unwrap(http.get("/api/auth/crypto-metadata", authenticated = true))
-        val profile = body.string("account_kdf_profile").orEmpty()
-        val salt = body.string("account_kdf_salt").orEmpty()
-        return "Account Key profile $profile. Public salt $salt. The salt is not a secret. The Account Key stays on this device."
-    }
-
     suspend fun loadContact(): ContactDraft {
         val body = ArkfileHttp.unwrap(http.get("/api/user/contact-info", authenticated = true))
         val present = (body["has_contact_info"] as? JsonPrimitive)?.booleanOrNull == true

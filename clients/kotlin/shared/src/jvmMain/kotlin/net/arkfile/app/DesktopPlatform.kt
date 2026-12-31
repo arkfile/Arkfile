@@ -65,10 +65,16 @@ class DesktopPlatform : PlatformBridge {
         }
     }
 
-    override suspend fun chooseFolder(): LocalFolder? = suspendCancellableCoroutine { cont ->
+    override suspend fun chooseFolder(startInSuggestedSaveFolder: Boolean, serverUrl: String): LocalFolder? = suspendCancellableCoroutine { cont ->
         SwingUtilities.invokeLater {
             val chooser = JFileChooser()
             chooser.fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+            if (startInSuggestedSaveFolder) {
+                suggestedSaveDirectory(serverUrl)?.let { suggested ->
+                    chooser.currentDirectory = suggested
+                    chooser.selectedFile = suggested
+                }
+            }
             val result = chooser.showOpenDialog(null)
             val chosen = if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
             if (cont.isActive) {
@@ -78,6 +84,10 @@ class DesktopPlatform : PlatformBridge {
     }
 
     override fun defaultSaveFolder(serverUrl: String): LocalFolder? {
+        return suggestedSaveDirectory(serverUrl)?.asFolder()
+    }
+
+    private fun suggestedSaveDirectory(serverUrl: String): File? {
         return try {
             val downloads = File(System.getProperty("user.home"), "Downloads")
             val parent = if (downloads.isDirectory || downloads.mkdirs()) downloads else File(System.getProperty("user.home"))
@@ -88,7 +98,7 @@ class DesktopPlatform : PlatformBridge {
             if (!dir.isDirectory) {
                 return null
             }
-            dir.asFolder()
+            dir
         } catch (_: Exception) {
             null
         }

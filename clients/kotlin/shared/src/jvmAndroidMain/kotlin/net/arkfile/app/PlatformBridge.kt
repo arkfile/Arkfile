@@ -11,7 +11,7 @@ import net.arkfile.app.vault.PickedSource
 interface PlatformBridge {
     suspend fun chooseFiles(): List<PickedSource>
     suspend fun chooseFile(): PickedSource?
-    suspend fun chooseFolder(): LocalFolder?
+    suspend fun chooseFolder(startInSuggestedSaveFolder: Boolean = false, serverUrl: String = ""): LocalFolder?
     fun defaultSaveFolder(serverUrl: String): LocalFolder?
     fun rememberSaveFolder(serverUrl: String)
     suspend fun createDocument(suggestedName: String): LocalSink?

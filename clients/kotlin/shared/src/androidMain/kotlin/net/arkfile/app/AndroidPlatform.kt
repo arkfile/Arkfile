@@ -52,8 +52,13 @@ class AndroidPlatform(
         return host.openDocuments(multiple = false).firstOrNull()?.let { uriSource(it) }
     }
 
-    override suspend fun chooseFolder(): LocalFolder? {
-        val uri = host.openFolder() ?: return null
+    override suspend fun chooseFolder(startInSuggestedSaveFolder: Boolean, serverUrl: String): LocalFolder? {
+        val start = if (startInSuggestedSaveFolder) {
+            readSetting(saveFolderSettingName(serverUrl))?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        } else {
+            null
+        }
+        val uri = host.openFolder(start) ?: return null
         val folder = openPersistedFolder(uri) ?: return null
         lastFolderUri = uri
         return folder
@@ -245,7 +250,7 @@ interface AndroidHost {
     fun stopTransferNotice()
     fun requestNotificationPermission()
     suspend fun openDocuments(multiple: Boolean): List<Uri>
-    suspend fun openFolder(): Uri?
+    suspend fun openFolder(startAt: Uri? = null): Uri?
     suspend fun createDocument(suggestedName: String): Uri?
 }
 

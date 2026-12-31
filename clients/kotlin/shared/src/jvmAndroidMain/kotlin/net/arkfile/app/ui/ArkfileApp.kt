@@ -24,22 +24,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,7 +51,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.JsonPrimitive
@@ -188,9 +184,7 @@ class AppModel {
     var secretEntry by mutableStateOf("")
     var recoveryCode by mutableStateOf("")
     var replaceSecurityKey by mutableStateOf(false)
-    var filesAnchor by mutableStateOf(0)
-    var uploadAnchor by mutableStateOf(0)
-    var sharesAnchor by mutableStateOf(0)
+    var vaultTab by mutableStateOf(VaultTab.Upload)
     private var lastActivity = System.currentTimeMillis()
     private var unlockedAt = 0L
     private val service = LoginService()
@@ -566,6 +560,7 @@ class AppModel {
         transferring = false
         invoiceId = ""
         invoiceNote = ""
+        vaultTab = VaultTab.Upload
         screen = Screen.Home
     }
 
@@ -1063,6 +1058,7 @@ class AppModel {
             createdShare = created
             shareTarget = null
             shares = withContext(Dispatchers.IO) { VaultService(current.http, current.username).listShares() }
+            vaultTab = VaultTab.Shares
             status = ""
         } catch (err: Exception) {
             error = err.userMessage()
@@ -1157,6 +1153,35 @@ class AppModel {
             session = latest.copy(files = listing.files, storageLabel = listing.storageLabel)
         } finally {
             key.scrub()
+        }
+    }
+
+    suspend fun refreshShares() {
+        val current = session ?: return
+        if (current.accountKey == null) {
+            return
+        }
+        try {
+            shares = withContext(Dispatchers.IO) {
+                VaultService(current.http, current.username).listShares()
+            }
+        } catch (err: Exception) {
+            error = err.userMessage()
+        }
+    }
+
+    suspend fun refreshFiles() {
+        if (busy) {
+            return
+        }
+        busy = true
+        error = null
+        try {
+            reloadFiles()
+        } catch (err: Exception) {
+            error = err.userMessage()
+        } finally {
+            busy = false
         }
     }
 
@@ -1500,7 +1525,7 @@ class AppModel {
             contactName = contact.name
             contactNotes = contact.notes
             contactRows = contact.rows
-            status = withContext(Dispatchers.IO) { desk.cryptoMetadata() }
+            status = ""
             screen = Screen.Account
         } catch (err: Exception) {
             error = err.userMessage()
@@ -1818,6 +1843,8 @@ class AppModel {
 
 enum class Screen { Home, Login, Totp, SetupPrompt, Setup, SecurityKey, Vault, Locked, Receive, LocalTools, Document, Account, Billing }
 
+enum class VaultTab { Upload, Files, Shares }
+
 @Composable
 fun ArkfileApp(model: AppModel) {
     val scope = model.workScope
@@ -1865,59 +1892,82 @@ fun ArkfileApp(model: AppModel) {
                 title = { DialogTitle("Open in web browser") },
                 text = { Text("This link leaves Arkfile and opens in your web browser:\n$prompt") },
                 confirmButton = {
-                    Button(onClick = {
+                    ArkfilePrimaryButton("Open", onClick = {
                         val safe = try {
                             ArkfileHttp.browserHttpsUrl(prompt)
                         } catch (err: Exception) {
                             model.error = err.message
                             model.browserPrompt = null
-                            return@Button
+                            return@ArkfilePrimaryButton
                         }
                         Platform.bridge.beginExternalHandoff(model.browserHoldMs)
                         openExternal(safe)
                         model.browserPrompt = null
-                    }) { Text("Open") }
+                    })
                 },
                 dismissButton = {
-                    TextButton(onClick = { model.browserPrompt = null }) { Text("Cancel") }
+                    ArkfileSecondaryButton("Cancel", onClick = { model.browserPrompt = null })
                 },
             )
         }
         if (model.screen == Screen.Home) {
-            HomePane(model, scope)
-        } else if (model.screen == Screen.Document) {
-            DocumentPane(
-                serverUrl = model.serverUrl,
-                path = model.documentPath,
-                onBack = { model.screen = model.documentReturn },
-                onOpenPage = { model.openDocument(it) },
-            )
-        } else {
-            val scroll = rememberScrollState()
-            Column(Modifier.fillMaxSize().background(Depth1).navigationBarsPadding().imePadding()) {
-            if (model.screen == Screen.Vault) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TextButton(onClick = { scope.launch { scroll.animateScrollTo(model.filesAnchor) } }, modifier = Modifier.height(44.dp)) { Text("Files") }
-                    TextButton(onClick = { scope.launch { scroll.animateScrollTo(model.uploadAnchor) } }, modifier = Modifier.height(44.dp)) { Text("Upload") }
-                    TextButton(onClick = { scope.launch { scroll.animateScrollTo(model.sharesAnchor) } }, modifier = Modifier.height(44.dp)) { Text("Shares") }
+            Column(Modifier.fillMaxSize()) {
+                ArkfileStatusStrip(model.status, model.error, model.transferring, model.busy)
+                Box(Modifier.weight(1f)) {
+                    HomePane(model, scope)
                 }
             }
+        } else if (model.screen == Screen.Document) {
+            Column(Modifier.fillMaxSize().background(Depth1).navigationBarsPadding().imePadding()) {
+                AlphaWarningBadge(Modifier.padding(12.dp))
+                ArkfileStatusStrip(model.status, model.error, model.transferring, model.busy)
+                Box(Modifier.weight(1f)) {
+                    DocumentPane(
+                        serverUrl = model.serverUrl,
+                        path = model.documentPath,
+                        onBack = { model.screen = model.documentReturn },
+                        onOpenPage = { model.openDocument(it) },
+                    )
+                }
+            }
+        } else {
+            val scroll = rememberScrollState()
+            val contentMax = if (model.screen == Screen.Vault) 1080.dp else 560.dp
+            androidx.compose.runtime.LaunchedEffect(model.screen, model.vaultTab) {
+                scroll.scrollTo(0)
+            }
+            androidx.compose.runtime.LaunchedEffect(model.screen, model.vaultTab, model.session?.username) {
+                if (model.screen == Screen.Vault && model.vaultTab == VaultTab.Shares) {
+                    model.refreshShares()
+                }
+            }
+            Column(Modifier.fillMaxSize().background(Depth1).navigationBarsPadding().imePadding()) {
+            ArkfileStatusStrip(model.status, model.error, model.transferring, model.busy)
+            if (model.screen == Screen.Vault) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AlphaWarningBadge()
+                    ArkfileNavButton("Upload", selected = model.vaultTab == VaultTab.Upload, onClick = { model.vaultTab = VaultTab.Upload })
+                    ArkfileNavButton("Files", selected = model.vaultTab == VaultTab.Files, onClick = { model.vaultTab = VaultTab.Files })
+                    ArkfileNavButton("Shares", selected = model.vaultTab == VaultTab.Shares, onClick = { model.vaultTab = VaultTab.Shares })
+                }
+            } else {
+                AlphaWarningBadge(Modifier.padding(12.dp))
+            }
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(
                 modifier = Modifier
-                    .weight(1f)
+                    .widthIn(max = contentMax)
+                    .fillMaxWidth()
                     .verticalScroll(scroll)
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Arkfile", color = Biolum, fontSize = 28.sp)
                 Text("Privacy-first file vault", color = Foam2)
-                if (model.status.isNotEmpty()) {
-                    Text(model.status, color = Phosphor)
-                }
-                model.error?.let { Text(it, color = Coral) }
                 when (model.screen) {
                     Screen.Home -> Unit
                     Screen.Login -> LoginPane(model, scope)
@@ -1925,7 +1975,7 @@ fun ArkfileApp(model: AppModel) {
                     Screen.SetupPrompt -> SetupPromptPane(model, scope)
                     Screen.Setup -> SetupPane(model, scope)
                     Screen.SecurityKey -> SecurityKeyPane(model, scope)
-                    Screen.Vault -> VaultPane(model, scope, scroll)
+                    Screen.Vault -> VaultPane(model, scope)
                     Screen.Locked -> LockedPane(model, scope)
                     Screen.Receive -> ReceivePane(model, scope)
                     Screen.LocalTools -> LocalToolsPane(model, scope)
@@ -1934,13 +1984,16 @@ fun ArkfileApp(model: AppModel) {
                     Screen.Billing -> BillingPane(model, scope)
                 }
             }
+            }
             SiteFooter(model.serverUrl, poster = false, onOpenPage = { model.openDocument(it) }, onExternal = {
                 model.browserHoldMs = PICKER_HANDOFF_MS
                 model.browserPrompt = it
             })
             }
         }
-        AlphaWarningBadge(Modifier.align(Alignment.TopStart).padding(12.dp))
+        if (model.screen == Screen.Home) {
+            AlphaWarningBadge(Modifier.align(Alignment.TopStart).padding(12.dp))
+        }
         }
     }
 }
@@ -1997,7 +2050,7 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
                 ) { Text("Register", color = Color.Black, fontWeight = FontWeight.Bold, maxLines = 1) }
-                OutlinedButton(
+                Button(
                     onClick = {
                         model.registering = false
                         model.error = null
@@ -2006,10 +2059,10 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
                     enabled = !model.busy,
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(2.dp, Current2),
+                    border = BorderStroke(1.dp, Depth4),
                     contentPadding = PaddingValues(horizontal = 8.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Foam1),
-                ) { Text("Login", fontWeight = FontWeight.Bold, maxLines = 1) }
+                    colors = ButtonDefaults.buttonColors(containerColor = Depth3, contentColor = Foam1),
+                ) { Text("Login", color = Foam1, fontWeight = FontWeight.Bold, maxLines = 1) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
                 Button(
@@ -2034,10 +2087,6 @@ private fun HomePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
                 ) { Text("Local File Tools", color = Depth1, fontWeight = FontWeight.Bold, maxLines = 1) }
             }
         }
-        if (model.status.isNotEmpty()) {
-            Text(model.status, color = Phosphor, modifier = Modifier.padding(bottom = 8.dp))
-        }
-        model.error?.let { Text(it, color = Coral, modifier = Modifier.padding(bottom = 8.dp)) }
         Row(
             modifier = Modifier
                 .widthIn(max = 1080.dp)
@@ -2371,6 +2420,7 @@ private fun LoginPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         enabled = !model.busy,
+        colors = arkfileFieldColors(),
     )
     Text(
         "On a phone, https://localhost:8443 is the phone itself unless adb reverse tcp:8443 tcp:8443 is running. Use the LAN address of a local server, or https://test.arkfile.net. This alpha client cannot connect to arkfile.net.",
@@ -2384,35 +2434,23 @@ private fun LoginPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         enabled = !model.busy,
+        colors = arkfileFieldColors(),
     )
-    OutlinedTextField(
+    ArkfilePasswordField(
         value = model.password,
         onValueChange = { model.noteActivity(); model.password = it },
-        label = { Text("Password") },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
+        label = "Password",
         enabled = !model.busy,
     )
-    Button(
-        onClick = { scope.launch { model.login(model.registering) } },
-        enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
-        shape = RoundedCornerShape(6.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-    ) {
-        Text(
+    ArkfileButtonRow {
+        ArkfilePrimaryButton(
             if (model.registering) "Register" else "Login",
-            color = if (model.registering) Color.Black else Foam1,
-            fontWeight = FontWeight.Bold,
+            onClick = { scope.launch { model.login(model.registering) } },
+            enabled = !model.busy,
+            fill = phoneUi(),
         )
+        ArkfileSecondaryButton("Back", onClick = { model.screen = Screen.Home }, enabled = !model.busy, fill = phoneUi())
     }
-    OutlinedButton(
-        onClick = { model.screen = Screen.Home },
-        enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
-        shape = RoundedCornerShape(6.dp),
-    ) { Text("Back", color = Foam1) }
 }
 
 @Composable
@@ -2442,13 +2480,9 @@ private fun TotpPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             enabled = !model.busy,
+            colors = arkfileFieldColors(),
         )
-        Button(
-            onClick = { scope.launch { model.submitTotp(false) } },
-            enabled = !model.busy,
-            modifier = Modifier.fillMaxWidth().height(44.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-        ) { Text("Verify") }
+        ArkfilePrimaryButton("Verify", onClick = { scope.launch { model.submitTotp(false) } }, enabled = !model.busy, fill = phoneUi())
     }
     if (backup) {
         OutlinedTextField(
@@ -2458,44 +2492,37 @@ private fun TotpPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             enabled = !model.busy,
+            colors = arkfileFieldColors(),
         )
-        Button(
-            onClick = { scope.launch { model.submitTotp(true) } },
-            enabled = !model.busy,
-            modifier = Modifier.fillMaxWidth().height(44.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-        ) { Text("Use backup code") }
+        ArkfilePrimaryButton("Use backup code", onClick = { scope.launch { model.submitTotp(true) } }, enabled = !model.busy, fill = phoneUi())
     }
     if (!backup) {
         keys.forEach { method ->
             val label = if (method.label.isNotEmpty()) "Security key: ${method.label}" else "Security key"
-            OutlinedButton(
-                onClick = { scope.launch { model.submitSecurityKey(method) } },
-                enabled = !model.busy,
-                modifier = Modifier.fillMaxWidth().height(44.dp),
-            ) { Text(label, color = Foam1) }
+            ArkfileAccentButton(label, onClick = { scope.launch { model.submitSecurityKey(method) } }, enabled = !model.busy, fill = phoneUi())
         }
     }
     if (hasTotp || keys.isNotEmpty()) {
-        OutlinedButton(
+        ArkfileSecondaryButton(
+            when {
+                backup && hasTotp -> "Back to authenticator code"
+                backup && keys.isNotEmpty() -> "Back to security key"
+                else -> "Use a backup code"
+            },
             onClick = { backup = !backup; model.code = "" },
             enabled = !model.busy,
-            modifier = Modifier.fillMaxWidth().height(44.dp),
-        ) {
-            Text(
-                when {
-                    backup && hasTotp -> "Back to authenticator code"
-                    backup && keys.isNotEmpty() -> "Back to security key"
-                    else -> "Use a backup code"
-                },
-                color = Foam1,
-            )
-        }
+            fill = phoneUi(),
+        )
     }
     Text("Lost this factor? A backup code can replace it. Signing in with a backup code is the button above.", color = Foam2, fontSize = 13.sp)
     if (hasTotp && keys.isNotEmpty() && SecurityKeys.available()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = model.replaceSecurityKey, onCheckedChange = { model.replaceSecurityKey = it }, enabled = !model.busy)
+            Checkbox(
+                checked = model.replaceSecurityKey,
+                onCheckedChange = { model.replaceSecurityKey = it },
+                enabled = !model.busy,
+                colors = arkfileCheckboxColors(),
+            )
             Text("Replace the security key instead of the authenticator app", color = Foam1)
         }
     }
@@ -2506,17 +2533,12 @@ private fun TotpPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) 
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         enabled = !model.busy,
+        colors = arkfileFieldColors(),
     )
-    OutlinedButton(
-        onClick = { scope.launch { model.replaceLostFactor() } },
-        enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
-    ) { Text("Replace lost factor", color = Foam1) }
-    OutlinedButton(
-        onClick = { scope.launch { model.logout() } },
-        enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
-    ) { Text("Cancel", color = Foam1) }
+    ArkfileButtonRow {
+        ArkfileSecondaryButton("Replace lost factor", onClick = { scope.launch { model.replaceLostFactor() } }, enabled = !model.busy, fill = phoneUi())
+        ArkfileSecondaryButton("Cancel", onClick = { scope.launch { model.logout() } }, enabled = !model.busy, fill = phoneUi())
+    }
 }
 
 @Composable
@@ -2552,13 +2574,19 @@ private fun SetupPromptPane(model: AppModel, scope: kotlinx.coroutines.Coroutine
 
 @Composable
 private fun ChoiceRow(title: String, subtitle: String?, enabled: Boolean, onClick: () -> Unit) {
-    OutlinedButton(
+    Button(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.fillMaxWidth().height(if (subtitle == null) 48.dp else 76.dp),
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(2.dp, Depth4),
+        border = BorderStroke(1.dp, Depth4),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Depth3,
+            contentColor = Salt,
+            disabledContainerColor = Depth2,
+            disabledContentColor = Foam2,
+        ),
     ) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
             Text(title, color = Salt, fontWeight = FontWeight.Bold)
@@ -2587,7 +2615,8 @@ private fun SetupPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
     Text("Step 2: Manual Entry (Alternative)", color = Foam1)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(manual, color = Salt, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
-        OutlinedButton(
+        ArkfileSecondaryButton(
+            if (copied) "Copied" else "Copy",
             onClick = {
                 if (manual.isNotEmpty()) {
                     copyText(manual)
@@ -2599,7 +2628,7 @@ private fun SetupPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
                 }
             },
             enabled = manual.isNotEmpty() && !model.busy,
-        ) { Text(if (copied) "Copied" else "Copy", color = Foam1) }
+        )
     }
     Text("If you cannot scan the QR code, enter this code manually in your authenticator app.", color = Foam2)
     if (!setup?.backupCodes.isNullOrEmpty()) {
@@ -2610,18 +2639,19 @@ private fun SetupPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
             }
         }
         Text("Use these codes if you lose access to your authenticator app. Each code can only be used once.", color = Phosphor)
-        OutlinedButton(
+        ArkfileSecondaryButton(
+            "Download Backup Codes",
             onClick = { scope.launch { saveBackupCodes(setup.backupCodes) } },
             enabled = !model.busy,
-            modifier = Modifier.fillMaxWidth().height(44.dp),
-        ) { Text("Download Backup Codes", color = Foam1) }
+            fill = phoneUi(),
+        )
     }
-    Button(
+    ArkfileAccentButton(
+        if (model.codesSaved) "Codes saved" else "I Have Saved These Codes",
         onClick = { model.codesSaved = true },
         enabled = !model.codesSaved && !model.busy,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Current1, contentColor = Salt),
-    ) { Text(if (model.codesSaved) "Codes saved" else "I Have Saved These Codes") }
+        fill = phoneUi(),
+    )
     Text("Step 3: Verify Setup", color = Foam1)
     OutlinedTextField(
         value = model.code,
@@ -2630,14 +2660,15 @@ private fun SetupPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope)
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         enabled = model.codesSaved && !model.busy,
+        colors = arkfileFieldColors(),
     )
     Text("Enter the 6-digit code from your authenticator app to complete registration.", color = Foam2)
-    Button(
+    ArkfilePrimaryButton(
+        "Complete Registration",
         onClick = { scope.launch { model.finishSetup() } },
         enabled = model.codesSaved && !model.busy,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-    ) { Text("Complete Registration") }
+        fill = phoneUi(),
+    )
 }
 
 @Composable
@@ -2652,11 +2683,12 @@ private fun SecurityKeyPane(model: AppModel, scope: kotlinx.coroutines.Coroutine
                 Text(code, color = Salt, fontFamily = FontFamily.Monospace)
             }
         }
-        OutlinedButton(
+        ArkfileSecondaryButton(
+            "Download Backup Codes",
             onClick = { scope.launch { saveBackupCodes(begun.backupCodes) } },
             enabled = !model.busy,
-            modifier = Modifier.fillMaxWidth().height(44.dp),
-        ) { Text("Download Backup Codes", color = Foam1) }
+            fill = phoneUi(),
+        )
     } else if (begun?.resume == true) {
         Text("Backup codes were shown earlier in this session. Check your saved copy.", color = Foam2)
     }
@@ -2667,23 +2699,24 @@ private fun SecurityKeyPane(model: AppModel, scope: kotlinx.coroutines.Coroutine
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         enabled = !model.busy,
+        colors = arkfileFieldColors(),
     )
-    Button(
-        onClick = { scope.launch { model.enrollSecurityKey() } },
-        enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-    ) { Text("Register Security Key") }
-    OutlinedButton(
-        onClick = { scope.launch { model.logout() } },
-        enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
-    ) { Text("Cancel", color = Foam1) }
+    ArkfileButtonRow {
+        ArkfilePrimaryButton(
+            "Register Security Key",
+            onClick = { scope.launch { model.enrollSecurityKey() } },
+            enabled = !model.busy,
+            fill = phoneUi(),
+        )
+        ArkfileSecondaryButton("Cancel", onClick = { scope.launch { model.logout() } }, enabled = !model.busy, fill = phoneUi())
+    }
 }
 
 @Composable
-@Suppress("UNUSED_PARAMETER")
-private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope, scroll: ScrollState) {
+private fun VaultPane(
+    model: AppModel,
+    scope: kotlinx.coroutines.CoroutineScope,
+) {
     val session = model.session ?: return
     val filesOpen = session.approved && session.accountKey != null
     Text(session.username, color = Foam1)
@@ -2697,99 +2730,46 @@ private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope,
         Text("The account key is locked.", color = Phosphor)
     }
     Text("Account key stays unlocked for ${model.accountKeyHours} hour(s), or 15 minutes without activity.", color = Foam2, fontSize = 13.sp)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    ArkfileButtonRow {
         listOf(1, 2, 3, 4).forEach { hours ->
-            OutlinedButton(onClick = { model.chooseAccountKeyHours(hours) }, enabled = !model.busy, modifier = Modifier.height(44.dp)) {
-                Text("${hours}h", color = if (model.accountKeyHours == hours) Biolum else Foam1)
-            }
+            ArkfileChipButton("${hours}h", selected = model.accountKeyHours == hours, onClick = { model.chooseAccountKeyHours(hours) }, enabled = !model.busy)
         }
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { model.lock() }, enabled = session.accountKey != null, modifier = Modifier.height(44.dp)) {
-            Text("Lock", color = Foam1)
-        }
-        OutlinedButton(onClick = { scope.launch { model.logout() } }, modifier = Modifier.height(44.dp)) {
-            Text("Log out", color = Foam1)
-        }
-        OutlinedButton(onClick = { scope.launch { model.loadAccount() } }, enabled = !model.busy, modifier = Modifier.height(44.dp)) {
-            Text("Account", color = Foam1)
-        }
-        OutlinedButton(onClick = { scope.launch { model.loadBilling() } }, enabled = !model.busy, modifier = Modifier.height(44.dp)) {
-            Text("Billing", color = Foam1)
-        }
-        OutlinedButton(onClick = { model.screen = Screen.Receive }, enabled = !model.busy, modifier = Modifier.height(44.dp)) {
-            Text("Open a share", color = Foam1)
-        }
+    ArkfileButtonRow {
+        ArkfileSecondaryButton("Lock", onClick = { model.lock() }, enabled = session.accountKey != null)
+        ArkfileSecondaryButton("Log out", onClick = { scope.launch { model.logout() } })
+        ArkfileAccentButton("Account", onClick = { scope.launch { model.loadAccount() } }, enabled = !model.busy)
+        ArkfileAccentButton("Billing", onClick = { scope.launch { model.loadBilling() } }, enabled = !model.busy)
+        ArkfileAccentButton("Open a share", onClick = { model.screen = Screen.Receive }, enabled = !model.busy)
     }
     if (model.transferring) {
-        OutlinedButton(onClick = { model.requestStop(); model.cancelQueuedTransfer() }, modifier = Modifier.fillMaxWidth()) {
-            Text("Cancel transfer", color = Coral)
-        }
+        ArkfileDangerButton("Cancel transfer", onClick = { model.requestStop(); model.cancelQueuedTransfer() })
     }
-    Text(
-        "Files",
-        color = Foam1,
-        modifier = Modifier.onGloballyPositioned { model.filesAnchor = it.positionInParent().y.toInt() },
-    )
-    OutlinedTextField(
-        value = model.tagFilter,
-        onValueChange = { model.tagFilter = it },
-        label = { Text("Show files with all of these tags") },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        enabled = !model.busy,
-    )
-    val filter = runCatching { if (model.tagFilter.isBlank()) emptyList() else parseFilterTags(model.tagFilter) }.getOrNull()
-    if (filter == null) {
-        Text("Those filter tags are not valid.", color = Coral)
+    when (model.vaultTab) {
+        VaultTab.Upload -> VaultUploadPane(model, scope, filesOpen)
+        VaultTab.Files -> VaultFilesPane(model, scope, session, filesOpen)
+        VaultTab.Shares -> VaultSharesPane(model, scope, session)
     }
-    val visible = if (filter == null) emptyList() else session.files.filter { fileHasAllTags(it.tags, filter) }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = {
-            model.selectedIds = visible.map { it.fileId }.toSet()
-        }, enabled = filesOpen && !model.busy && visible.isNotEmpty()) {
-            Text("Select all matching filter", color = Foam1)
-        }
-        OutlinedButton(onClick = { scope.launch { model.downloadSelected() } }, enabled = filesOpen && !model.busy && model.selectedIds.isNotEmpty()) {
-            Text("Download selected", color = Foam1)
-        }
-        OutlinedButton(onClick = { scope.launch { model.exportSelected() } }, enabled = filesOpen && !model.busy && model.selectedIds.isNotEmpty()) {
-            Text("Export selected", color = Foam1)
-        }
-        Button(
-            onClick = { model.confirmDeleteSelected = true },
-            enabled = filesOpen && !model.busy && model.selectedIds.isNotEmpty(),
-            colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Salt),
-        ) {
-            Text("Delete all selected")
-        }
-        OutlinedButton(onClick = { model.selectedIds = emptySet() }, enabled = !model.busy && model.selectedIds.isNotEmpty()) {
-            Text("Clear selection", color = Foam1)
-        }
-    }
-    if (visible.isEmpty()) {
-        Text(if (session.files.isEmpty()) "No files yet." else "No files match those tags.", color = Foam2)
-    }
-    visible.forEach { file ->
-        FileCard(model, scope, file, filesOpen)
-    }
-    Text(
-        "Upload",
-        color = Foam1,
-        modifier = Modifier.onGloballyPositioned { model.uploadAnchor = it.positionInParent().y.toInt() },
-    )
-    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Checkbox(checked = model.useCustom, onCheckedChange = { model.useCustom = it }, enabled = !model.busy)
+}
+
+@Composable
+private fun VaultUploadPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope, filesOpen: Boolean) {
+    Text("Upload", color = Salt, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+    Text("Choose files to encrypt on this device and store in the vault.", color = Foam2, fontSize = 13.sp)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(
+            checked = model.useCustom,
+            onCheckedChange = { model.useCustom = it },
+            enabled = !model.busy,
+            colors = arkfileCheckboxColors(),
+        )
         Text("Use a custom file password", color = Foam1)
     }
     if (model.useCustom) {
-        OutlinedTextField(
+        ArkfilePasswordField(
             value = model.customPassword,
             onValueChange = { model.customPassword = it },
-            label = { Text("Custom file password") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
+            label = "Custom file password",
             enabled = !model.busy,
         )
         OutlinedTextField(
@@ -2799,6 +2779,7 @@ private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             enabled = !model.busy,
+            colors = arkfileFieldColors(),
         )
     }
     OutlinedTextField(
@@ -2808,32 +2789,104 @@ private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope,
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         enabled = filesOpen && !model.busy,
+        colors = arkfileFieldColors(),
     )
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked = model.uploadAnyway, onCheckedChange = { model.uploadAnyway = it }, enabled = filesOpen && !model.busy)
+        Checkbox(
+            checked = model.uploadAnyway,
+            onCheckedChange = { model.uploadAnyway = it },
+            enabled = filesOpen && !model.busy,
+            colors = arkfileCheckboxColors(),
+        )
         Text("Upload anyway when the plaintext SHA-256 is already in the vault", color = Foam1)
     }
-    Button(
+    ArkfilePrimaryButton(
+        "Upload files",
         onClick = { scope.launch { model.uploadFiles() } },
         enabled = filesOpen && !model.busy,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-    ) { Text("Upload files") }
-    Text("Local checks", color = Foam1)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { scope.launch { model.verifyLocalFile() } }, enabled = !model.busy) { Text("Verify file", color = Foam1) }
-        OutlinedButton(onClick = { scope.launch { model.openBackupFile() } }, enabled = !model.busy) { Text("Open backup", color = Foam1) }
-        OutlinedButton(onClick = { scope.launch { model.openBackupFolder() } }, enabled = !model.busy) { Text("Open backup folder", color = Foam1) }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { scope.launch { model.writeManifest() } }, enabled = !model.busy) { Text("Write manifest", color = Foam1) }
-        OutlinedButton(onClick = { scope.launch { model.checkManifest() } }, enabled = !model.busy) { Text("Check manifest", color = Foam1) }
-    }
-    Text(
-        "Shares",
-        color = Foam1,
-        modifier = Modifier.onGloballyPositioned { model.sharesAnchor = it.positionInParent().y.toInt() },
+        fill = phoneUi(),
     )
+    Text("Local checks", color = Salt, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+    Text("These checks stay on this device. They do not need a transfer.", color = Foam2, fontSize = 13.sp)
+    ArkfileButtonRow {
+        ArkfileSecondaryButton("Verify file", onClick = { scope.launch { model.verifyLocalFile() } }, enabled = !model.busy)
+        ArkfileSecondaryButton("Open backup", onClick = { scope.launch { model.openBackupFile() } }, enabled = !model.busy)
+        ArkfileSecondaryButton("Open backup folder", onClick = { scope.launch { model.openBackupFolder() } }, enabled = !model.busy)
+        ArkfileSecondaryButton("Write manifest", onClick = { scope.launch { model.writeManifest() } }, enabled = !model.busy)
+        ArkfileSecondaryButton("Check manifest", onClick = { scope.launch { model.checkManifest() } }, enabled = !model.busy)
+    }
+}
+
+@Composable
+private fun VaultFilesPane(
+    model: AppModel,
+    scope: kotlinx.coroutines.CoroutineScope,
+    session: SignedIn,
+    filesOpen: Boolean,
+) {
+    Text("Files", color = Salt, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+    ArkfileButtonRow {
+        ArkfileSecondaryButton("Refresh", onClick = { scope.launch { model.refreshFiles() } }, enabled = filesOpen && !model.busy)
+    }
+    OutlinedTextField(
+        value = model.tagFilter,
+        onValueChange = { model.tagFilter = it },
+        label = { Text("Show files with all of these tags") },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        enabled = !model.busy,
+        colors = arkfileFieldColors(),
+    )
+    val filter = runCatching { if (model.tagFilter.isBlank()) emptyList() else parseFilterTags(model.tagFilter) }.getOrNull()
+    if (filter == null) {
+        Text("Those filter tags are not valid.", color = Coral)
+    }
+    val visible = if (filter == null) emptyList() else session.files.filter { fileHasAllTags(it.tags, filter) }
+    ArkfileButtonRow {
+        ArkfileSecondaryButton(
+            "Select all matching filter",
+            onClick = { model.selectedIds = visible.map { it.fileId }.toSet() },
+            enabled = filesOpen && !model.busy && visible.isNotEmpty(),
+        )
+        ArkfileAccentButton(
+            "Download selected",
+            onClick = { scope.launch { model.downloadSelected() } },
+            enabled = filesOpen && !model.busy && model.selectedIds.isNotEmpty(),
+        )
+        ArkfileSecondaryButton(
+            "Export selected",
+            onClick = { scope.launch { model.exportSelected() } },
+            enabled = filesOpen && !model.busy && model.selectedIds.isNotEmpty(),
+        )
+        ArkfileDangerButton(
+            "Delete all selected",
+            onClick = { model.confirmDeleteSelected = true },
+            enabled = filesOpen && !model.busy && model.selectedIds.isNotEmpty(),
+        )
+        ArkfileSecondaryButton(
+            "Clear selection",
+            onClick = { model.selectedIds = emptySet() },
+            enabled = !model.busy && model.selectedIds.isNotEmpty(),
+        )
+    }
+    if (visible.isEmpty()) {
+        Text(if (session.files.isEmpty()) "No files yet." else "No files match those tags.", color = Foam2)
+    }
+    visible.forEach { file ->
+        FileCard(model, scope, file, filesOpen)
+    }
+}
+
+@Composable
+private fun VaultSharesPane(
+    model: AppModel,
+    scope: kotlinx.coroutines.CoroutineScope,
+    session: SignedIn,
+) {
+    Text("Shares", color = Salt, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+    ArkfileButtonRow {
+        ArkfileSecondaryButton("Refresh", onClick = { scope.launch { model.refreshShares() } }, enabled = !model.busy)
+    }
     if (model.shares.isEmpty()) {
         Text("No shares yet.", color = Foam2)
     }
@@ -2843,20 +2896,18 @@ private fun VaultPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope,
             modifier = Modifier.fillMaxWidth().background(Depth3, RoundedCornerShape(8.dp)).padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(share.url, color = Salt, fontSize = 16.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { copyText(share.url) }, enabled = !model.busy) { Text("Copy", color = Foam1) }
+            SelectableText(share.url, color = Salt, fontSize = 16.sp)
+            ArkfileButtonRow {
+                ArkfileSecondaryButton("Copy URL", onClick = { copyText(share.url) }, enabled = !model.busy)
                 if (share.active) {
-                    OutlinedButton(onClick = { scope.launch { model.revokeShare(share) } }, enabled = !model.busy) {
-                        Text("Revoke", color = Coral)
-                    }
+                    ArkfileDangerButton("Revoke", onClick = { scope.launch { model.revokeShare(share) } }, enabled = !model.busy)
                 }
             }
             Text("Downloads: ${share.downloads}", color = Foam2, fontSize = 13.sp)
             Text("Size: ${readableBytes(share.sizeBytes)}", color = Foam2, fontSize = 13.sp)
             Text("Key: ${passwordLabel(owned?.passwordType.orEmpty())}", color = Foam2, fontSize = 13.sp)
-            Text("SHA-256: ${owned?.sha256.orEmpty().ifEmpty { "unavailable" }}", color = Foam2, fontSize = 13.sp)
-            Text("Id: ${share.shareId}", color = Foam2, fontSize = 13.sp)
+            SelectableText("SHA-256: ${owned?.sha256.orEmpty().ifEmpty { "unavailable" }}", color = Foam2, fontSize = 13.sp)
+            SelectableText("Id: ${share.shareId}", color = Foam2, fontSize = 13.sp)
             Text("Created: ${share.created}", color = Foam2, fontSize = 13.sp)
             Text(
                 if (share.expires.isBlank() || share.expires == "Never expires") "Expiration: Never expires" else "Expiration: ${share.expires}",
@@ -2886,42 +2937,34 @@ private fun FileCard(model: AppModel, scope: kotlinx.coroutines.CoroutineScope, 
                     model.selectedIds = if (checked) model.selectedIds + file.fileId else model.selectedIds - file.fileId
                 },
                 enabled = filesOpen && !model.busy,
+                colors = arkfileCheckboxColors(),
             )
-            Text(file.name, color = Salt)
+            SelectableText(file.name, color = Salt, modifier = Modifier.weight(1f))
         }
         Text(
             listOf(file.sizeLabel, passwordLabel(file.passwordType), file.tags.joinToString(", ")).filter { it.isNotEmpty() }.joinToString("  "),
             color = Foam2,
             fontSize = 13.sp,
         )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { scope.launch { model.downloadFile(file) } }, enabled = filesOpen && !model.busy, modifier = Modifier.height(44.dp)) {
-                Text("Download", color = Foam1)
-            }
-            OutlinedButton(onClick = { model.shareTarget = if (model.shareTarget?.fileId == file.fileId) null else file }, enabled = filesOpen && !model.busy, modifier = Modifier.height(44.dp)) {
-                Text("Share", color = Foam1)
-            }
-            OutlinedButton(onClick = { model.confirmDelete = file }, enabled = filesOpen && !model.busy, modifier = Modifier.height(44.dp)) {
-                Text("Delete", color = Coral)
-            }
-            OutlinedButton(onClick = { showMeta = !showMeta }, enabled = !model.busy, modifier = Modifier.height(44.dp)) {
-                Text(if (showMeta) "Hide details" else "Details", color = Foam1)
-            }
-            OutlinedButton(onClick = { scope.launch { model.exportFile(file) } }, enabled = filesOpen && !model.busy, modifier = Modifier.height(44.dp)) {
-                Text("Export", color = Foam1)
-            }
+        ArkfileButtonRow {
+            ArkfileAccentButton("Download", onClick = { scope.launch { model.downloadFile(file) } }, enabled = filesOpen && !model.busy)
+            ArkfileSecondaryButton("Share", onClick = { model.shareTarget = if (model.shareTarget?.fileId == file.fileId) null else file }, enabled = filesOpen && !model.busy)
+            ArkfileDangerButton("Delete", onClick = { model.confirmDelete = file }, enabled = filesOpen && !model.busy)
+            ArkfileSecondaryButton(if (showMeta) "Hide details" else "Details", onClick = { showMeta = !showMeta }, enabled = !model.busy)
+            ArkfileSecondaryButton("Export", onClick = { scope.launch { model.exportFile(file) } }, enabled = filesOpen && !model.busy)
         }
         if (showMeta) {
-            Text("File id: ${file.fileId}", color = Foam2, fontSize = 13.sp)
+            SelectableText("File id: ${file.fileId}", color = Foam2, fontSize = 13.sp)
             Text("Password: ${passwordLabel(file.passwordType)}", color = Foam2, fontSize = 13.sp)
             Text("Plaintext length: ${plain?.let { readableBytes(it) } ?: "unavailable"}", color = Foam2, fontSize = 13.sp)
-            Text("SHA-256: ${file.sha256.ifEmpty { "unavailable" }}", color = Salt, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+            SelectableText("SHA-256: ${file.sha256.ifEmpty { "unavailable" }}", color = Salt, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
             if (file.sha256.isNotEmpty()) {
-                OutlinedButton(onClick = { copyText(file.sha256) }, enabled = !model.busy) { Text("Copy SHA-256", color = Foam1) }
+                ArkfileSecondaryButton("Copy SHA-256", onClick = { copyText(file.sha256) }, enabled = !model.busy)
             }
             Text("Tags: ${file.tags.joinToString(", ").ifEmpty { "none" }}", color = Foam2, fontSize = 13.sp)
-            OutlinedTextField(value = addTagsText, onValueChange = { addTagsText = it }, label = { Text("Add tags, comma separated") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = filesOpen && !model.busy)
-            OutlinedButton(
+            OutlinedTextField(value = addTagsText, onValueChange = { addTagsText = it }, label = { Text("Add tags, comma separated") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = filesOpen && !model.busy, colors = arkfileFieldColors())
+            ArkfileSecondaryButton(
+                "Add",
                 onClick = {
                     val entered = addTagsText
                     addTagsText = ""
@@ -2930,19 +2973,21 @@ private fun FileCard(model: AppModel, scope: kotlinx.coroutines.CoroutineScope, 
                     }
                 },
                 enabled = filesOpen && !model.busy,
-            ) { Text("Add", color = Foam1) }
-            OutlinedTextField(value = removeTagText, onValueChange = { removeTagText = it }, label = { Text("Remove tag") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = filesOpen && !model.busy)
-            OutlinedButton(
+            )
+            OutlinedTextField(value = removeTagText, onValueChange = { removeTagText = it }, label = { Text("Remove tag") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = filesOpen && !model.busy, colors = arkfileFieldColors())
+            ArkfileSecondaryButton(
+                "Remove",
                 onClick = {
                     val entered = removeTagText
                     removeTagText = ""
                     scope.launch { model.changeFileTags(file) { tags -> removeTag(tags, entered.trim()) } }
                 },
                 enabled = filesOpen && !model.busy,
-            ) { Text("Remove", color = Foam1) }
-            OutlinedTextField(value = replaceOld, onValueChange = { replaceOld = it }, label = { Text("Replace tag") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = filesOpen && !model.busy)
-            OutlinedTextField(value = replaceNew, onValueChange = { replaceNew = it }, label = { Text("New tag") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = filesOpen && !model.busy)
-            OutlinedButton(
+            )
+            OutlinedTextField(value = replaceOld, onValueChange = { replaceOld = it }, label = { Text("Replace tag") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = filesOpen && !model.busy, colors = arkfileFieldColors())
+            OutlinedTextField(value = replaceNew, onValueChange = { replaceNew = it }, label = { Text("New tag") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = filesOpen && !model.busy, colors = arkfileFieldColors())
+            ArkfileSecondaryButton(
+                "Replace",
                 onClick = {
                     val oldTag = replaceOld
                     val newTag = replaceNew
@@ -2951,27 +2996,22 @@ private fun FileCard(model: AppModel, scope: kotlinx.coroutines.CoroutineScope, 
                     scope.launch { model.changeFileTags(file) { tags -> replaceTag(tags, oldTag.trim(), newTag.trim()) } }
                 },
                 enabled = filesOpen && !model.busy,
-            ) { Text("Replace", color = Foam1) }
+            )
         }
         if (model.shareTarget?.fileId == file.fileId) {
-            OutlinedTextField(
+            ArkfilePasswordField(
                 value = model.sharePassword,
                 onValueChange = { model.sharePassword = it },
-                label = { Text("Share password") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
+                label = "Share password",
                 enabled = !model.busy,
             )
             val shareCheck = validateSharePassword(model.sharePassword)
             if (model.sharePassword.isNotEmpty() && !shareCheck.meetsRequirement) {
                 Text(shareCheck.reasons.joinToString(" "), color = Coral, fontSize = 13.sp)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ArkfileButtonRow {
                 listOf("never" to "Never", "60" to "1 hour", "1440" to "24 hours", "10080" to "7 days", "43200" to "30 days").forEach { (value, label) ->
-                    OutlinedButton(onClick = { model.shareExpiry = value }, enabled = !model.busy) {
-                        Text(label, color = if (model.shareExpiry == value) Biolum else Foam1)
-                    }
+                    ArkfileChipButton(label, selected = model.shareExpiry == value, onClick = { model.shareExpiry = value }, enabled = !model.busy)
                 }
             }
             OutlinedTextField(
@@ -2981,44 +3021,31 @@ private fun FileCard(model: AppModel, scope: kotlinx.coroutines.CoroutineScope, 
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 enabled = !model.busy,
+                colors = arkfileFieldColors(),
             )
             if (file.passwordType == "custom") {
-                OutlinedTextField(
+                ArkfilePasswordField(
                     value = model.shareCustomPassword,
                     onValueChange = { model.shareCustomPassword = it },
-                    label = { Text("Custom file password") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    label = "Custom file password",
                     enabled = !model.busy,
                 )
             }
-            Button(
-                onClick = { scope.launch { model.createShare() } },
-                enabled = !model.busy,
-                colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-            ) { Text("Create share") }
+            ArkfilePrimaryButton("Create share", onClick = { scope.launch { model.createShare() } }, enabled = !model.busy, fill = phoneUi())
         }
         if (model.customDownload?.fileId == file.fileId) {
             if (model.customDownloadHint.isNotEmpty()) {
                 Text("Hint: ${model.customDownloadHint}", color = Phosphor)
             }
-            OutlinedTextField(
+            ArkfilePasswordField(
                 value = model.customDownloadPassword,
                 onValueChange = { model.customDownloadPassword = it },
-                label = { Text("Custom file password") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
+                label = "Custom file password",
                 enabled = !model.busy,
             )
-            Button(
-                onClick = { scope.launch { model.finishCustomDownload() } },
-                enabled = !model.busy,
-                colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-            ) { Text("Download") }
-            OutlinedButton(onClick = { model.cancelQueuedTransfer() }, enabled = !model.busy) {
-                Text("Cancel remaining downloads", color = Coral)
+            ArkfileButtonRow {
+                ArkfilePrimaryButton("Download", onClick = { scope.launch { model.finishCustomDownload() } }, enabled = !model.busy)
+                ArkfileDangerButton("Cancel remaining downloads", onClick = { model.cancelQueuedTransfer() }, enabled = !model.busy)
             }
         }
     }
@@ -3028,34 +3055,25 @@ private fun FileCard(model: AppModel, scope: kotlinx.coroutines.CoroutineScope, 
 private fun LockedPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
     var secret by remember { mutableStateOf("") }
     Text("Enter the account password to unlock file names. The server session is still open.", color = Foam1)
-    if (model.status.isNotEmpty()) {
-        Text(model.status, color = Phosphor)
-    }
-    model.error?.let { Text(it, color = Coral) }
-    OutlinedTextField(
+    ArkfilePasswordField(
         value = secret,
         onValueChange = { model.noteActivity(); secret = it },
-        label = { Text("Password") },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
+        label = "Password",
         enabled = !model.busy,
     )
-    Button(
-        onClick = {
-            val entered = secret
-            secret = ""
-            scope.launch { model.unlock(entered) }
-        },
-        enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-    ) { Text("Unlock") }
-    OutlinedButton(
-        onClick = { scope.launch { model.logout() } },
-        enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
-    ) { Text("Log out", color = Foam1) }
+    ArkfileButtonRow {
+        ArkfilePrimaryButton(
+            "Unlock",
+            onClick = {
+                val entered = secret
+                secret = ""
+                scope.launch { model.unlock(entered) }
+            },
+            enabled = !model.busy,
+            fill = phoneUi(),
+        )
+        ArkfileSecondaryButton("Log out", onClick = { scope.launch { model.logout() } }, enabled = !model.busy, fill = phoneUi())
+    }
 }
 
 @Composable
@@ -3068,27 +3086,28 @@ private fun ReceivePane(model: AppModel, scope: kotlinx.coroutines.CoroutineScop
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         enabled = !model.busy && !model.receiveBlocked,
+        colors = arkfileFieldColors(),
     )
-    OutlinedTextField(
+    ArkfilePasswordField(
         value = model.receivePassword,
         onValueChange = { model.receivePassword = it },
-        label = { Text("Share password") },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
+        label = "Share password",
         enabled = !model.busy && !model.receiveBlocked,
     )
-    Button(
-        onClick = { scope.launch { model.receiveShare(allowOtherHost = false) } },
-        enabled = !model.busy && !model.receiveBlocked,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-    ) { Text("Download shared file") }
-    OutlinedButton(
-        onClick = { model.screen = if (model.session == null) Screen.Home else Screen.Vault },
-        enabled = !model.busy,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
-    ) { Text("Back", color = Foam1) }
+    ArkfileButtonRow {
+        ArkfilePrimaryButton(
+            "Download shared file",
+            onClick = { scope.launch { model.receiveShare(allowOtherHost = false) } },
+            enabled = !model.busy && !model.receiveBlocked,
+            fill = phoneUi(),
+        )
+        ArkfileSecondaryButton(
+            "Back",
+            onClick = { model.screen = if (model.session == null) Screen.Home else Screen.Vault },
+            enabled = !model.busy,
+            fill = phoneUi(),
+        )
+    }
 }
 
 @Composable
@@ -3096,7 +3115,7 @@ private fun LocalToolsPane(model: AppModel, scope: kotlinx.coroutines.CoroutineS
     Text("Local File Tools", color = Salt, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
     Text("These checks stay on this computer. They do not need a login.", color = Foam2)
     Column(
-        modifier = Modifier.width(400.dp),
+        modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
@@ -3125,7 +3144,7 @@ private fun LocalToolsPane(model: AppModel, scope: kotlinx.coroutines.CoroutineS
                 shape = RoundedCornerShape(6.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Biolum, contentColor = Depth1),
-            ) { Text("Open backup folder", color = Depth1, fontWeight = FontWeight.Bold, maxLines = 1) }
+            ) { Text("Open backup folder", color = Color.Black, fontWeight = FontWeight.Bold, maxLines = 1) }
             Button(
                 onClick = { scope.launch { model.writeManifest() } },
                 enabled = !model.busy,
@@ -3144,15 +3163,15 @@ private fun LocalToolsPane(model: AppModel, scope: kotlinx.coroutines.CoroutineS
                 contentPadding = PaddingValues(horizontal = 8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Foam2, contentColor = Depth1),
             ) { Text("Check manifest", color = Depth1, fontWeight = FontWeight.Bold, maxLines = 1) }
-            OutlinedButton(
+            Button(
                 onClick = { model.screen = if (model.session == null) Screen.Home else Screen.Vault },
                 enabled = !model.busy,
                 modifier = Modifier.weight(1f).height(48.dp),
                 shape = RoundedCornerShape(6.dp),
-                border = BorderStroke(2.dp, Foam1),
+                border = BorderStroke(1.dp, Depth4),
                 contentPadding = PaddingValues(horizontal = 8.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Foam1),
-            ) { Text("Back", fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                colors = ButtonDefaults.buttonColors(containerColor = Depth3, contentColor = Foam1),
+            ) { Text("Back", color = Foam1, fontWeight = FontWeight.SemiBold, maxLines = 1) }
         }
     }
 }
@@ -3163,16 +3182,12 @@ private fun ConfirmDeleteDialog(model: AppModel, scope: kotlinx.coroutines.Corou
     AlertDialog(
         onDismissRequest = { if (!model.busy) model.confirmDelete = null },
         title = { DialogTitle("Delete file") },
-        text = { Text("Delete ${file.name}? Export a backup first if you still need this file. This cannot be undone.") },
+        text = { SelectableText("Delete ${file.name}? Export a backup first if you still need this file. This cannot be undone.", color = Foam1) },
         confirmButton = {
-            Button(
-                onClick = { scope.launch { model.deleteFile(file) } },
-                enabled = !model.busy,
-                colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Salt),
-            ) { Text("Delete") }
+            ArkfileDangerButton("Delete", onClick = { scope.launch { model.deleteFile(file) } }, enabled = !model.busy)
         },
         dismissButton = {
-            TextButton(onClick = { model.confirmDelete = null }, enabled = !model.busy) { Text("Cancel") }
+            ArkfileSecondaryButton("Cancel", onClick = { model.confirmDelete = null }, enabled = !model.busy)
         },
     )
 }
@@ -3190,16 +3205,16 @@ private fun ConfirmDeleteSelectedDialog(model: AppModel, scope: kotlinx.coroutin
     AlertDialog(
         onDismissRequest = { if (!model.busy) model.confirmDeleteSelected = false },
         title = { DialogTitle(if (count == 1) "Delete 1 selected file" else "Delete $count selected files") },
-        text = { Text("You are about to permanently delete $count $noun.$list\n\nThis cannot be undone. Export a backup first if you still need ${if (count == 1) "this file" else "these files"}.") },
+        text = { SelectableText("You are about to permanently delete $count $noun.$list\n\nThis cannot be undone. Export a backup first if you still need ${if (count == 1) "this file" else "these files"}.", color = Foam1) },
         confirmButton = {
-            Button(
+            ArkfileDangerButton(
+                if (count == 1) "Delete 1 file" else "Delete $count files",
                 onClick = { scope.launch { model.deleteSelected() } },
                 enabled = !model.busy,
-                colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Salt),
-            ) { Text(if (count == 1) "Delete 1 file" else "Delete $count files") }
+            )
         },
         dismissButton = {
-            TextButton(onClick = { model.confirmDeleteSelected = false }, enabled = !model.busy) { Text("Cancel") }
+            ArkfileSecondaryButton("Cancel", onClick = { model.confirmDeleteSelected = false }, enabled = !model.busy)
         },
     )
 }
@@ -3207,23 +3222,37 @@ private fun ConfirmDeleteSelectedDialog(model: AppModel, scope: kotlinx.coroutin
 @Composable
 private fun ShareResultDialog(model: AppModel) {
     val created = model.createdShare ?: return
+    var passwordVisible by remember(created.url, created.password) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = { model.createdShare = null },
         title = { DialogTitle("Share ready") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("The share password is shown once. Copy it before you close this dialog.", color = Foam1)
-                Text(created.url, color = Salt, fontFamily = FontFamily.Monospace, fontSize = 16.sp)
-                Text(created.password, color = Salt, fontFamily = FontFamily.Monospace, fontSize = 16.sp)
+                Text("The share password is shown once. Copy the URL and password before you close this dialog.", color = Foam1)
+                Text("Share URL", color = Foam2, fontSize = 13.sp)
+                SelectableText(created.url, color = Salt, fontFamily = FontFamily.Monospace, fontSize = 16.sp)
+                ArkfileSecondaryButton("Copy URL", onClick = { copyText(created.url) })
+                Text("Share password", color = Foam2, fontSize = 13.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (passwordVisible) {
+                        SelectableText(created.password, color = Salt, fontFamily = FontFamily.Monospace, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    } else {
+                        Text("••••••••••••", color = Salt, fontFamily = FontFamily.Monospace, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clickable { passwordVisible = !passwordVisible },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PasswordEyeIcon(revealed = passwordVisible)
+                    }
+                }
+                ArkfileSecondaryButton("Copy password", onClick = { copyText(created.password) })
             }
         },
         confirmButton = {
-            Button(onClick = { model.createdShare = null }) { Text("Close") }
-        },
-        dismissButton = {
-            TextButton(onClick = {
-                copyText(created.url + "\n" + created.password)
-            }) { Text("Copy") }
+            ArkfilePrimaryButton("Close", onClick = { model.createdShare = null })
         },
     )
 }
@@ -3236,13 +3265,13 @@ private fun HostWarningDialog(model: AppModel, scope: kotlinx.coroutines.Corouti
         title = { DialogTitle("Different server") },
         text = { Text("This share link points at $host, which is not the server in the Server field. Download it anyway?") },
         confirmButton = {
-            Button(onClick = {
+            ArkfilePrimaryButton("Download", onClick = {
                 model.hostWarning = null
                 scope.launch { model.receiveShare(allowOtherHost = true) }
-            }) { Text("Download") }
+            })
         },
         dismissButton = {
-            TextButton(onClick = { model.hostWarning = null }) { Text("Cancel") }
+            ArkfileSecondaryButton("Cancel", onClick = { model.hostWarning = null })
         },
     )
 }
@@ -3293,19 +3322,17 @@ private suspend fun saveBackupCodes(codes: List<String>) {
 }
 
 private suspend fun AppModel.chooseSaveFolder(): LocalFolder? {
-    Platform.bridge.defaultSaveFolder(serverUrl)?.let { folder ->
-        status = "Saving to ${folder.label.ifBlank { hostSaveFolderName(serverUrl) }}"
-        return folder
-    }
-    val picked = chooseFolder() ?: return null
+    val suggested = hostSaveFolderName(serverUrl)
+    status = "Choose a folder. Suggested: $suggested"
+    val picked = chooseFolder(startInSuggestedSaveFolder = true, serverUrl = serverUrl) ?: return null
     Platform.bridge.rememberSaveFolder(serverUrl)
     return picked
 }
 
-private suspend fun chooseFolder(): LocalFolder? {
+private suspend fun chooseFolder(startInSuggestedSaveFolder: Boolean = false, serverUrl: String = ""): LocalFolder? {
     Platform.bridge.beginExternalHandoff()
     return try {
-        Platform.bridge.chooseFolder()
+        Platform.bridge.chooseFolder(startInSuggestedSaveFolder, serverUrl)
     } finally {
         Platform.bridge.endExternalHandoff()
     }
@@ -3322,10 +3349,10 @@ private suspend fun chooseSource(): PickedSource? {
 
 @Composable
 private fun AccountPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
-    Text("Account", color = Salt)
+    Text("Account", color = Salt, fontSize = 22.sp, fontWeight = FontWeight.Bold)
     Text("Contact info is encrypted on the server for the operator of this instance. It is not end-to-end encrypted, and file actions stay closed until an administrator approves a new account.", color = Foam2)
-    OutlinedTextField(value = model.contactName, onValueChange = { model.contactName = it }, label = { Text("Display name") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !model.busy)
-    OutlinedTextField(value = model.contactNotes, onValueChange = { model.contactNotes = it }, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth(), enabled = !model.busy)
+    OutlinedTextField(value = model.contactName, onValueChange = { model.contactName = it }, label = { Text("Display name") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !model.busy, colors = arkfileFieldColors())
+    OutlinedTextField(value = model.contactNotes, onValueChange = { model.contactNotes = it }, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth(), enabled = !model.busy, colors = arkfileFieldColors())
     model.contactRows.forEachIndexed { index, row ->
         OutlinedTextField(
             value = row.type,
@@ -3334,6 +3361,7 @@ private fun AccountPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScop
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             enabled = !model.busy,
+            colors = arkfileFieldColors(),
         )
         OutlinedTextField(
             value = row.value,
@@ -3342,6 +3370,7 @@ private fun AccountPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScop
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             enabled = !model.busy,
+            colors = arkfileFieldColors(),
         )
         if (row.type.trim() == "other") {
             OutlinedTextField(
@@ -3351,13 +3380,14 @@ private fun AccountPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScop
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 enabled = !model.busy,
+                colors = arkfileFieldColors(),
             )
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { model.contactRows = model.contactRows + ContactRow("email", "", "") }, enabled = !model.busy) { Text("Add contact", color = Foam1) }
-        OutlinedButton(onClick = { scope.launch { model.saveContact() } }, enabled = !model.busy) { Text("Save contact info", color = Foam1) }
-        OutlinedButton(onClick = { scope.launch { model.deleteContact() } }, enabled = !model.busy) { Text("Delete contact info", color = Coral) }
+    ArkfileButtonRow {
+        ArkfileSecondaryButton("Add contact", onClick = { model.contactRows = model.contactRows + ContactRow("email", "", "") }, enabled = !model.busy)
+        ArkfileAccentButton("Save contact info", onClick = { scope.launch { model.saveContact() } }, enabled = !model.busy)
+        ArkfileDangerButton("Delete contact info", onClick = { scope.launch { model.deleteContact() } }, enabled = !model.busy)
     }
     Text("Second factors", color = Foam1)
     if (model.factors.isEmpty()) {
@@ -3367,47 +3397,45 @@ private fun AccountPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScop
         val title = listOf(factor.type, factor.label, factor.created).filter { it.isNotEmpty() }.joinToString("  ")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, color = Salt, modifier = Modifier.weight(1f))
-            OutlinedButton(onClick = { model.removeFactorId = factor.id }, enabled = !model.busy) { Text("Remove", color = Coral) }
+            ArkfileDangerButton("Remove", onClick = { model.removeFactorId = factor.id }, enabled = !model.busy)
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { scope.launch { model.beginAddTotp() } }, enabled = !model.busy) { Text("Add authenticator app", color = Foam1) }
+    ArkfileButtonRow {
+        ArkfileSecondaryButton("Add authenticator app", onClick = { scope.launch { model.beginAddTotp() } }, enabled = !model.busy)
         if (SecurityKeys.available()) {
-            OutlinedButton(onClick = { scope.launch { model.beginAddKey() } }, enabled = !model.busy) { Text("Add security key", color = Foam1) }
+            ArkfileSecondaryButton("Add security key", onClick = { scope.launch { model.beginAddKey() } }, enabled = !model.busy)
         }
-        OutlinedButton(onClick = { scope.launch { model.regenerateCodes() } }, enabled = !model.busy) { Text("Regenerate backup codes", color = Foam1) }
+        ArkfileSecondaryButton("Regenerate backup codes", onClick = { scope.launch { model.regenerateCodes() } }, enabled = !model.busy)
     }
-    OutlinedButton(onClick = { model.confirmRevokeAll = true }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
-        Text("Revoke all sessions", color = Coral)
-    }
-    OutlinedButton(onClick = { model.screen = Screen.Vault }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
-        Text("Back to files", color = Foam1)
+    ArkfileButtonRow {
+        ArkfileDangerButton("Revoke all sessions", onClick = { model.confirmRevokeAll = true }, enabled = !model.busy)
+        ArkfileSecondaryButton("Back to files", onClick = { model.screen = Screen.Vault }, enabled = !model.busy)
     }
 }
 
 @Composable
 private fun BillingPane(model: AppModel, scope: kotlinx.coroutines.CoroutineScope) {
-    Text("Billing", color = Salt)
+    Text("Billing", color = Salt, fontSize = 22.sp, fontWeight = FontWeight.Bold)
     Text("Checkout and the subscription portal open in your web browser after you confirm. This window does not embed a payment page.", color = Foam2)
     Text(model.billingSummary.ifEmpty { "No billing details yet." }, color = Foam1)
-    model.plans.forEach { plan ->
-        OutlinedButton(onClick = { scope.launch { model.openCheckout(plan.id) } }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
-            Text("Subscribe: ${plan.label}", color = Foam1)
+    ArkfileButtonRow {
+        model.plans.forEach { plan ->
+            ArkfileAccentButton("Subscribe: ${plan.label}", onClick = { scope.launch { model.openCheckout(plan.id) } }, enabled = !model.busy)
         }
+        ArkfileSecondaryButton("Open subscription portal", onClick = { scope.launch { model.openPortal() } }, enabled = !model.busy)
     }
-    OutlinedButton(onClick = { scope.launch { model.openPortal() } }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
-        Text("Open subscription portal", color = Foam1)
-    }
-    OutlinedTextField(value = model.invoiceAmount, onValueChange = { model.invoiceAmount = it }, label = { Text("Top-up amount in USD") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !model.busy)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { scope.launch { model.createInvoice() } }, enabled = !model.busy) { Text("Create invoice", color = Foam1) }
-        OutlinedButton(onClick = { scope.launch { model.refreshInvoice() } }, enabled = !model.busy && model.invoiceId.isNotEmpty()) { Text("Refresh invoice", color = Foam1) }
+    OutlinedTextField(value = model.invoiceAmount, onValueChange = { model.invoiceAmount = it }, label = { Text("Top-up amount in USD") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !model.busy, colors = arkfileFieldColors())
+    ArkfileButtonRow {
+        ArkfileAccentButton("Create invoice", onClick = { scope.launch { model.createInvoice() } }, enabled = !model.busy)
+        ArkfileSecondaryButton("Refresh invoice", onClick = { scope.launch { model.refreshInvoice() } }, enabled = !model.busy && model.invoiceId.isNotEmpty())
     }
     if (model.invoiceNote.isNotEmpty()) {
         Text(model.invoiceNote, color = Phosphor)
     }
-    OutlinedButton(onClick = { scope.launch { model.loadBilling() } }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("Refresh billing", color = Foam1) }
-    OutlinedButton(onClick = { model.screen = Screen.Vault }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("Back to files", color = Foam1) }
+    ArkfileButtonRow {
+        ArkfileSecondaryButton("Refresh billing", onClick = { scope.launch { model.loadBilling() } }, enabled = !model.busy)
+        ArkfileSecondaryButton("Back to files", onClick = { model.screen = Screen.Vault }, enabled = !model.busy)
+    }
 }
 
 @Composable
@@ -3417,17 +3445,14 @@ private fun SecretDialog(model: AppModel) {
         onDismissRequest = { model.cancelSecret() },
         title = { DialogTitle(prompt) },
         text = {
-            OutlinedTextField(
+            ArkfilePasswordField(
                 value = model.secretEntry,
                 onValueChange = { model.secretEntry = it },
-                label = { Text("Password") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                label = "Password",
             )
         },
-        confirmButton = { Button(onClick = { model.submitSecret() }) { Text("Continue") } },
-        dismissButton = { TextButton(onClick = { model.cancelSecret() }) { Text("Cancel") } },
+        confirmButton = { ArkfilePrimaryButton("Continue", onClick = { model.submitSecret() }) },
+        dismissButton = { ArkfileSecondaryButton("Cancel", onClick = { model.cancelSecret() }) },
     )
 }
 
@@ -3437,9 +3462,9 @@ private fun VerifiedHashDialog(model: AppModel) {
     AlertDialog(
         onDismissRequest = { model.verifiedHash = null },
         title = { DialogTitle("SHA-256") },
-        text = { Text(value, fontFamily = FontFamily.Monospace) },
-        confirmButton = { Button(onClick = { model.verifiedHash = null }) { Text("Close") } },
-        dismissButton = { TextButton(onClick = { copyText(value.substringAfter('\n')) }) { Text("Copy") } },
+        text = { SelectableText(value, color = Salt, fontFamily = FontFamily.Monospace) },
+        confirmButton = { ArkfilePrimaryButton("Close", onClick = { model.verifiedHash = null }) },
+        dismissButton = { ArkfileSecondaryButton("Copy", onClick = { copyText(value.substringAfter('\n')) }) },
     )
 }
 
@@ -3451,9 +3476,9 @@ private fun RevokeAllDialog(model: AppModel, scope: kotlinx.coroutines.Coroutine
         title = { DialogTitle("Revoke all sessions") },
         text = { Text("This signs out every device, including this one.") },
         confirmButton = {
-            Button(onClick = { scope.launch { model.revokeAllSessions() } }, colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Salt)) { Text("Revoke") }
+            ArkfileDangerButton("Revoke", onClick = { scope.launch { model.revokeAllSessions() } })
         },
-        dismissButton = { TextButton(onClick = { model.confirmRevokeAll = false }) { Text("Cancel") } },
+        dismissButton = { ArkfileSecondaryButton("Cancel", onClick = { model.confirmRevokeAll = false }) },
     )
 }
 
@@ -3465,9 +3490,9 @@ private fun RemoveFactorDialog(model: AppModel, scope: kotlinx.coroutines.Corout
         title = { DialogTitle("Remove second factor") },
         text = { Text("Removing a factor signs out every session. If it was your last factor, you will need to enroll a new one at the next sign-in.") },
         confirmButton = {
-            Button(onClick = { scope.launch { model.removeFactor() } }, colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Salt)) { Text("Remove") }
+            ArkfileDangerButton("Remove", onClick = { scope.launch { model.removeFactor() } })
         },
-        dismissButton = { TextButton(onClick = { model.removeFactorId = null }) { Text("Cancel") } },
+        dismissButton = { ArkfileSecondaryButton("Cancel", onClick = { model.removeFactorId = null }) },
     )
 }
 
@@ -3485,10 +3510,10 @@ private fun BackupCodesDialog(model: AppModel, scope: kotlinx.coroutines.Corouti
             }
         },
         confirmButton = {
-            Button(onClick = { model.codesSaved = true; model.revealedCodes = emptyList() }) { Text("I Have Saved These Codes") }
+            ArkfilePrimaryButton("I Have Saved These Codes", onClick = { model.codesSaved = true; model.revealedCodes = emptyList() })
         },
         dismissButton = {
-            TextButton(onClick = { scope.launch { saveBackupCodes(codes) } }) { Text("Download") }
+            ArkfileSecondaryButton("Download", onClick = { scope.launch { saveBackupCodes(codes) } })
         },
     )
 }
@@ -3500,7 +3525,7 @@ private fun DialogTitle(text: String) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, modifier = Modifier.weight(1f))
+        SelectableText(text, color = Salt, modifier = Modifier.weight(1f))
         AlphaWarningBadge()
     }
 }
