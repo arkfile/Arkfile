@@ -1,5 +1,13 @@
 /** Upload button, file/folder selection, and cancel wiring. */
 
+import { askConfirm } from '../ui/modals.js';
+import { showError } from '../ui/messages.js';
+import {
+  collectDirectoryFiles,
+  directoryPickerAvailable,
+  pickUploadDirectory,
+} from '../files/folder-pick.js';
+
 type PendingUploadSelection = {
   files: File[];
   source: 'files' | 'folder';
@@ -160,27 +168,78 @@ export function setupUploadListeners(): void {
   }
 
   const folderInput = document.getElementById('folderInput') as HTMLInputElement | null;
+  const folderLabel = document.getElementById('folderInputLabel');
+  if (folderLabel) {
+    folderLabel.addEventListener('click', (event) => {
+      if (!directoryPickerAvailable()) {
+        return;
+      }
+      event.preventDefault();
+      void chooseFolderWithPicker();
+    });
+  }
   if (folderInput) {
     folderInput.addEventListener('change', () => {
-      // Flatten directory pick into a File list; encrypt base names only.
+      // Fallback for browsers without showDirectoryPicker.
       const files = folderInput.files
         ? Array.from(folderInput.files).filter((f) => f.size > 0)
         : [];
-      pendingSelection = { files, source: 'folder' };
-      const fileInputEl = document.getElementById('fileInput') as HTMLInputElement | null;
-      if (fileInputEl) fileInputEl.value = '';
-      setLabelState('fileInputLabel', 'fileInputName', '', false);
-      if (files.length > 0) {
-        setLabelState('folderInputLabel', 'folderInputName', `${files.length} files from folder`, true);
-      } else {
-        setLabelState('folderInputLabel', 'folderInputName', '', false);
-      }
-      renderSelectedFilesList(files);
-      updateUploadTagsBatchNote(files.length);
+      void applyFolderSelection(files, false);
     });
   }
 
   void refreshUploadTagsConfigStatus();
+}
+
+async function chooseFolderWithPicker(): Promise<void> {
+  try {
+    const picked = await pickUploadDirectory();
+    if (picked === 'cancelled' || picked === 'unavailable') {
+      return;
+    }
+    const files = await collectDirectoryFiles(picked);
+    await applyFolderSelection(files, true);
+  } catch (err) {
+    showError(err instanceof Error ? err.message : 'Could not read that folder.');
+  }
+}
+
+async function applyFolderSelection(files: File[], confirmWithModal: boolean): Promise<void> {
+  if (files.length === 0) {
+    pendingSelection = { files: [], source: 'folder' };
+    setLabelState('folderInputLabel', 'folderInputName', '', false);
+    renderSelectedFilesList([]);
+    updateUploadTagsBatchNote(0);
+    showError('That folder has no files to upload.');
+    return;
+  }
+
+  if (confirmWithModal) {
+    const confirmed = await askConfirm({
+      title: files.length === 1 ? 'Upload 1 file from folder' : `Upload ${files.length} files from folder`,
+      message:
+        files.length === 1
+          ? 'Upload 1 file from this folder? The file will be encrypted on this device before it is sent.'
+          : `Upload ${files.length} files from this folder? Each file will be encrypted on this device before it is sent.`,
+      confirmText: files.length === 1 ? 'Upload 1 file' : `Upload ${files.length} files`,
+    });
+    if (!confirmed) {
+      return;
+    }
+  }
+
+  pendingSelection = { files, source: 'folder' };
+  const fileInputEl = document.getElementById('fileInput') as HTMLInputElement | null;
+  if (fileInputEl) fileInputEl.value = '';
+  setLabelState('fileInputLabel', 'fileInputName', '', false);
+  setLabelState(
+    'folderInputLabel',
+    'folderInputName',
+    files.length === 1 ? '1 file from folder' : `${files.length} files from folder`,
+    true,
+  );
+  renderSelectedFilesList(files);
+  updateUploadTagsBatchNote(files.length);
 }
 
 function updateUploadTagsBatchNote(count: number): void {
